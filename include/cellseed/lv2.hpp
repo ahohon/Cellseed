@@ -65,6 +65,17 @@ struct FlipAppendState {
     std::uint64_t commands=0;
     std::uint32_t last_ea=0,last_id=0;
 };
+// Exact explicitly written NV4097 state words, without a renderer or
+// guessed initial defaults. Each optional word is absent until committed.
+struct RsxRasterState {
+    std::optional<std::uint32_t> color_mask,mrt_mask,viewport_horizontal,viewport_vertical,clip_min,clip_max,
+        clear_color,depth_test,depth_func;
+    std::array<std::optional<std::uint32_t>,8> viewport_transform{};
+    std::uint64_t packets=0,writes=0;
+};
+struct RsxStateReject {
+    std::uint32_t io,header,method,value,staged_packets,staged_writes;
+};
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
 };
@@ -109,6 +120,8 @@ private:
     std::optional<SysutilPendingQueue> sysutil_pending_;
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
+    std::optional<RsxRasterState> rsx_raster_state_;
+    std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_poll_import(Ppu&,Memory&) noexcept;
@@ -208,6 +221,12 @@ public:
         if(!enable_flip_waiting())return false;
         flip_append_.emplace();return true;
     }
+    bool enable_rsx_raster_state() noexcept {
+        if(!enable_flip_append())return false;
+        rsx_raster_state_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_raster_state() const noexcept {return rsx_raster_state_;}
+    [[nodiscard]] const auto& rsx_state_reject() const noexcept {return rsx_state_reject_;}
     [[nodiscard]] const auto& flip_append() const noexcept {return flip_append_;}
     [[nodiscard]] const auto& flip_waiting() const noexcept {return flip_waiting_;}
     [[nodiscard]] const auto& sysutil_pending() const noexcept {return sysutil_pending_;}

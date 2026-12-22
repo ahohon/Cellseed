@@ -135,6 +135,32 @@ constexpr FpRawResult fp_round_format(std::uint64_t sig,int scale,bool negative,
     return {sign|(std::uint64_t(exp+fmt.bias)<<fmt.fraction)|(rounded.value&(fmt.hidden()-1u)),
             rounded.inexact?0x02000000u:0u,rounded.rounded,rounded.inexact};
 }
+// Vector floating point has its own rounding modes and VSCR.NJ, independent of FPSCR.
+constexpr std::uint32_t vmx_flush_input(std::uint32_t x,bool nj) {
+    return nj && !(x&0x7f800000u)?x&0x80000000u:x;
+}
+constexpr std::uint32_t vmx_round_integral(std::uint32_t x,unsigned xo) {
+    const auto sign=x&0x80000000u, mag=x&0x7fffffffu;
+    if(mag>0x7f800000u)return x|0x00400000u;
+    if(!mag||mag>=0x4b000000u)return x; // zero, already integral, infinity
+    const int exp=static_cast<int>(mag>>23)-127;
+    const auto sig=std::uint64_t{mag&0x7fffffu}|(exp==-127?0u:0x800000u);
+    const auto r=fp_round_int(sig,23-(exp==-127?-126:exp),xo!=522);
+    const auto value=r.value+unsigned(r.inexact&&((xo==650&&!sign)||(xo==714&&sign)));
+    return static_cast<std::uint32_t>(fp_round_format(value,0,sign!=0,binary32).bits);
+}
+constexpr std::uint32_t vmx_to_fixed(std::uint32_t x,unsigned scale,bool signed_result,bool& sat) {
+    const bool neg=(x>>31)!=0;
+    const auto mag=x&0x7fffffffu;
+    if(mag>0x7f800000u||!mag)return 0;
+    const std::uint64_t limit=signed_result?(neg?0x80000000u:0x7fffffffu):(neg?0u:UINT32_MAX);
+    const int exp=static_cast<int>(mag>>23)-127+static_cast<int>(scale);
+    if(exp<0)return 0;
+    if(exp>31){sat=true;return neg?static_cast<std::uint32_t>(0-limit):static_cast<std::uint32_t>(limit);}
+    const auto value=fp_round_int(std::uint64_t{(mag&0x7fffffu)|0x800000u},23-exp,true).value;
+    if(value>limit){sat=true;return neg?static_cast<std::uint32_t>(0-limit):static_cast<std::uint32_t>(limit);}
+    return static_cast<std::uint32_t>(neg?0-value:value);
+}
 constexpr FpRawResult fp_add(std::uint64_t a,std::uint64_t b,FpFormat fmt,bool subtract) {
     const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
     const auto orig_a=a&~sign,orig_b=b&~sign;
@@ -416,6 +442,25 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                             vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
                         }
                     }
+                } else if(vx==522||vx==586||vx==650||vx==714||vx==778||vx==842||vx==906||vx==970) {
+                    const bool round=vx<=714;
+                    if(round&&ra)return unsupported;
+                    const auto b=vr[rb];
+                    bool sat=false;
+                    for(unsigned i=0;i<16;i+=4) {
+                        auto x=vector_get(b,i,4);
+                        std::uint32_t result;
+                        if(vx==778||vx==842) {
+                            const bool neg=vx==842&&(x>>31);
+                            result=static_cast<std::uint32_t>(fp_round_format(neg?std::uint64_t{0u-x}:x,
+                                          -static_cast<int>(ra),neg,binary32).bits);
+                        }else{
+                            x=vmx_flush_input(x,(vscr&0x10000u)!=0);
+                            result=round?vmx_round_integral(x,vx):vmx_to_fixed(x,ra,vx==970,sat);
+                        }
+                        vector_put(vr[rt],i,4,result);
+                    }
+                    if(sat)vscr|=1;
                 } else if (vx==1028 || vx==1092 || vx==1156 || vx==1220 || vx==1284) {
                     const auto a=vr[ra], b=vr[rb];
                     for (unsigned i=0;i<16;++i) {

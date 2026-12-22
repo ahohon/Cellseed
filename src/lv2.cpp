@@ -164,23 +164,75 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(published==ctx.fifo_get)return true;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
-    // The entire newly published batch must be mapped and decode correctly.
-    // NOP and exact, single-parameter SET_REF are the only admitted methods.
-    // Each word is fetched from current backing via the raw IO map, even at
-    // boundaries between noncontiguous effective pages. No partial commit.
+    // Transaction: stage state, NOP/SET_REF and GET; any unsupported
+    // packet or invalid word rejects the entire published batch.
     auto next_get=ctx.fifo_get,next_ref=ctx.fifo_ref;
-    std::uint32_t nops=0,refs=0;
+    auto staged=rsx_raster_state_;
+    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0;
+    const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes};
+        return false;
+    };
+    const auto set_state=[&](std::uint32_t method,std::uint32_t value) {
+        // Only explicitly understood register words; no shader upload,
+        // render target, draw, semaphore or flip execution.
+        const bool finite=(value&0x7f800000u)!=0x7f800000u;
+        auto& state=*staged;
+        switch(method) {
+            case 0x324: if(value&~0x01010101u)return false;state.color_mask=value;return true;
+            case 0x370: if(value&~0x0000fff0u)return false;state.mrt_mask=value;return true;
+            case 0xa00: case 0xa04: {
+                const auto origin=value&0xffffu,size=value>>16;
+                if(!size || size>4096 || origin+size>4096)return false;
+                (method==0xa00?state.viewport_horizontal:state.viewport_vertical)=value;return true;
+            }
+            case 0x394: case 0x398:
+                if(!finite)return false;
+                (method==0x394?state.clip_min:state.clip_max)=value;return true;
+            case 0x1d90: state.clear_color=value;return true;
+            case 0xa74: if(value>1)return false;state.depth_test=value;return true;
+            case 0xa6c: if(value<0x200 || value>0x207)return false;state.depth_func=value;return true;
+            default:
+                if(method>=0xa20 && method<=0xa3c && !(method&3) && finite) {
+                    state.viewport_transform[(method-0xa20)/4]=value;return true;
+                }
+                return false;
+        }
+    };
     while(next_get<published) {
         const auto word=m.read_rsx_io_word(next_get);
-        if(!word)return false;
+        if(!word)return reject(0,0,0);
         if(!*word){++nops;next_get+=4;continue;}
-        if(*word!=0x00040050 || published-next_get<8)return false;
-        const auto value=m.read_rsx_io_word(next_get+4);
-        if(!value)return false;
-        next_ref=*value;next_get+=8;++refs;
+        if(*word==0x00040050) {
+            if(published-next_get<8)return reject(*word,0x50,0);
+            const auto value=m.read_rsx_io_word(next_get+4);
+            if(!value)return reject(*word,0x50,0);
+            next_ref=*value;next_get+=8;++refs;continue;
+        }
+        // Older profiles retain their exact prior command admission.
+        if(!staged)return false;
+        const auto count=(*word>>18)&0x7ffu,method=*word&0xffffu;
+        // Only ordinary incrementing methods, no branches/non-increment,
+        // reserved bits, or truncated packets.
+        if((*word&0xe0030003u) || !count || count>(published-next_get-4)/4)
+            return reject(*word,method,0);
+        auto packet_state=*staged;
+        for(std::uint32_t i=0;i<count;++i) {
+            const auto at=method+4*i;
+            const auto value=m.read_rsx_io_word(next_get+4+4*i);
+            if(!value || !set_state(at,*value)) {
+                *staged=packet_state; // report only completely staged packets
+                return reject(*word,at,value.value_or(0));
+            }
+        }
+        ++state_packets;state_writes+=count;next_get+=4+4*count;
     }
     m.write(ref,4,next_ref);m.write(get,4,next_get);
-    ctx.fifo_ref=next_ref;ctx.fifo_get=next_get;
+    ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
+    if(staged) {
+        staged->packets+=state_packets;staged->writes+=state_writes;
+        rsx_raster_state_=*staged;
+    }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;
 }

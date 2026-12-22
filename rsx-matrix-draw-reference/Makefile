@@ -23,3 +23,7 @@ SPIRV_VAL ?= spirv-val
 VULKAN_LIBS ?= -lvulkan
 test-published-points: test-published $(BUILD)/point-probe
 	python3 -B point_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" $(if $(OUTPUT_RGBA),"$(OUTPUT_RGBA)")
+
+.PHONY: test-published-triangles
+test-published-triangles: test-published $(BUILD)/point-probe
+	python3 -B triangle_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

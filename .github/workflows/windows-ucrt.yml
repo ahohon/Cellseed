@@ -30,6 +30,7 @@ jobs:
           cache: false
           install: >-
             make
+            diffutils
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-python
 

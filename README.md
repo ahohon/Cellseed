@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.32 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.34 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -11,6 +11,14 @@
 - Experimental GCM/RSX context setup, mapped FIFO commands, display-buffer registration and callback tracking. Unsupported operations stop explicitly rather than reporting fake success.
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
+
+## New in 0.34
+
+- Optional transactional GCM/RSX raster-state profile: bounded color masks, viewport, clip range and selected depth/clear registers. Genuine public graphics homebrew stages 9 packets/25 words before the next unimplemented transform-program-load method; the rejected transaction leaves GET unchanged. No draw or flip is consumed.
+- Eight additional VMX floating-point rounding/conversion operations, including VRFIN, with 65,540 independently checked states. Hardware estimate instructions remain unsupported.
+- Standalone Vulkan probes of three more actual public-homebrew draw scopes: TRIANGLES, TRIANGLE_STRIP and TRIANGLE_FAN. The probes use 24 original guest vertices, actual shaders and guest runtime constants, independently validating 2,764,800 bounded pixels and 74,780 strict-nearest interior pixels. Together with POINTS, four of 14 scopes are independently rendered under documented assumptions, not as one integrated guest framebuffer.
+
+The integrated 0.34 Linux release and targeted ASan/UBSan tests passed. Standalone Linux QA passed 117/117 cases. The previous 0.32 build passed 103/103 QA on native Windows. Native Windows 0.34 validation is pending. The original VPU produced 8,091,783 matching bytes before encountering the hardware-estimate instruction VREFP; it did not terminate successfully.
 
 ## Verified milestones (0.32)
 
@@ -45,10 +53,10 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python -B tools/build_032.py --cxx zig --menu --qa --run-qa -j 3
+python -B tools/build_034.py --cxx zig --menu --qa --run-qa -j 3
 ```
 
-See [BUILD-032](docs/BUILD-032.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-034](docs/BUILD-034.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

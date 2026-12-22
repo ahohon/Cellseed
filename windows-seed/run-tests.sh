@@ -27,7 +27,7 @@ else
   [[ "$(g++ -dumpmachine)" == x86_64-w64-mingw32 ]] ||
     { printf 'The selected compiler is not the native Windows x64 compiler.\n' >&2; exit 2; }
   /ucrt64/bin/python.exe -c 'import sys; sys.exit(0 if sys.platform == "win32" else 1)'
-  pacman -Q make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
+  pacman -Q make diffutils mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
   g++ --version
   /ucrt64/bin/python.exe --version
 

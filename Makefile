@@ -858,3 +858,40 @@ test: test-sysutil-pending test-flip-waiting test-flip-append test-rsx-matrix-dr
 .PHONY: test-rsx-matrix-draw
 test-rsx-matrix-draw:
 	$(MAKE) -C rsx-matrix-draw-reference test
+
+
+.PHONY: test-raster-state
+test-raster-state: $(APP)
+	$(PYTHON) tools/make_raster_state_fixture.py $(BUILD)/raster-state.elf
+	$(APP) --lv2-cell-page-gcm-raster-state $(BUILD)/raster-state.elf > $(BUILD)/raster-state.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/raster-state.txt
+	grep -Fx 'rsx.raster_state packets=8 writes=17 renderer=0 frame=0' $(BUILD)/raster-state.txt
+	grep -Fx 'rsx.mapped_fifo maps=1 unmaps=0 resets=1 publishes=1 nops=1 set_ref_packets=1' $(BUILD)/raster-state.txt
+	! $(APP) --lv2-cell-page-gcm-flip-append $(BUILD)/raster-state.elf > $(BUILD)/raster-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/raster-disabled.txt
+	@set -e; for mode in draw flip bad-mask bad-mrt bad-viewport nan bad-depth nonincrement truncated mixed-range; do \
+		$(PYTHON) tools/make_raster_state_fixture.py $(BUILD)/raster-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-raster-state $(BUILD)/raster-$$mode.elf > $(BUILD)/raster-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/raster-$$mode.txt; \
+		grep -Fx 'rsx.raster_state packets=8 writes=17 renderer=0 frame=0' $(BUILD)/raster-$$mode.txt; \
+		grep -Fx 'rsx.raster_state color_mask=0x1010101' $(BUILD)/raster-$$mode.txt; \
+		grep -Fx 'rsx.mapped_fifo maps=1 unmaps=0 resets=1 publishes=1 nops=1 set_ref_packets=1' $(BUILD)/raster-$$mode.txt; \
+	done
+	$(BUILD)/raster_state_tests $(BUILD)/raster-state.elf $(BUILD)/raster-draw.elf $(BUILD)/raster-flip.elf $(BUILD)/raster-bad-mask.elf $(BUILD)/raster-bad-mrt.elf $(BUILD)/raster-bad-viewport.elf $(BUILD)/raster-nan.elf $(BUILD)/raster-bad-depth.elf $(BUILD)/raster-nonincrement.elf $(BUILD)/raster-truncated.elf $(BUILD)/raster-mixed-range.elf
+$(BUILD)/raster_state_tests: tests/raster_state_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-raster-state: $(BUILD)/raster_state_tests
+
+.PHONY: test-public-raster-state
+test-public-raster-state: $(APP)
+	$(PYTHON) tests/optional/primitives_raster_state.py $(APP) "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-ppu-vmx-fp-032
+test: test-ppu-vmx-fp-032
+test-ppu-vmx-fp-032: $(BUILD)/ppu_vmx_fp_032_tests
+	$(BUILD)/ppu_vmx_fp_032_tests
+$(BUILD)/ppu_vmx_fp_032_tests: tests/ppu_vmx_fp_032_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+test: test-raster-state

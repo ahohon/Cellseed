@@ -9,7 +9,7 @@
 
    ```bash
    pacman -Syu
-   pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
+   pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
    ```
 
    Пакеты: [GNU Make](https://packages.msys2.org/packages/make), [UCRT64 GCC](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-gcc), [UCRT64 Python](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-python). Оболочка и GNU Make из MSYS используются для сценариев; компилирует **нативный Windows-компилятор из UCRT64**. MSYS2 — обновляемый дистрибутив: сценарий сообщает установленные версии, но не гарантирует побитово одинаковые файлы между обновлениями пакетов.

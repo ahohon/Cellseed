@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.34
+
+- Added bounded transactional raster state, eight VMX rounding/conversion operations, and independent actual-input triangle topology probes.
+- Integrated Linux Release, targeted ASan/UBSan and 117/117 standalone Linux QA passed.
+- Add the missing MSYS2 diffutils tool required by the scheduler byte-comparison test.
+- The full guest framebuffer and flip remain unsupported.
+
 ## 0.32
 
 - Integrate bounded GCM callback-poll, flip-waiting and legacy flip append profiles.
