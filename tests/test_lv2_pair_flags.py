@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import sys,subprocess,tempfile,unittest
+import os,sys,subprocess,tempfile,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from make_lv2_pair_flags_fixture import image,MODES
@@ -30,7 +30,7 @@ class Test(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fn=Path(d)/'own.elf';fn.write_bytes(raw)
             r=subprocess.run([EXE,profile,fn,str(budget)],cwd=d,capture_output=True,text=True,timeout=20)
-            self.assertEqual(list(Path(d).iterdir()),[fn]);self.assertEqual(fn.read_bytes(),raw)
+            self.assertEqual(os.listdir(d),[fn.name]);self.assertEqual(fn.read_bytes(),raw)
         return r
     def test_exact_cases(self):
         for name,(total,main,worker,enqueued,set_w,cancel_w,timeouts,deadlock,clock,stop) in CASES.items():
@@ -63,5 +63,5 @@ class Test(unittest.TestCase):
             self.assertEqual((r.returncode,r.stderr),(0,''),r.stdout+r.stderr)
             self.assertRegex(r.stdout,r'^lv2 pair flags memory/scheduler checks=[1-9][0-9]+ PASS\n$')
             print(r.stdout.strip())
-            self.assertEqual(set(Path(d).iterdir()),set(files))
+            self.assertEqual(set(os.listdir(d)),{f.name for f in files})
 if __name__=='__main__':unittest.main()

@@ -18,7 +18,7 @@
 - Separate actual TRIANGLES scope reference: 13,824 lit pixels, exact full CPU/Vulkan RGBA and independent depth, 12 atomic invalid cases.
 - Explicit opt-in one-worker event flag queues: real block, wake, cancel, timeout, dual waiters and virtual time. Fifteen owned ELF cases and 5,175 direct checks; default profiles preserved, original event-flag fixture progress not claimed.
 - SPU AH and BISL, checked independently across full state and reserved controls. Original public ALU/FPU now reach 163/67 instructions before natural unsupported stops; no complete guest execution.
-- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU reference targets, the four-prefix original observer, 321/321 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA and GitHub CI pending. No game frame or gameplay FPS.
+- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU reference targets, the four-prefix original observer, 321/321 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA passed 321/321 and original observer exit 0. A Windows MSYS2 path separator mismatch in test-only file isolation checks was corrected without changing runtime behavior; GitHub CI verification pending. No game frame or gameplay FPS.
 
 ## New in 0.46
 
@@ -26,7 +26,7 @@
 - Separate isolated smooth LINE_LOOP scope: 921,600 exact CPU/Vulkan RGBA pixels and independent depth oracle; 1,174 lit pixels and eight rejected mutations. Physical RSX coverage equivalence is not established.
 - Opt-in production Lv2Process one-worker PPU thread pair with bounded TLS, real guest worker identity, blocking join, exit and stack lifetime. Owned fixture: 203 retired instructions (main 117, worker 86), guest exit 0. Default profiles remain unchanged, no event-flag queues or general scheduling support.
 - Explicit opt-in legacy fixed32 SPUNAME note profile, strict default preserved; ROTQBY supported with 1,280 full-state checks. Pinned original public SPU ALU and FPU reach 127 and 40 instructions respectively before natural unsupported stops; they do not finish. External binaries are not shipped.
-- Integrated Linux Release, targeted ASan/UBSan, five Vulkan/CPU reference targets and 301/301 Linux/native Windows QA passed. Native Windows original observer: 24,077,364 checks, exit 0. GitHub CI pending.
+- Integrated Linux Release, targeted ASan/UBSan, five Vulkan/CPU reference targets and 301/301 Linux/native Windows QA passed. Native Windows original observer: 24,077,364 checks, exit 0. Linux CI passed; Windows UCRT64 exposed a test-harness path comparison mismatch, corrected in current source.
 
 ## New in 0.45
 
