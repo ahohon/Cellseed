@@ -169,9 +169,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto next_get=ctx.fifo_get,next_ref=ctx.fifo_ref;
     auto staged=rsx_raster_state_;
     auto transform=rsx_transform_state_;
-    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0;
+    auto parameters=rsx_shader_parameters_;
+    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes};
         return false;
     };
     const auto set_state=[&](std::uint32_t method,std::uint32_t value) {
@@ -249,6 +250,53 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
             ++transform_packets;transform_writes+=count;next_get+=4+4*count;continue;
         }
+        // Preserve only explicit, bounded shader inputs and configuration.
+        // Timeout is a requested register value, not a scheduler/timer.
+        if(parameters && (method==0x1ff0 || method==0x1ff4 || method==0x1ef8 ||
+                          method==0x1efc || method==0x1f00)) {
+            if(method==0x1ff0 || method==0x1ff4 || method==0x1ef8) {
+                const auto value=m.read_rsx_io_word(next_get+4);
+                if(count!=1 || !value)return reject(*word,method,count);
+                if(method==0x1ff0) {
+                    if(*value&~0xffffu)return reject(*word,method,*value);
+                    parameters->input_mask=*value;
+                }else if(method==0x1ff4) {
+                    if(*value&~0x003fffffu)return reject(*word,method,*value);
+                    parameters->output_mask=*value;
+                }else{
+                    if(*value!=0x0020ffffu && *value!=0x0030ffffu)return reject(*word,method,*value);
+                    parameters->requested_timeout=*value;
+                }
+            }else{
+                // PSL1GHT uploads a load register followed by complete
+                // vectors, up to 32 data words. The data port also supports
+                // a complete-vector block with an already explicit load.
+                // Unlike microcode, constant writes are indexed by load +
+                // register word offset; they do not advance the load.
+                const std::uint32_t first=method==0x1efc?1u:0u;
+                const auto words=count-first;
+                if(words>32 || words%4)return reject(*word,method,count);
+                if(first){
+                    const auto value=m.read_rsx_io_word(next_get+4);
+                    if(!value || *value>=RsxShaderParameters::slots)return reject(*word,method,value.value_or(0));
+                    parameters->constant_load=*value;
+                }
+                if(!parameters->constant_load ||
+                   words/4>RsxShaderParameters::slots-*parameters->constant_load)
+                    return reject(*word,method,count);
+                for(std::uint32_t i=0;i<words/4;++i){
+                    RsxShaderParameters::Constant vector{};
+                    for(std::uint32_t j=0;j<4;++j){
+                        const auto value=m.read_rsx_io_word(next_get+4+4*first+16*i+4*j);
+                        if(!value)return reject(*word,method,0);
+                        vector[j]=*value;
+                    }
+                    parameters->constants[*parameters->constant_load+i]=vector;
+                }
+                parameters->uploaded_constants+=words/4;
+            }
+            ++parameter_packets;parameter_writes+=count;next_get+=4+4*count;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -269,6 +317,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(transform) {
         transform->packets+=transform_packets;transform->writes+=transform_writes;
         rsx_transform_state_=*transform;
+    }
+    if(parameters) {
+        parameters->packets+=parameter_packets;parameters->writes+=parameter_writes;
+        rsx_shader_parameters_=*parameters;
     }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;

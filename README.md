@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.35 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.36 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -11,6 +11,12 @@
 - Experimental GCM/RSX context setup, mapped FIFO commands, display-buffer registration and callback tracking. Unsupported operations stop explicitly rather than reporting fake success.
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
+
+## New in 0.36
+
+- Optional transactional shader-parameter state: bounded vertex input/output masks, requested timeout metadata and 468 raw vec4 constant slots. The original guest stages three parameter packets and 19 words and reaches unsupported vertex array format method `0x1740` at IO `0x1140`. GET remains unchanged, and no drawing or flip has completed. 6,260 transactional checks cover 13 cases and rollback.
+- Two additional actual-input stand-alone Vulkan scopes, QUAD_STRIP and QUADS, with the original guest attributes, shader inputs and matrices; the explicit index decomposition is corroborated by the pinned public reference image. Both 1280×720 readbacks pass independent coverage/color checks (1,843,200 bounded valid pixels and 52,952 strict-nearest interiors). Eight of 14 draw scopes have now been independently rendered in bounded diagnostics, not as one frame.
+- Integrated Linux Release, targeted ASan/UBSan, and all eight standalone Vulkan diagnostics passed. Standalone Linux QA passed 147/147, and Windows x64 cross-build succeeded. Native Windows 0.36 execution is pending.
 
 ## New in 0.35
 
@@ -61,10 +67,10 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python -B tools/build_035.py --cxx zig --menu --qa --run-qa -j 3
+python -B tools/build_036.py --cxx zig --menu --qa --run-qa -j 3
 ```
 
-See [BUILD-035](docs/BUILD-035.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-036](docs/BUILD-036.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

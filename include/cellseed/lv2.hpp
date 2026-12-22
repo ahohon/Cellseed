@@ -80,9 +80,17 @@ struct RsxTransformState {
     std::array<std::optional<Instruction>,slots> program{};
     std::uint64_t packets=0,writes=0,uploaded_instructions=0;
 };
+struct RsxShaderParameters {
+    static constexpr std::size_t slots=468;
+    using Constant=std::array<std::uint32_t,4>;
+    std::optional<std::uint32_t> input_mask,output_mask,requested_timeout,constant_load;
+    std::array<std::optional<Constant>,slots> constants{};
+    std::uint64_t packets=0,writes=0,uploaded_constants=0;
+};
 struct RsxStateReject {
     std::uint32_t io,header,method,value,staged_packets,staged_writes;
     std::uint32_t staged_transform_packets=0,staged_transform_writes=0;
+    std::uint32_t staged_parameter_packets=0,staged_parameter_writes=0;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -130,6 +138,7 @@ private:
     std::optional<FlipAppendState> flip_append_;
     std::optional<RsxRasterState> rsx_raster_state_;
     std::optional<RsxTransformState> rsx_transform_state_;
+    std::optional<RsxShaderParameters> rsx_shader_parameters_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -238,6 +247,11 @@ public:
         if(!enable_rsx_raster_state())return false;
         rsx_transform_state_.emplace();return true;
     }
+    bool enable_rsx_shader_parameters() noexcept {
+        if(!enable_rsx_transform_state())return false;
+        rsx_shader_parameters_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}
     [[nodiscard]] const auto& rsx_raster_state() const noexcept {return rsx_raster_state_;}
     [[nodiscard]] const auto& rsx_state_reject() const noexcept {return rsx_state_reject_;}

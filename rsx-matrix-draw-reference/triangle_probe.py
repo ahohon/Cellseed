@@ -6,14 +6,15 @@ from point_probe import call, build, bind, words
 
 # Each scope starts from the diagnostic clear and raster defaults; never
 # combine the scopes into a purported guest framebuffer.
-def oracle(blob, scope, image):
+def oracle(blob, scope, image, explicit_tris=None):
     start=16+8*(scope-4)
     p=[];c=[]
     for i in range(start,start+8):
         v=blob[16*i:16*(i+1)]
         x,y,z=struct.unpack('>3f',v[:12]);assert z==-1
         p.append((640*(x+1),360*(1-y)));c.append(tuple(v[12:]))
-    if scope==4: tris=[(0,1,2),(3,4,5)] # incomplete suffix 6,7 discarded
+    if explicit_tris is not None:tris=explicit_tris
+    elif scope==4: tris=[(0,1,2),(3,4,5)] # incomplete suffix 6,7 discarded
     elif scope==5: tris=[(i,i+1,i+2) for i in range(6)]
     else: tris=[(0,i,i+1) for i in range(1,7)]
     a=np.frombuffer(image,dtype=np.uint8).reshape((720,1280,4))

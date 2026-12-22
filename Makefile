@@ -936,3 +936,39 @@ test-ppu-vmx-est-033: $(BUILD)/ppu_vmx_est_033_tests
 	$(BUILD)/ppu_vmx_est_033_tests
 $(BUILD)/ppu_vmx_est_033_tests: tests/ppu_vmx_est_033_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-shader-parameters
+test-shader-parameters: $(APP)
+	$(PYTHON) tools/make_shader_parameters_fixture.py $(BUILD)/shader-parameters.elf
+	$(APP) --lv2-cell-page-gcm-shader-parameters $(BUILD)/shader-parameters.elf > $(BUILD)/shader-parameters.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/shader-parameters.txt
+	grep -Fx 'rsx.shader_parameters packets=7 writes=21 uploaded_constants=4 execution=0 frame=0' $(BUILD)/shader-parameters.txt
+	grep -Fx 'rsx.input_mask=0x9' $(BUILD)/shader-parameters.txt
+	grep -Fx 'rsx.output_mask=0x25' $(BUILD)/shader-parameters.txt
+	grep -Fx 'rsx.requested_timeout=0x20ffff' $(BUILD)/shader-parameters.txt
+	grep -Fx 'rsx.constant_load=467' $(BUILD)/shader-parameters.txt
+	! $(APP) --lv2-cell-page-gcm-transform-state $(BUILD)/shader-parameters.elf > $(BUILD)/shader-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/shader-disabled.txt
+	@set -e; for mode in draw flip bad-input bad-output bad-timeout bad-load overflow partial over-method-range nonincrement truncated; do \
+		$(PYTHON) tools/make_shader_parameters_fixture.py $(BUILD)/shader-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-shader-parameters $(BUILD)/shader-$$mode.elf > $(BUILD)/shader-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/shader-$$mode.txt; \
+		grep -Fx 'rsx.shader_parameters packets=7 writes=21 uploaded_constants=4 execution=0 frame=0' $(BUILD)/shader-$$mode.txt; \
+		grep -Fx 'rsx.input_mask=0x9' $(BUILD)/shader-$$mode.txt; \
+		grep -Fx 'rsx.constant_load=467' $(BUILD)/shader-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_shader_parameters_fixture.py $(BUILD)/shader-missing-load.elf --mode missing-load
+	! $(APP) --lv2-cell-page-gcm-shader-parameters $(BUILD)/shader-missing-load.elf > $(BUILD)/shader-missing-load.txt
+	grep -q '^stop=model-limit ' $(BUILD)/shader-missing-load.txt
+	grep -Fx 'rsx.shader_parameters packets=0 writes=0 uploaded_constants=0 execution=0 frame=0' $(BUILD)/shader-missing-load.txt
+	$(BUILD)/shader_parameters_tests $(BUILD)/shader-parameters.elf $(BUILD)/shader-draw.elf $(BUILD)/shader-flip.elf $(BUILD)/shader-bad-input.elf $(BUILD)/shader-bad-output.elf $(BUILD)/shader-bad-timeout.elf $(BUILD)/shader-bad-load.elf $(BUILD)/shader-overflow.elf $(BUILD)/shader-partial.elf $(BUILD)/shader-over-method-range.elf $(BUILD)/shader-nonincrement.elf $(BUILD)/shader-truncated.elf $(BUILD)/shader-missing-load.elf
+$(BUILD)/shader_parameters_tests: tests/shader_parameters_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-shader-parameters: $(BUILD)/shader_parameters_tests
+
+.PHONY: test-public-shader-parameters
+test-public-shader-parameters: $(APP)
+	$(PYTHON) tests/optional/primitives_shader_parameters.py $(APP) "$(PRIMITIVES_ELF)"
+
+# Integrated shader parameter regression.
+test: test-shader-parameters

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.36
+
+- Bounded shader parameter state, 468 raw vec4 constants and validated rollback.
+- Two additional real guest-input quad diagnostics, verified against an independent pinned public reference image; eight isolated scopes so far.
+- Integrated Linux Release, targeted ASan/UBSan and 147/147 standalone Linux QA passed. Windows x64 cross-build succeeded.
+
 ## 0.35
 
 - Bounded transform load/start and vertex-program memory state, without shader execution.
