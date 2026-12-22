@@ -20,7 +20,7 @@
 - New PPU square-root operations and nine VMX integer multiply-add/sum operations. An independent public VPU regression with the expanded opt-in TTY captured 8,091,027 of 11,757,642 reference bytes exactly after 1,580,640,698 guest instructions; the test stopped on the next unsupported instruction, not a successful guest exit.
 - Experimental empty Sysutil callback queue, waiting flip state and bounded legacy flip command append. Earlier profiles retain their previous behavior.
 
-The integrated Linux release suite, targeted ASan/UBSan regressions and standalone Linux QA (103/103) passed. Earlier 0.29 native Windows QA passed 77/77 cases on an Intel Core i5-14600KF and NVIDIA GeForce RTX 4070; it is not evidence that 0.32 has already passed native Windows testing.
+The integrated Linux release suite, targeted ASan/UBSan regressions and standalone Linux QA (103/103) passed. Native Windows QA (103/103) also passed on an Intel Core i5-14600KF and NVIDIA GeForce RTX 4070. The unmodified public graphics homebrew reproduced the expected stop after 18,574 guest instructions and 43 imports, with PUT=0x1554 and GET=0x1000. These are native CPU/guest tests, not a native GPU frame or gameplay FPS result.
 
 These are CPU conformance and standalone graphics diagnostics, not gaming benchmarks. See the [FIFO append notes](docs/GCM-FLIP-APPEND.md), [RSX bridge](docs/RSX-MATRIX-DRAW-BRIDGE-030.md), [POINTS probe](docs/RSX-FIRST-POINTS-032.md) and [historical notes](README.ru.md) for precise limitations.
 

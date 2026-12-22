@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,8 +12,22 @@ class RamOutputCli(unittest.TestCase):
             fn=Path(d)/'own.elf';files=image(mode);fn.write_bytes(files)
             p=subprocess.run([BIN,cmd,str(fn)]+([] if budget is None else [str(budget)]),
                              capture_output=True,text=True,timeout=10,cwd=d)
-            self.assertEqual(list(Path(d).iterdir()),[fn]);self.assertEqual(fn.read_bytes(),files)
+            # Compare actual entry names, not reconstructed full paths:
+            # MSYS2 Windows pathlib may use different separators for iterdir.
+            self.assertEqual(os.listdir(d), ['own.elf']);self.assertEqual(fn.read_bytes(),files)
             self.assertNotIn('lv2.tty.channel=',p.stdout);return p
+    def test_directory_entry_names_detect_unexpected_files(self):
+        # The isolation invariant is an exact single entry (including
+        # on Windows); neither paths nor their separator spellings matter.
+        with tempfile.TemporaryDirectory() as d:
+            fn=Path(d)/'own.elf';fn.write_bytes(b'fixture')
+            self.assertEqual(os.listdir(d), ['own.elf'])
+            (Path(d)/'unexpected').mkdir()
+            self.assertNotEqual(os.listdir(d), ['own.elf'])
+            (Path(d)/'unexpected').rmdir()
+            (Path(d)/'output.txt').write_bytes(b'output')
+            self.assertNotEqual(os.listdir(d), ['own.elf'])
+            self.assertEqual(fn.read_bytes(), b'fixture')
     def test_guest_binary_output_separate_from_stdout(self):
         for mode,closes in [('ok',1),('close-by-exit',0),('stale',1)]:
             p=self.runelf(mode);self.assertEqual(p.returncode,0,p.stdout+p.stderr)

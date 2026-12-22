@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,9 @@ class LargeTtyCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'own.elf';path.write_bytes(data)
             r=subprocess.run([BIN,mode,str(path)],cwd=d,capture_output=True,timeout=30)
-            self.assertEqual(list(Path(d).iterdir()),[path]);self.assertEqual(path.read_bytes(),data)
+            # Compare actual entry names, not reconstructed full paths:
+            # MSYS2 Windows pathlib may use different separators for iterdir.
+            self.assertEqual(os.listdir(d), ['own.elf']);self.assertEqual(path.read_bytes(),data)
             self.assertFalse(r.stderr);self.assertLess(len(r.stdout),2048);return r
     def test_exact_capacity_and_over_one(self):
         for mode,rc in (('cap',0),('over-one',1)):

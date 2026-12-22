@@ -8,7 +8,7 @@
 - Implement nine VMX integer multiply-add/sum operations and PPU square-root operations.
 - Add an opt-in 16 MiB TTY capture profile preserving legacy limits; original VPU produced 8,091,027 exact reference bytes before an unsupported instruction.
 - Integrated Linux release and targeted sanitizer tests passed, with 103/103 standalone QA cases.
-- Fixed a Windows CSV fixture newline regression and an allocation-bound warning exposed by GCC 15; GitHub workflow verification is pending. No commercial games are supported or benchmarked.
+- Fixed a Windows CSV fixture newline regression and an allocation-bound warning exposed by GCC 15; Linux GitHub CI passed. An additional Windows MSYS2 test-path separator mismatch was corrected without changing the emulator runtime; Windows CI verification remains pending. Native Windows QA independently passed all 103 cases. No commercial games are supported or benchmarked.
 
 ## 0.29
 
