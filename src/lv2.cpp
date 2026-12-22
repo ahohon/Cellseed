@@ -279,7 +279,30 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     PointPhase point_phase=PointPhase::none;
     struct PointRange { std::uint32_t first,count; };
     std::array<PointRange,2> point_ranges{};
-    std::uint32_t point_scopes=0,point_first=0,point_count=0,draw_mode=0;
+    std::uint32_t point_scopes=0,point_first=0,point_count=0,draw_mode=0,draw_begin_io=0;
+    // Bounded descriptor table is selected by *committed ordinal*, not by
+    // topology alone. All five final polygon scopes use primitive10. Only
+    // the explicit host experiment can reach ordinal10 and beyond.
+    struct PrefixDescriptor {std::uint32_t mode,first,count;RsxPointRenderer renderer;RsxDrawQuality quality;};
+    constexpr auto verified=RsxDrawQuality::verified_host_reference;
+    constexpr auto uncalibrated=RsxDrawQuality::uncalibrated_ideal_smooth;
+    const std::array<PrefixDescriptor,14> prefix_descriptors{{
+        {1,0,4,point_renderer_,verified},{2,4,4,prefix_line_renderer_,verified},
+        {4,8,4,prefix_strip_renderer_,verified},{3,12,4,prefix_loop_renderer_,verified},
+        {5,16,8,prefix_triangles_renderer_,verified},{6,24,8,prefix_triangle_strip_renderer_,verified},
+        {7,32,8,prefix_triangle_fan_renderer_,verified},{9,40,8,prefix_quad_strip_renderer_,verified},
+        {8,48,8,prefix_quads_renderer_,verified},{10,78,6,prefix_polygon_fill_renderer_,verified},
+        {10,84,6,experimental_polygon_callbacks_.smooth,uncalibrated},
+        {10,90,6,experimental_polygon_callbacks_.points,verified},
+        {10,96,6,experimental_polygon_callbacks_.line,verified},
+        {10,102,6,experimental_polygon_callbacks_.stipple,verified},
+    }};
+    const PrefixDescriptor* prefix_draw=nullptr;
+    if(rsx_draw_prefix_ && rsx_draw_prefix_->committed<prefix_descriptors.size() &&
+       (rsx_draw_prefix_->committed<10 || rsx_draw_prefix_->reference_mode==RsxPrefixMode::experimental_ideal_smooth)){
+        const auto& candidate=prefix_descriptors[rsx_draw_prefix_->committed];
+        if(candidate.renderer)prefix_draw=&candidate;
+    }
     // Immutable clear plans: all validate against live guest backing;
     // no memory modifications until the entire PUT batch passes.
     struct ClearPlan {
@@ -439,36 +462,17 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_polygon_fill_renderer_?10u:prefix_quads_renderer_?9u:prefix_quad_strip_renderer_?8u:prefix_triangle_fan_renderer_?7u:prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
-                   *arg==std::array<std::uint32_t,10>{1u,2u,4u,3u,5u,6u,7u,9u,8u,10u}[rsx_draw_prefix_->committed]):*arg==1u)){
-                draw_mode=*arg;
+               (rsx_draw_prefix_?(prefix_draw && *arg==prefix_draw->mode):*arg==1u)){
+                draw_mode=*arg;draw_begin_io=next_get;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
             }
             if(point_phase==PointPhase::begun && *word==0x00041814u){
                 point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
-                // Only the explicitly admitted original triangle and quad
-                // profiles may stage eight vertices, at start16/24/32/40/48.
-                // The exact tenth BACK FILL polygon stages start78/count6.
-                // All earlier/owned profiles retain their original four cap.
-                const bool triangles_prefix=rsx_draw_prefix_ && prefix_triangles_renderer_ &&
-                    rsx_draw_prefix_->committed==4 && draw_mode==5;
-                const bool triangle_strip_prefix=rsx_draw_prefix_ && prefix_triangle_strip_renderer_ &&
-                    rsx_draw_prefix_->committed==5 && draw_mode==6;
-                const bool triangle_fan_prefix=rsx_draw_prefix_ && prefix_triangle_fan_renderer_ &&
-                    rsx_draw_prefix_->committed==6 && draw_mode==7;
-                const bool quad_strip_prefix=rsx_draw_prefix_ && prefix_quad_strip_renderer_ &&
-                    rsx_draw_prefix_->committed==7 && draw_mode==9;
-                const bool quads_prefix=rsx_draw_prefix_ && prefix_quads_renderer_ &&
-                    rsx_draw_prefix_->committed==8 && draw_mode==8;
-                const bool polygon_fill_prefix=rsx_draw_prefix_ && prefix_polygon_fill_renderer_ &&
-                    rsx_draw_prefix_->committed==9 && draw_mode==10;
-                if((triangles_prefix?(point_first!=16 || point_count!=8):
-                    triangle_strip_prefix?(point_first!=24 || point_count!=8):
-                    triangle_fan_prefix?(point_first!=32 || point_count!=8):
-                    quad_strip_prefix?(point_first!=40 || point_count!=8):
-                    quads_prefix?(point_first!=48 || point_count!=8):
-                    polygon_fill_prefix?(point_first!=78 || point_count!=6):point_count>4) ||
+                // The exact count/start for enlarged original scopes comes
+                // from the selected ordinal. Earlier/owned four-vertex cap
+                // and final range validation are preserved.
+                if((prefix_draw && prefix_draw->count>4?(point_first!=prefix_draw->first || point_count!=prefix_draw->count):point_count>4) ||
                    point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
@@ -782,13 +786,13 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(point_phase==PointPhase::closed){
         // Narrow owned POINTS interface. All source and attachment spans
         // privately staged, never pass Memory or a live guest pointer.
-        const bool prefix_large=rsx_draw_prefix_ && surface &&
+        const bool prefix_large=prefix_draw && surface &&
             surface->width==1280 && surface->height==720 &&
             surface->pitch[0]==5120 && surface->pitch[4]==5120 &&
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
-            point_scopes==1 && point_ranges[0].count==(draw_mode==10?6u:draw_mode>=5?8u:4u) &&
-            point_ranges[0].first==(draw_mode==10?78u:draw_mode==8?48u:draw_mode==9?40u:draw_mode==7?32u:draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
+            point_scopes==1 && point_ranges[0].count==prefix_draw->count &&
+            point_ranges[0].first==prefix_draw->first;
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
@@ -797,6 +801,18 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
            !staged || !staged->color_mask || *staged->color_mask!=0x01010101u ||
            (!prefix_large && (surface->color_span>1024*1024 || surface->depth_span>1024*1024)))
             return reject(0,0x1814,0);
+        // The extra polygon descriptors require the actual explicitly
+        // written mode/smoothing/stipple state before callback invocation.
+        // Renderer independently revalidates the full source and targets.
+        if(prefix_draw && rsx_draw_prefix_->committed>=10){
+            const auto idx=rsx_draw_prefix_->committed-10;
+            constexpr std::array<std::uint32_t,4> back{0x1b02u,0x1b00u,0x1b01u,0x1b02u};
+            if(idx>=back.size() || primitive->back_polygon_mode!=back[idx] || primitive->front_polygon_mode ||
+               primitive->polygon_smooth!=(idx==0?1u:0u) ||
+               primitive->polygon_stipple!=(idx==3?std::optional<std::uint32_t>{1u}:std::optional<std::uint32_t>{}) ||
+               primitive->line_smooth!=0u || primitive->line_stipple!=0u || primitive->line_width!=8u ||
+               primitive->point_size!=0x3f800000u)return reject(0,0x1814,0);
+        }
         const auto color_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[0],
                    depth_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[4];
         const auto color_pitch=*surface->pitch[0],depth_pitch=*surface->pitch[4],row=surface->width*4;
@@ -880,8 +896,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==10?prefix_polygon_fill_renderer_:draw_mode==8?prefix_quads_renderer_:draw_mode==9?prefix_quad_strip_renderer_:draw_mode==7?prefix_triangle_fan_renderer_:draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
-                    draw_mode==2?prefix_line_renderer_:point_renderer_;
+                const auto renderer=prefix_draw?prefix_draw->renderer:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
                 }
@@ -953,8 +968,26 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         primitive->invalidations+=invalidations;rsx_primitive_state_=*primitive;
     }
     if(rsx_draw_prefix_){
+        // No allocation: this fixed record is committed only after all
+        // private rendering/backing checks and guest A/Z, GET/REF/state.
+        // A refusal above cannot touch ordinal or quality. Later exact
+        // individual draws never promote an already uncalibrated surface.
         auto& prefix=*rsx_draw_prefix_;
-        prefix.end[prefix.committed]=next_get;prefix.mode[prefix.committed]=draw_mode;
+        const auto ordinal=prefix.committed;
+        const auto quality=prefix_draw->quality;
+        prefix.begin[ordinal]=draw_begin_io;prefix.end[ordinal]=next_get;prefix.mode[ordinal]=draw_mode;
+        prefix.scope_quality[ordinal]=quality;
+        if(quality==uncalibrated){
+            prefix.uncalibrated_draw_mask|=1u<<ordinal;
+            if(!prefix.first_uncalibrated_ordinal){
+                prefix.first_uncalibrated_ordinal=ordinal;
+                prefix.first_uncalibrated_begin_io=draw_begin_io;
+                prefix.experimental_model=RsxExperimentalModel::ideal_area_integral_smooth_polygon_v1;
+            }
+            prefix.surface_quality=uncalibrated;
+        }else if(!prefix.uncalibrated_draw_mask){
+            prefix.surface_quality=verified;++prefix.verified_prefix_draws;
+        }
         ++prefix.committed;
     }
     if(queued_flip){
@@ -1146,6 +1179,18 @@ Stop Lv2Process::virtual_video_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
         ++video.config_queries;p.gpr[3]=0;return Stop::running;
     }
     return Stop::unhandled_import;
+}
+Stop Lv2Process::gcm_debug_output_import(Ppu& p,Memory& m) noexcept {
+    // Primary ABI is void(s32). Do not invent a return code, do not consume
+    // pending FIFO or modify guest memory. Reject unknown numeric values and
+    // admission before initialized context rather than silently ignoring them.
+    if(!gcm_debug_output_ || main_cpu_!=&p || main_memory_!=&m ||
+       !gcm_first_segment_ || !rsx_context_ || !m.has_rsx_context() ||
+       p.gpr[3]<1 || p.gpr[3]>3 || gcm_debug_output_->requests==UINT64_MAX)
+        return Stop::model_limit;
+    gcm_debug_output_->wire_level=static_cast<std::uint8_t>(p.gpr[3]);
+    ++gcm_debug_output_->requests;
+    return Stop::running;
 }
 Stop Lv2Process::gcm_first_segment_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m)return Stop::model_limit;
@@ -1860,14 +1905,40 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             if(parent!=slot+1 && Memory::worker_address(a,slot))return false;
         return true;
     };
+    const auto pending_private_output=[&](std::size_t target){
+        for(const auto& w:q.flag_waits)
+            if(w && w->out && Memory::worker_address(w->out,target-1))return true;
+        return false;
+    };
+    const auto orphan_zombie=[&](std::size_t target){
+        if(!q.zombie_master_exit || target<2 || target>=q.context_limit)return false;
+        const auto& child=q.children[target-1];
+        return child.parent==1 && child.state==Child::exited && child.tls_released &&
+               mem.covers(Memory::worker_stack_at(target-1),Memory::worker_stack_bytes) &&
+               !mem.covers(Memory::worker_tls_at(target-1),1) &&
+               !q.joins[target] && !q.flag_waits[target] && !q.mutex_waits[target] && !q.sleep_waits[target];
+    };
+    const auto join_authorized=[&](std::size_t target,std::size_t caller){
+        return q.children[target-1].parent==caller ||
+               (caller==0 && q.children[0].state==Child::reaped && orphan_zombie(target));
+    };
+    const auto valid_saved_join=[&](std::size_t parent,std::size_t target){
+        const auto& j=q.joins[parent];const auto& caller=q.cpu(main,parent);
+        return j && j->target==target && join_authorized(target,parent) &&
+               q.running(parent) && caller.pc==j->pc && caller.gpr[3]==q.id(target) &&
+               caller.gpr[4]==j->out && valid_join_out(j->out,target,parent);
+    };
     const auto complete_join=[&](std::size_t parent){
         if(!q.joins[parent])return false;
         const auto join=*q.joins[parent];
         auto& child=q.children[join.target-1];auto& caller=q.cpu(main,parent);
-        if(child.state!=Child::exited || child.parent!=parent || !q.running(parent) ||
+        if(child.state!=Child::exited || !join_authorized(join.target,parent) || !q.running(parent) ||
            caller.pc!=join.pc || caller.gpr[3]!=q.id(join.target) || caller.gpr[4]!=join.out ||
-           !valid_join_out(join.out,join.target,parent) || !mem.free_worker_thread(join.target-1))return false;
+           !valid_join_out(join.out,join.target,parent) ||
+           (q.exit_wrapper && pending_private_output(join.target)) ||
+           !(child.tls_released?mem.reap_worker_stack(join.target-1):mem.free_worker_thread(join.target-1)))return false;
         mem.write(join.out,8,child.exit_value);caller.gpr[3]=0;child.state=Child::reaped;
+        if(parent!=child.parent)++q.zombie_stats.orphan_joins;
         q.joins[parent].reset();++q.stats.joins;return true;
     };
     while(retired<budget){
@@ -1942,6 +2013,38 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;q.last_accepted=q.last_create;++q.stats.creates;
                 continue;
             }
+            if(q.exit_wrapper && imp->thread_exit_wrapper()){
+                auto& xs=q.exit_stats;
+                ++xs.attempts;xs.last_caller=q.id(current);xs.last_value=p.gpr[3];xs.last_tp=p.gpr[13];
+                // No thread atexit registration imports are admitted: this
+                // is the callback-free wrapper, not general PRX teardown
+                // or process exit. Never return into the exited guest.
+                if(!worker || !q.running(current))return fail(Stop::model_limit);
+                auto& child=q.children[current-1];
+                bool leaves_zombies=false;
+                for(std::size_t i=1;i<q.context_limit;++i){
+                    if(!q.live(i) || q.children[i-1].parent!=current)continue;
+                    // In this opt-in subset only a master whose children
+                    // have already exited through the TLS-release wrapper
+                    // may leave their actual joinable zombie stacks/IDs.
+                    if(current!=1 || !orphan_zombie(i))return fail(Stop::model_limit);
+                    leaves_zombies=true;
+                }
+                if(child.tls_released || p.gpr[13]!=Memory::worker_tp_at(current-1) ||
+                   !mem.covers(Memory::worker_tls_at(current-1),1) ||
+                   !mem.covers(Memory::worker_stack_at(current-1),1) ||
+                   !pair_mutex_lifecycle_safe(mem,current) || pending_private_output(current))
+                    return fail(Stop::model_limit);
+                const bool joining=q.joins[child.parent] && q.joins[child.parent]->target==current;
+                if(joining && !valid_saved_join(child.parent,current))return fail(Stop::model_limit);
+                // All potentially failing guest state checks precede the
+                // TLS release, exit state, and optional join publication.
+                if(!mem.release_worker_tls(current-1))return fail(Stop::model_limit);
+                child.tls_released=true;child.exit_value=p.gpr[3];child.state=Child::exited;
+                ++q.stats.exits;++xs.completed;if(leaves_zombies)++q.zombie_stats.master_exits;
+                if(joining && !complete_join(child.parent))return fail(Stop::model_limit);
+                continue;
+            }
             if(q.sync_services && (imp->kind()==PrxKind::clock || (!worker && (imp->kind()==PrxKind::on_exitspawn || imp->kind()==PrxKind::on_Exitspawn)))){
                 if(const auto outcome=dispatch_import(imp->kind(),p,mem);outcome!=Stop::running)return fail(outcome);
                 continue;
@@ -2005,7 +2108,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         if(n==44 && (!worker || q.context_limit>=3)){
             std::size_t target=q.context_limit;
             for(std::size_t i=1;i<q.context_limit;++i)
-                if(p.gpr[3]==q.id(i) && q.live(i) && q.children[i-1].parent==current){target=i;break;}
+                if(p.gpr[3]==q.id(i) && q.live(i) && join_authorized(i,current)){target=i;break;}
             if(target>=q.context_limit || !valid_join_out(p.gpr[4],target,current))return fail(Stop::model_limit,n);
             q.joins[current]=PpuThreadPair::JoinWait{target,p.gpr[4],p.pc};
             if(q.children[target-1].state==Child::runnable)++q.stats.blocked_joins;
@@ -2014,9 +2117,16 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         }
         if(!worker && n==3){
             if(q.children[0].state!=Child::reaped)return fail(Stop::model_limit,n);
-            for(std::size_t i=2;i<q.context_limit;++i)if(q.live(i))return fail(Stop::model_limit,n);
+            for(std::size_t i=2;i<q.context_limit;++i)
+                if(q.live(i) && (!orphan_zombie(i) || pending_private_output(i)))return fail(Stop::model_limit,n);
             if(q.sync_services){
                 if(!pair_mutex_lifecycle_safe(mem,0))return fail(Stop::model_limit,n);
+                // Actual guest process termination releases remaining
+                // zombie stack mappings. This is not a join or fake exit.
+                if(q.zombie_master_exit)for(std::size_t i=2;i<q.context_limit;++i)if(q.live(i)){
+                    if(!mem.reap_worker_stack(i-1))return fail(Stop::model_limit,n);
+                    q.children[i-1].state=Child::reaped;++q.zombie_stats.process_reaps;
+                }
                 q.mutex_stats.reaped+=mutex_count_;mutex_count_=0;mutexes_.fill({});
             }
             if(q.event_queues)close_event_flags();
@@ -2101,7 +2211,9 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=flip_append_ && imp->flip_append()
+            const auto outcome=gcm_debug_output_ && imp->gcm_debug_output()
+                ?gcm_debug_output_import(ppu,memory)
+                :flip_append_ && imp->flip_append()
                 ?flip_append_import(ppu,memory)
                 :flip_waiting_ && imp->flip_waiting()
                 ?flip_waiting_import(imp->nid,ppu,memory)

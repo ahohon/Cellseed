@@ -25,16 +25,23 @@ enum class RsxIoResult { ready, invalid, conflict };
 class Memory {
     std::vector<std::uint8_t> bytes_;
     // Baseline flat RAM is separate from the optional, bounded LV2 data arena.
-    // 0 = free; start = run length; 255 = subsequent page.
-    static constexpr std::uint32_t arena_base = 0x30000000, page = 0x10000, pages = 64;
-    std::array<std::uint8_t, pages> ownership_{};
-    std::array<bool,pages> ownership_1m_{};
+    // 0 = free; start = run length; UINT16_MAX = subsequent page.
+    // The active default remains exactly 4 MiB; only an explicit pre-start
+    // opt-in selects a bounded 32 MiB user arena.
+    static constexpr std::uint32_t arena_base = 0x30000000, page = 0x10000,
+        default_pages = 64, large_pages = 512;
+    static constexpr std::uint16_t allocation_tail=UINT16_MAX;
+    std::uint32_t heap_pages_=default_pages;
+    std::array<std::uint16_t,large_pages> ownership_{};
+    std::array<bool,large_pages> ownership_1m_{};
     // IO page offset -> guest effective address and a reverse map for the
-    // four 1MiB user-heap slots. Zero EA cannot be a valid heap mapping.
+    // at most 32 1MiB user-heap slots. Zero EA cannot be a valid heap mapping.
     static constexpr std::uint32_t io_page=0x100000,io_slots=256;
     static constexpr std::uint16_t io_unmapped=UINT16_MAX;
     std::array<std::uint32_t,io_slots> rsx_ea_{};
-    std::array<std::uint16_t,pages*page/io_page> rsx_io_{io_unmapped,io_unmapped,io_unmapped,io_unmapped};
+    std::array<std::uint16_t,large_pages*page/io_page> rsx_io_=[]{
+        std::array<std::uint16_t,large_pages*page/io_page> slots{};slots.fill(io_unmapped);return slots;
+    }();
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> heap_, main_stack_;
@@ -78,6 +85,8 @@ public:
     [[nodiscard]] bool enable_sixth_worker_slot() noexcept;
     [[nodiscard]] bool map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot=0);
     [[nodiscard]] bool free_worker_thread(std::size_t slot=0) noexcept;
+    [[nodiscard]] bool release_worker_tls(std::size_t slot) noexcept;
+    [[nodiscard]] bool reap_worker_stack(std::size_t slot) noexcept;
     [[nodiscard]] static constexpr bool worker_address(std::uint64_t a,std::size_t slot) noexcept {
         return slot<worker_slots && a>=worker_stack_at(slot) &&
             a<std::uint64_t{worker_tls_at(slot)}+worker_tls_system+worker_tls_limit;
@@ -105,7 +114,8 @@ public:
     [[nodiscard]] bool has_rsx_device() const noexcept { return !rsx_device_.empty(); }
     [[nodiscard]] std::uint32_t rsx_local_size() const noexcept { return static_cast<std::uint32_t>(rsx_local_.size()); }
     // Create one fresh, NX primary stack. Returns false on unsupported mapping/reinitialization.
-    [[nodiscard]] bool map_main_stack();
+    [[nodiscard]] bool map_main_stack(std::uint32_t bytes=stack_bytes);
+    [[nodiscard]] std::uint32_t main_stack_begin() const noexcept {return stack_end-static_cast<std::uint32_t>(main_stack_.size());}
     explicit Memory(std::size_t length) : bytes_(length) {}
     // Extent for loading the static image; excludes the separate data-only heap.
     void set_image_writable(std::vector<GuestRange> ranges) noexcept { image_writable_.swap(ranges); }
@@ -116,7 +126,9 @@ public:
     // Search only inside an already readable, explicitly bounded guest extent.
     [[nodiscard]] std::optional<std::uint64_t> nul_within(std::uint64_t a, std::uint64_t n) const noexcept;
     [[nodiscard]] bool valid_output(std::uint64_t a, unsigned width) const noexcept;
-    // Returns a nonzero guest address; never a host pointer, never grows the 4 MiB cap.
+    // Explicit single startup selection; ordinary processes retain 4 MiB.
+    [[nodiscard]] bool enable_large_user_arena() noexcept;
+    // Returns a nonzero guest address; never a host pointer or exceeds the selected cap.
     [[nodiscard]] std::uint32_t allocate_pages(std::uint64_t length, std::uint32_t alignment);
     // Terminate this process' virtual allocations; the static image is kept for diagnostics.
     void close_user_pages() noexcept;
@@ -155,14 +167,22 @@ public:
 };
 
 class MfcChannels;
+// Default preserves the strict proven FESD subset. Explicit opt-in
+// selects the SPU ISA-permitted nonpropagation/default QNaN policy
+// for positive noncanonical quiet NaNs only; a separately selected
+// experimental profile also handles positive signaling NaNs.
+enum class SpuFesdNanProfile { strict, canonicalize_positive_quiet_nan, canonicalize_positive_nan };
 
 class Spu {
     // Standalone default environment: nearest-even in both slices, clear sticky flags.
     std::array<std::uint32_t,4> fpscr_{};
+    SpuFesdNanProfile fesd_nan_profile_=SpuFesdNanProfile::strict;
     friend class MfcChannels;
     [[nodiscard]] Result step_with_channels(MfcChannels* channels);
     [[nodiscard]] Result run_with_channels(std::uint64_t budget, MfcChannels* channels);
 public:
+    Spu()=default;
+    explicit Spu(SpuFesdNanProfile profile) : fesd_nan_profile_(profile) {}
     static constexpr std::uint32_t local_size = 256 * 1024;
     using Quad = std::array<std::uint32_t, 4>; // lane 0 is preferred word
     [[nodiscard]] const Quad& floating_status() const noexcept { return fpscr_; }

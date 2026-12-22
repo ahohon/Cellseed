@@ -17,6 +17,8 @@ struct OwnedSpuPrintfEvent {
     std::uint32_t queue_id=0;
     bool operator==(const OwnedSpuPrintfEvent&) const = default;
 };
+// Caller-selected finite byte sink; guest cannot change this policy.
+enum class SpuPrintfSinkProfile { standard_8k, extended_64k };
 enum class SpuPrintfEventStatus {
     captured, accepted, dispatched, bad_attachment, busy, no_event, wrong_phase,
     mailbox_state, bad_port, bad_ls_span, unsupported_format,
@@ -31,10 +33,11 @@ enum class SpuPrintfEventStatus {
 // second RDCH wait (actual produced byte count). No automatic guest
 // execution or host format-string evaluation.
 class SpuPrintfEventHost {
-    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,sink_limit_=8192;
+    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,max_sink_limit_=65536;
     Spu& spu_;
     MfcChannels& channels_;
     OwnedSpuPrintfAttachment attachment_;
+    unsigned sink_capacity_=default_sink_limit_;
     std::optional<OwnedSpuPrintfEvent> pending_;
     bool captured_=false;
     std::uint32_t argument_=0,format_=0,wait_pc_=0;
@@ -42,16 +45,18 @@ class SpuPrintfEventHost {
     std::array<std::uint8_t,argument_bytes_> argument_snapshot_{};
     std::array<std::uint8_t,format_limit_> format_snapshot_{};
     std::array<std::uint8_t,stage_limit_> stage_{};
-    std::array<std::uint8_t,sink_limit_> output_{};
+    std::array<std::uint8_t,max_sink_limit_> output_{};
     [[nodiscard]] bool attachment_fields_valid() const noexcept;
     [[nodiscard]] bool attachment_valid() const noexcept;
     [[nodiscard]] bool record_unchanged() const noexcept;
 public:
-    SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment) noexcept;
+    SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment,
+                       SpuPrintfSinkProfile sink=SpuPrintfSinkProfile::standard_8k) noexcept;
     ~SpuPrintfEventHost();
     SpuPrintfEventHost(const SpuPrintfEventHost&)=delete;
     SpuPrintfEventHost& operator=(const SpuPrintfEventHost&)=delete;
     [[nodiscard]] bool attached() const noexcept {return attachment_valid();}
+    [[nodiscard]] unsigned sink_capacity() const noexcept {return sink_capacity_;}
     [[nodiscard]] SpuPrintfEventStatus capture_arguments() noexcept;
     [[nodiscard]] SpuPrintfEventStatus accept_event() noexcept;
     [[nodiscard]] SpuPrintfEventStatus dispatch_event() noexcept;

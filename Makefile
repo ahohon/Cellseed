@@ -184,7 +184,7 @@ bench: $(APP)
 clean:
 	$(RM) -r -- $(BUILD)
 
--include $(OBJ:.o=.d) $(BUILD)/main.d $(BUILD)/cpu_tests.d $(BUILD)/lv2_tests.d $(BUILD)/dma_tests.d $(BUILD)/mfc_tests.d $(BUILD)/spu_elf_tests.d $(BUILD)/scheduler_tests.d $(BUILD)/demo_scheduler.d $(BUILD)/ppu_bench.d $(BUILD)/memory_diff_tests.d
+-include $(OBJ:.o=.d) $(BUILD)/main.d $(BUILD)/cpu_tests.d $(BUILD)/lv2_tests.d $(BUILD)/dma_tests.d $(BUILD)/mfc_tests.d $(BUILD)/spu_elf_tests.d $(BUILD)/scheduler_tests.d $(BUILD)/demo_scheduler.d $(BUILD)/ppu_bench.d $(BUILD)/memory_diff_tests.d $(BUILD)/spu_printf_event.d
 
 
 # Compare budgeted execution with the public single-instruction entry point.
@@ -1563,3 +1563,100 @@ $(BUILD)/inspect_public_stwx_055: tools/inspect_public_stwx_055.cpp $(OBJ) | $(B
 test-public-draw-prefix-ten: $(BUILD)/primitives_draw_prefix
 	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34","77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5","01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f","82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)"
 	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" $(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset)
+
+
+.PHONY: test-public-thread-exit-wrap test-lv2-thread-exit-wrap
+test: test-lv2-thread-exit-wrap
+$(BUILD)/inspect_public_thread_exit_wrap: tools/inspect_public_thread_exit_wrap.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-thread-exit-wrap: $(APP) $(BUILD)/inspect_public_thread_exit_wrap
+	$(PYTHON) -B tools/verify_public_thread_exit_wrap.py $(APP) $(BUILD)/inspect_public_thread_exit_wrap "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_thread_exit_wrap_tests: tests/lv2_thread_exit_wrap_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-thread-exit-wrap: $(APP) $(BUILD)/lv2_thread_exit_wrap_tests
+	$(PYTHON) -B tests/test_lv2_thread_exit_wrap.py $(APP) $(BUILD)/lv2_thread_exit_wrap_tests
+
+
+$(BUILD)/inspect_public_spu_fesd_nan_056: tools/inspect_public_spu_fesd_nan_056.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fesd-nan-056
+test: test-spu-fesd-nan-056
+test-spu-fesd-nan-056: $(BUILD)/spu_fesd_nan_056_driver
+	$(PYTHON) tests/test_spu_fesd_nan_056.py $(BUILD)/spu_fesd_nan_056_driver
+$(BUILD)/spu_fesd_nan_056_driver: tests/spu_fesd_nan_056_driver.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-public-static1-trace
+$(BUILD)/static1_guest_trace: tests/optional/static1_guest_trace.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-static1-trace: $(BUILD)/static1_guest_trace $(BUILD)/static1_process_params
+	$(PYTHON) tests/optional/static1_guest_trace.py $(BUILD)/static1_guest_trace $(BUILD)/static1_process_params "$(STATIC1_ELF)"
+$(BUILD)/static1_process_params: tests/optional/static1_process_params.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-public-zombie-master test-lv2-zombie-master
+test: test-lv2-zombie-master
+$(BUILD)/inspect_public_zombie_master: tools/inspect_public_zombie_master.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-zombie-master: $(APP) $(BUILD)/inspect_public_zombie_master
+	$(PYTHON) -B tools/verify_public_zombie_master.py $(APP) $(BUILD)/inspect_public_zombie_master "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_zombie_master_tests: tests/lv2_zombie_master_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-zombie-master: $(APP) $(BUILD)/lv2_zombie_master_tests
+	$(PYTHON) -B tests/test_lv2_zombie_master.py $(APP) $(BUILD)/lv2_zombie_master_tests
+
+
+$(BUILD)/inspect_public_spu_fesd_snan_057: tools/inspect_public_spu_fesd_snan_057.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fesd-snan-057
+test: test-spu-fesd-snan-057
+test-spu-fesd-snan-057: $(BUILD)/spu_fesd_snan_057_driver
+	$(PYTHON) tests/test_spu_fesd_snan_057.py $(BUILD)/spu_fesd_snan_057_driver
+$(BUILD)/spu_fesd_snan_057_driver: tests/spu_fesd_snan_057_driver.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-large-user-arena
+$(BUILD)/large_user_arena_tests: tests/large_user_arena_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-large-user-arena: $(BUILD)/large_user_arena_tests
+	$(BUILD)/large_user_arena_tests
+.PHONY: test-public-static1-large-arena
+test-public-static1-large-arena: test-large-user-arena test-public-static1-trace
+	$(PYTHON) tests/optional/static1_large_arena.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+test: test-large-user-arena
+
+
+# Explicit experimental ideal-smooth polygon route. Raw rational-model
+# reference is intentionally distinct from the independently pinned exact
+# host Vulkan scope images. Default exact-only target remains unchanged.
+$(BUILD)/primitives_experimental_prefix: tests/optional/primitives_experimental_prefix.cpp $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-experimental-ideal-smooth-prefix
+test-public-experimental-ideal-smooth-prefix: $(BUILD)/primitives_experimental_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34","77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5","01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f","82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc","57563a6addd0ac937e903b6af6cd3f4ff2bd150d7f6fdf5b4fd9d630035d72e6","2cff5f745892e4ccae2e2fafc04811ae22c5c22a7fee5ff6ff0d4763d02b6d80","f2a5133e3ef3f3cf1725f5a84fbda2b413765b24cce0c35a043fa5f4d0c53abf","c2e93314366ff453a87f7668ff11da51607912abe7223f8b1154430a6dd02079","360ca052bc9d5d97a94d138e44d55ecdc5690237cd2aefe14a092c1298e97f21"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)"
+	$(BUILD)/primitives_experimental_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)" $(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset)
+
+
+$(BUILD)/inspect_public_spu_printf_sink_058: tools/inspect_public_spu_printf_sink_058.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-printf-sink-058
+test: test-spu-printf-sink-058
+test-spu-printf-sink-058: $(BUILD)/spu_printf_event_053
+	$(BUILD)/spu_printf_event_053 --extended-sink
+
+
+.PHONY: test-gcm-debug-output
+$(BUILD)/gcm_debug_output_tests: tests/gcm_debug_output_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-debug-output: $(BUILD)/gcm_debug_output_tests
+	$(PYTHON) tests/gcm_debug_output.py $(BUILD)/gcm_debug_output_tests
+test: test-gcm-debug-output
+.PHONY: test-public-static1-debug-output
+test-public-static1-debug-output: test-gcm-debug-output test-public-static1-large-arena
+	$(PYTHON) tests/optional/static1_debug_output.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"

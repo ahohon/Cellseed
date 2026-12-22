@@ -11,7 +11,10 @@ def main():
     tri_fan=len(sys.argv)>1 and sys.argv[1]=='--tri-fan'
     quad_strip=len(sys.argv)>1 and sys.argv[1]=='--quad-strip'
     quads=len(sys.argv)>1 and sys.argv[1]=='--quads'
-    poly_fill=len(sys.argv)>1 and sys.argv[1]=='--poly-fill'
+    poly_points=len(sys.argv)>1 and sys.argv[1]=='--poly-points'
+    poly_line=len(sys.argv)>1 and sys.argv[1]=='--poly-line'
+    poly_stipple=len(sys.argv)>1 and sys.argv[1]=='--poly-stipple'
+    poly_fill=(len(sys.argv)>1 and sys.argv[1]=='--poly-fill') or poly_points or poly_line or poly_stipple
     tris=(len(sys.argv)>1 and sys.argv[1]=='--tris') or tri_strip or tri_fan or quad_strip or quads
     if lines or strip or loop or tris or poly_fill:del sys.argv[1]
     if len(sys.argv)!=8:raise SystemExit('original_point_cpu.py CPU_WORKER GPU_WORKER GLSLANG SPIRV_VAL FIFO FP VERTICES')
@@ -21,7 +24,7 @@ def main():
         assert len(blob)==n and hashlib.sha256(blob).hexdigest()==h
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);c,z=root/'color.argb',root/'depth.z24s8'
-        result,_=call([cpu,fifo,fp,verts,c,z]+(['poly-fill'] if poly_fill else ['quads'] if quads else ['quad-strip'] if quad_strip else ['tri-fan'] if tri_fan else ['tri-strip'] if tri_strip else ['tris'] if tris else ['loop'] if loop else ['strip'] if strip else ['lines'] if lines else []));print(result.decode().strip())
+        result,_=call([cpu,fifo,fp,verts,c,z]+(['poly-stipple'] if poly_stipple else ['poly-line'] if poly_line else ['poly-points'] if poly_points else ['poly-fill'] if poly_fill else ['quads'] if quads else ['quad-strip'] if quad_strip else ['tri-fan'] if tri_fan else ['tri-strip'] if tri_strip else ['tris'] if tris else ['loop'] if loop else ['strip'] if strip else ['lines'] if lines else []));print(result.decode().strip())
         argb=np.frombuffer(c.read_bytes(),dtype=np.uint8).reshape((720,1280,4))
         rgba=argb[:,:,[1,2,3,0]]
         depth=np.frombuffer(z.read_bytes(),dtype='>u4').reshape((720,1280))
@@ -29,7 +32,103 @@ def main():
         expected_z=np.full(depth.shape,0xffffff00,dtype=np.uint32)
         # Exact llvmpipe top/left point-edge rule, deduced from known
         # independent Vulkan probe and actual source centers; not PS3 claim.
-        if poly_fill:
+        if poly_stipple:
+            positions=[];colors=[]
+            for i in range(102,108):
+                v=fs[2][16*i:16*(i+1)]
+                ax,ay,z0=struct.unpack('>3f',v[:12]);assert z0==-1
+                px,py=640*(ax+1),360*(1-ay)
+                assert abs(10*px-round(10*px))<.001 and abs(10*py-round(10*py))<.001
+                positions.append((px,py));colors.append(tuple(v[12:]))
+            p0=np.array(positions);c0=np.array(colors)
+            # Independently decode the actual 32-row FIFO packet.
+            assert struct.unpack_from('>I',fs[0],0x498)[0]==0x00801480
+            pattern=struct.unpack_from('>32I',fs[0],0x49c)
+            assert pattern==tuple(1<<row for row in range(32))
+            rows=np.array(pattern,dtype=np.uint32)
+            x,y=np.meshgrid(np.arange(1280,dtype=np.uint32),np.arange(720,dtype=np.uint32))
+            fx,fy=x+.5,y+.5
+            mask=((rows[y&31]>>((x&31)^24))&1).astype(bool)
+            unswapped=((rows[y&31]>>(x&31))&1).astype(bool)
+            colliding=((rows[(y&31)^24]>>(x&31))&1).astype(bool)
+            # This observed diagonal pattern cannot distinguish byte-lane
+            # column reversal from a row-XOR permutation. Do not generalize.
+            assert np.array_equal(mask,colliding)
+            def polygon(colors,mask):
+                image=np.full(rgba.shape,64,dtype=np.uint8);covered=np.zeros((720,1280),dtype=bool)
+                counts=[]
+                for i in range(1,5):
+                    tri=(0,i,i+1);v=p0[list(tri)];mc=colors[list(tri)]
+                    inv=np.linalg.inv(np.array([v[:,0],v[:,1],np.ones(3)]))
+                    bary=np.stack([inv[j,0]*fx+inv[j,1]*fy+inv[j,2] for j in range(3)],axis=-1)
+                    hit=np.all(bary>1e-10,axis=-1)&mask
+                    assert not np.any(hit&covered)
+                    real=np.clip(np.floor(bary@mc+.5),0,255).astype(np.uint8)
+                    image[hit]=real[hit];covered|=hit;counts.append(int(hit.sum()))
+                return image,covered,counts
+            expected,covered,counts=polygon(c0,mask)
+            assert counts==[164,231,323,64]
+            expected_z[covered]=0
+            mutated=c0.copy();mutated[-1,:3]^=255
+            alt,m,_=polygon(mutated,mask)
+            assert np.array_equal(m,covered) and np.count_nonzero(np.any(alt!=expected,axis=-1))==64
+            alt,m,_=polygon(c0,unswapped)
+            assert m.sum()==783 and np.count_nonzero(m^covered)==1565 and np.count_nonzero(np.any(alt!=expected,axis=-1))==1565
+            print(f'independent captured mask: 782 lit {counts}, sixth RGB control 64 changed; unswapped 1565 RGBA/coverage differences; row-XOR collision confirms general pattern mapping unresolved')
+        elif poly_line:
+            positions=[];colors=[]
+            for i in range(96,102):
+                v=fs[2][16*i:16*(i+1)]
+                ax,ay,z0=struct.unpack('>3f',v[:12]);assert z0==-1
+                px,py=640*(ax+1),360*(1-ay)
+                assert abs(10*px-round(10*px))<.001 and abs(10*py-round(10*py))<.001
+                positions.append((round(px,1),round(py,1)));colors.append(tuple(v[12:]))
+            p0=np.array(positions);c0=np.array(colors)
+            x,y=np.meshgrid(np.arange(1280)+.5,np.arange(720)+.5)
+            def perimeter(colors,top=True):
+                image=np.full(rgba.shape,64,dtype=np.uint8);covered=np.zeros((720,1280),dtype=bool)
+                counts=[]
+                for i in range(6):
+                    j=(i+1)%6;u=p0[j]-p0[i];length=np.linalg.norm(u)
+                    dx,dy=x-p0[i,0],y-p0[i,1]
+                    along=(dx*u[0]+dy*u[1])/length
+                    perpendicular=(dx*u[1]-dy*u[0])/length
+                    m=(along>=0)&(along<length)
+                    if u[1]==0:m&=(dy>=-.5)&(dy<.5) if top else (dy>-.5)&(dy<=.5)
+                    else:m&=abs(perpendicular)<.5
+                    assert not np.any(m&covered)
+                    real=colors[i]+(along/length)[:,:,None]*(colors[j]-colors[i])
+                    image[m]=np.clip(np.floor(real[m]+.5),0,255).astype(np.uint8)
+                    covered|=m;counts.append(int(m.sum()))
+                return image,covered,counts
+            expected,covered,counts=perimeter(c0)
+            assert counts==[192,68,68,192,68,68]
+            expected_z[covered]=0
+            mutated=c0.copy();mutated[-1,:3]^=255
+            alt,m,_=perimeter(mutated)
+            assert np.array_equal(m,covered) and np.count_nonzero(np.any(alt!=expected,axis=-1))==136
+            alternate,m,_=perimeter(c0,False)
+            assert m.sum()==covered.sum()==656 and np.count_nonzero(np.any(alternate!=expected,axis=-1))==768
+            print(f'independent BACK LINE six-edge perimeter {counts}, sixth RGB control 136 changed; bottom-row tie has 768 RGBA mismatches despite equal coverage count')
+        elif poly_points:
+            candidate=np.zeros((720,1280),dtype=bool)
+            other=np.full(rgba.shape,64,dtype=np.uint8)
+            x,y=np.meshgrid(np.arange(1280)+.5,np.arange(720)+.5)
+            for i in range(90,96):
+                v=fs[2][16*i:16*(i+1)]
+                ax,ay,z0=struct.unpack('>3f',v[:12]);assert z0==-1
+                px,py=640*(ax+1),360*(1-ay)
+                assert abs(10*px-round(10*px))<.001 and abs(10*py-round(10*py))<.001
+                px,py=round(px,1),round(py,1)
+                # Independent geometric width-one square with measured
+                # left/top-inclusive sample rule at integer centers.
+                m=(x>=px-.5)&(x<px+.5)&(y>=py-.5)&(y<py+.5)
+                assert m.sum()==1 and not np.any(candidate&m)
+                expected[m]=tuple(v[12:]);expected_z[m]=0;candidate|=m
+                other[int(np.floor(py)),int(np.floor(px))]=tuple(v[12:])
+            assert candidate.sum()==6 and np.count_nonzero(np.any(other!=expected,axis=-1))==12
+            print('independent BACK POINT: six exact width-one samples; opposite integer ties produce 12 mismatches')
+        elif poly_fill:
             positions=[];colors=[]
             for i in range(78,84):
                 v=fs[2][16*i:16*(i+1)]
@@ -226,14 +325,19 @@ def main():
                 expected[py-3:py+2,px-3:px+2]=tuple(v[12:])
                 expected_z[py-3:py+2,px-3:px+2]=0
         assert np.array_equal(rgba,expected) and np.array_equal(depth,expected_z),'CPU exact color/depth independent geometry mismatch'
-        args=[gpu]+(['scope','9'] if poly_fill else ['scope','8'] if quads else ['scope','7'] if quad_strip else ['scope','6'] if tri_fan else ['scope','5'] if tri_strip else ['scope','4'] if tris else ['scope','3'] if loop else ['scope','2'] if strip else ['scope','1'] if lines else [])
+        args=[gpu]+(['scope','13'] if poly_stipple else ['scope','12'] if poly_line else ['scope','11'] if poly_points else ['scope','9'] if poly_fill else ['scope','8'] if quads else ['scope','7'] if quad_strip else ['scope','6'] if tri_fan else ['scope','5'] if tri_strip else ['scope','4'] if tris else ['scope','3'] if loop else ['scope','2'] if strip else ['scope','1'] if lines else [])
         shader,_=call(args+['vertex',fifo,fp,verts]);vs=build(shader.decode('ascii'),'vert',root,cc,val)
         p=bind(words(0x000408e4,1,0x00041d60,0x02000440),fs[1])
-        frag=build(p.glsl(),'frag',root,cc,val);out=root/'gpu.rgba'
+        fragment=p.glsl()
+        if poly_stipple:
+            raw,_=call(args+['stipple',fifo,fp,verts]);decoded=tuple(map(int,raw.split()));assert decoded==pattern
+            marker='void main(){';assert fragment.count(marker)==1
+            fragment=fragment.replace(marker,'const uint rows[32]=uint[32]('+','.join(str(v)+'u' for v in decoded)+');\n'+marker+'if(((rows[uint(gl_FragCoord.y)&31u]>>((uint(gl_FragCoord.x)&31u)^24u))&1u)==0u) discard;')
+        frag=build(fragment,'frag',root,cc,val);out=root/'gpu.rgba'
         _,diag=call(args+['render',fifo,fp,verts,vs,frag,out]);print(diag.strip())
-        raw=out.read_bytes();assert hashlib.sha256(raw).hexdigest()==('82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc' if poly_fill else '01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f' if quads else '77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5' if quad_strip else '99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34' if tri_fan else '336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b' if tri_strip else '0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4' if tris else 'f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1' if loop else 'bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401' if strip else '36cfb2cdb7e65e385488549ea06a68864ef116dd7f37415b3e6e638697609454' if lines else '375f4f92efbba622df8d1370489ce4cc16674a979cafed6e9ff13923bef3e1e7')
+        raw=out.read_bytes();assert hashlib.sha256(raw).hexdigest()==('360ca052bc9d5d97a94d138e44d55ecdc5690237cd2aefe14a092c1298e97f21' if poly_stipple else 'c2e93314366ff453a87f7668ff11da51607912abe7223f8b1154430a6dd02079' if poly_line else 'f2a5133e3ef3f3cf1725f5a84fbda2b413765b24cce0c35a043fa5f4d0c53abf' if poly_points else '82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc' if poly_fill else '01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f' if quads else '77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5' if quad_strip else '99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34' if tri_fan else '336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b' if tri_strip else '0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4' if tris else 'f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1' if loop else 'bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401' if strip else '36cfb2cdb7e65e385488549ea06a68864ef116dd7f37415b3e6e638697609454' if lines else '375f4f92efbba622df8d1370489ce4cc16674a979cafed6e9ff13923bef3e1e7')
         actual=np.frombuffer(raw,dtype=np.uint8).reshape((720,1280,4))
         assert np.array_equal(actual,rgba)
-        count=int(np.count_nonzero(expected_z==0));assert count==(24880 if poly_fill else 20736 if quads else 28760 if tri_fan else 32256 if (tri_strip or quad_strip) else 13824 if tris else 1174 if loop else 2085 if strip else 84 if lines else 100)
-        print(f'original {"BACK FILL POLYGON" if poly_fill else "QUADS" if quads else "QUAD_STRIP" if quad_strip else "TRIANGLE_FAN" if tri_fan else "TRIANGLE_STRIP" if tri_strip else "TRIANGLES" if tris else "smooth LINE_LOOP" if loop else "wide LINE_STRIP" if strip else "stippled LINES" if lines else "first POINTS"} CPU/Vulkan exact RGBA {1280*720}/{1280*720}; CPU Z24S8 exact same pixel count; {count} lit/depth writes, {1280*720-count} clear. ARGB SHA {hashlib.sha256(c.read_bytes()).hexdigest()} depth SHA {hashlib.sha256(z.read_bytes()).hexdigest()}')
+        count=int(np.count_nonzero(expected_z==0));assert count==(782 if poly_stipple else 656 if poly_line else 6 if poly_points else 24880 if poly_fill else 20736 if quads else 28760 if tri_fan else 32256 if (tri_strip or quad_strip) else 13824 if tris else 1174 if loop else 2085 if strip else 84 if lines else 100)
+        print(f'original {"BACK FILL STIPPLE POLYGON" if poly_stipple else "BACK LINE POLYGON" if poly_line else "BACK POINT POLYGON" if poly_points else "BACK FILL POLYGON" if poly_fill else "QUADS" if quads else "QUAD_STRIP" if quad_strip else "TRIANGLE_FAN" if tri_fan else "TRIANGLE_STRIP" if tri_strip else "TRIANGLES" if tris else "smooth LINE_LOOP" if loop else "wide LINE_STRIP" if strip else "stippled LINES" if lines else "first POINTS"} CPU/Vulkan exact RGBA {1280*720}/{1280*720}; CPU Z24S8 exact same pixel count; {count} lit/depth writes, {1280*720-count} clear. ARGB SHA {hashlib.sha256(c.read_bytes()).hexdigest()} depth SHA {hashlib.sha256(z.read_bytes()).hexdigest()}')
 if __name__=='__main__':main()

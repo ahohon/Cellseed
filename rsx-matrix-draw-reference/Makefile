@@ -105,3 +105,23 @@ test-published-private-quads: test-published $(BUILD)/original-point-cpu $(BUILD
 .PHONY: test-published-private-polygon-fill
 test-published-private-polygon-fill: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
 	python3 -B original_point_cpu.py --poly-fill "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-polygon-points
+test-published-private-polygon-points: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --poly-points "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-polygon-line
+test-published-private-polygon-line: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --poly-line "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-polygon-stipple
+test-published-private-polygon-stipple: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --poly-stipple "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+# Explicit opt-in experimental research, NOT part of normal test or exact
+# renderer dispatch. Requires separately supplied pinned original PNG.
+.PHONY: test-experimental-smooth-polygon
+$(BUILD)/experimental-smooth-polygon-cpu: experimental_polygon_smooth_cpu.cpp bridge.hpp $(SRC) ../src/rsx_point_renderer.cpp ../include/cellseed/rsx_points_cpu.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) -I../include $(CXXFLAGS) $(COMMON) experimental_polygon_smooth_cpu.cpp $(SRC) ../src/rsx_point_renderer.cpp $(LDFLAGS) -o "$@"
+test-experimental-smooth-polygon: test-published $(BUILD)/experimental-smooth-polygon-cpu
+	python3 -B experimental_polygon_smooth_test.py "$(abspath $(BUILD)/experimental-smooth-polygon-cpu)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" "$(PRIMITIVES_EXPECTED_PNG)"

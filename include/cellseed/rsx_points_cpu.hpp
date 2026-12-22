@@ -42,4 +42,20 @@ bool render_rsx_quads(const RsxPointDraw&,std::span<std::uint8_t> color_be,
 // tenth-pixel geometry, no broad polygon/facing/culling policy.
 bool render_rsx_polygon_fill(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                              std::span<std::uint8_t> depth_be) noexcept;
+// Optional original BACK POINT polygon reference: six width-one samples
+// with observed host edge ties; no general polygon-point policy.
+bool render_rsx_polygon_points(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                               std::span<std::uint8_t> depth_be) noexcept;
+// Optional original BACK LINE polygon reference: six width-one
+// rectangular perimeter edges; no general polygon-line policy.
+bool render_rsx_polygon_line(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                             std::span<std::uint8_t> depth_be) noexcept;
+// Optional original BACK FILL polygon stipple: exact diagonal table
+// only; no generalized row/column bit mapping policy.
+bool render_rsx_polygon_stipple(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                                std::span<std::uint8_t> depth_be) noexcept;
+// EXPERIMENTAL uncalibrated ideal area-integral smooth polygon model.
+// Not part of exact renderer dispatch. No PS3 equivalence implied.
+bool render_rsx_polygon_smooth_experimental(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                                           std::span<std::uint8_t> depth_be) noexcept;
 }

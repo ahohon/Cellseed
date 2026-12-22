@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.54
+
+- Explicit experimental ideal-smooth route commits all14 original draws with sticky quality taint; 182,663 lit pixels, 246,551,895 model checks, actual flip refusal. Exact-only route preserves ten draws. No physical PS3 or full frame claim.
+- Actual PPU thread exit / zombie-preserving master join, 9,464+14,288 checks; original 241,811 retired, 2,535/2,790 bytes exact, next detached create refused.
+- Explicit positive quiet/signaling FESD experimental policies, full-state 164,510/246,173 vectors; opt-in 64 KiB printf sink. Actual ALU/FPU 52,038/27,140 bytes exact.
+- Opt-in process parameters, bounded 32 MiB arena and GCM debug state enable real static1 GCM initialization. Next tiled pitch query, FIFO empty.
+- Exact-only normal 39 runs/336,666,834; experimental normal16/246,551,895; focused sanitizer6/95,220,765 passed. Integrated Linux Release, 492/492 Linux QA, merged CPU/reference proofs and independent targeted ASan/UBSan passed; native Windows and CI tracked separately.
+
 ## 0.53
 
 - Tenth actual original BACK FILL POLYGON: 156,155 lit pixels, 336,660,168 integrated exact checks, exact-mode next smooth polygon refusal, no flip.
 - Seven PPU contexts and STWX; 25,725 scheduler checks, 393,216 complete instruction states and 144 QEMU comparisons. Actual original 181,981 retired, 1,917/2,790 TTY bytes exact, next thread-exit import.
 - Bounded owned SPU printf event service; original ALU 138 calls /8,142 bytes, FPU 18 calls /1,062 bytes exact, no complete guest execution.
 - DP3 and full untouched public static1 FP shader in bounded independent CPU/Vulkan reference. 80/80 DP3 and 64/64 half-constant tests. Physical-reference mismatch retained. Complete untouched public static1 VP+FP pair in bounded offscreen reference: 180/180 CPU VP words, 80/80 paired pixels, 48/48 COL0 diagnostic.
-- Integrated Linux Release, 460/460 standalone Linux QA, ten original primitive CPU/Vulkan references, full ten-prefix original graphics, actual PPU/SPU observers and paired shader reference passed; Independent targeted ASan/UBSan passed, including graphics focused subset 16 runs / 151,439,174 checks (full controls in normal Release). Windows native and CI validation tracked separately.
+- Integrated Linux Release, 460/460 standalone Linux QA, ten original primitive CPU/Vulkan references, full ten-prefix original graphics, actual PPU/SPU observers and paired shader reference passed; Independent targeted ASan/UBSan passed, including graphics focused subset 16 runs / 151,439,174 checks (full controls in normal Release). Native Windows QA 460/460, all original diagnostics and both GitHub Actions passed at `e5a7e9d`. Separate RTX 4070 native Vulkan test passed 256/256 GPU pixels including the unchanged public static1 shader pair.
 
 ## 0.52
 

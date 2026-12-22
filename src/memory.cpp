@@ -16,8 +16,8 @@ void Memory::clear_rsx_io() noexcept {
     rsx_ea_.fill(0);rsx_io_.fill(io_unmapped);
 }
 bool Memory::covers_1m_heap(std::uint64_t ea,std::uint64_t size) const noexcept {
-    if(!size || ea<arena_base || ea-arena_base>=page*pages ||
-       (ea|size)&(io_page-1) || size>page*pages-(ea-arena_base) ||
+    if(!size || ea<arena_base || ea-arena_base>=page*heap_pages_ ||
+       (ea|size)&(io_page-1) || size>page*heap_pages_-(ea-arena_base) ||
        !covers_heap(ea,size)) return false;
     const auto first=static_cast<std::size_t>((ea-arena_base)/page),count=static_cast<std::size_t>(size/page);
     return std::all_of(ownership_1m_.begin()+static_cast<std::ptrdiff_t>(first),
@@ -58,23 +58,23 @@ std::optional<std::uint32_t> Memory::read_rsx_io_word(std::uint64_t io) const no
     if(!has_rsx_context() || io>=rsx_io_limit || (io&3))return {};
     const auto slot=static_cast<std::size_t>(io/io_page);
     const auto ea=rsx_ea_[slot];
-    if(!ea || rsx_io_[(ea-arena_base)/io_page]!=slot)return {};
+    if(!ea || ea<arena_base || ea-arena_base>=page*heap_pages_ || rsx_io_[(ea-arena_base)/io_page]!=slot)return {};
     const auto address=std::uint64_t{ea}+(io&(io_page-1));
     if(!covers_heap(address,4))return {};
     return static_cast<std::uint32_t>(read(address,4)); // live guest backing, no snapshot
 }
 std::optional<std::uint32_t> Memory::rsx_io_offset(std::uint64_t ea) const noexcept {
-    if(!has_rsx_context() || ea<arena_base || ea-arena_base>=page*pages || !covers_heap(ea,1))return {};
+    if(!has_rsx_context() || ea<arena_base || ea-arena_base>=page*heap_pages_ || !covers_heap(ea,1))return {};
     const auto slot=static_cast<std::size_t>((ea-arena_base)/io_page);
     const auto io=rsx_io_[slot];
     if(io==io_unmapped || rsx_ea_[io]!=arena_base+slot*io_page)return {};
     return static_cast<std::uint32_t>(io*io_page+(ea&(io_page-1)));
 }
 bool Memory::rsx_io_pins_allocation(std::uint64_t start) const noexcept {
-    if(start<arena_base || start>=arena_base+page*pages || start%page)return false;
+    if(start<arena_base || start>=arena_base+page*heap_pages_ || start%page)return false;
     const auto i=static_cast<std::size_t>((start-arena_base)/page);
     const auto n=ownership_[i];
-    if(!n || n==255)return false;
+    if(!n || n==allocation_tail || n>heap_pages_-i)return false;
     for(std::size_t j=i;j<i+n;++j)
         if(rsx_io_[j/(io_page/page)]!=io_unmapped)return true;
     return false;
@@ -99,7 +99,7 @@ bool Memory::map_rsx_device() {
 bool Memory::allocate_rsx_local(std::uint64_t length) {
     static_assert(std::uint64_t{rsx_local_base}+rsx_local_limit<=stack_begin-stack_guard);
     static_assert(std::uint64_t{rsx_device_base}+rsx_device_bytes<=rsx_local_base);
-    static_assert(arena_base+page*pages<=rsx_device_base);
+    static_assert(arena_base+page*large_pages<=rsx_device_base);
     if(bytes_.size()>arena_base || !rsx_local_.empty() || !length ||
        length%rsx_device_bytes || length>rsx_local_limit) return false;
     try {rsx_local_.resize(static_cast<std::size_t>(length));} catch(const std::bad_alloc&) {return false;}
@@ -115,10 +115,10 @@ void Memory::close_rsx_resources() noexcept {
     (void)free_rsx_local();
     std::vector<std::uint8_t>().swap(rsx_device_);
 }
-bool Memory::map_main_stack() {
-    static_assert(stack_begin-stack_guard>arena_base+page*pages && !(initial_sp&15));
-    if(!main_stack_.empty() || bytes_.size()>arena_base) return false;
-    try { main_stack_.resize(stack_bytes); } catch (const std::bad_alloc&) { return false; }
+bool Memory::map_main_stack(std::uint32_t bytes) {
+    static_assert(stack_begin-stack_guard>arena_base+page*large_pages && !(initial_sp&15));
+    if(!main_stack_.empty() || bytes_.size()>arena_base || (bytes!=stack_bytes && bytes!=0x10000u)) return false;
+    try { main_stack_.resize(bytes); } catch (const std::bad_alloc&) { return false; }
     minimum_data_address_=stack_guard;
     return true;
 }
@@ -156,6 +156,14 @@ bool Memory::free_worker_thread(std::size_t slot) noexcept {
     std::vector<std::uint8_t>().swap(worker_stack_[slot]);
     std::vector<std::uint8_t>().swap(worker_tls_[slot]);return true;
 }
+bool Memory::release_worker_tls(std::size_t slot) noexcept {
+    if(slot>=worker_slot_limit_ || worker_stack_[slot].empty() || worker_tls_[slot].empty())return false;
+    std::vector<std::uint8_t>().swap(worker_tls_[slot]);return true;
+}
+bool Memory::reap_worker_stack(std::size_t slot) noexcept {
+    if(slot>=worker_slot_limit_ || worker_stack_[slot].empty() || !worker_tls_[slot].empty())return false;
+    std::vector<std::uint8_t>().swap(worker_stack_[slot]);return true;
+}
 bool Memory::covers_worker(std::uint64_t a,std::uint64_t n) const noexcept {
     for(std::size_t i=0;i<worker_slots;++i)
         if(covers_region(worker_stack_[i],worker_stack_at(i),a,n) ||
@@ -163,9 +171,9 @@ bool Memory::covers_worker(std::uint64_t a,std::uint64_t n) const noexcept {
     return false;
 }
 bool Memory::covers_stack(std::uint64_t a,std::uint64_t n) const noexcept {
-    if(main_stack_.empty() || a<stack_begin) return false;
-    const auto offset=a-stack_begin;
-    return offset<=stack_bytes && n<=stack_bytes-offset;
+    if(main_stack_.empty() || a<main_stack_begin()) return false;
+    const auto offset=a-main_stack_begin();
+    return offset<=main_stack_.size() && n<=main_stack_.size()-offset;
 }
 bool Memory::covers_heap(std::uint64_t a, std::uint64_t n) const noexcept {
     if (a < arena_base) return false;
@@ -184,7 +192,7 @@ std::uint64_t Memory::data_prefix(std::uint64_t a, std::uint64_t limit, bool wri
     if (!a || a<minimum_data_address_ || a > UINT32_MAX || !limit) return 0;
     // The compact thread's primary stack is a guest-readable/writable data
     // allocation and not executable. Never extend a buffer across its guard.
-    if (!main_stack_.empty() && a>=stack_begin && a<stack_end)
+    if (!main_stack_.empty() && a>=main_stack_begin() && a<stack_end)
         return std::min<std::uint64_t>(limit,stack_end-a);
     for(std::size_t i=0;i<worker_slots;++i){
         if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))
@@ -235,26 +243,35 @@ bool Memory::valid_output(std::uint64_t a, unsigned width) const noexcept {
     }
     return false;
 }
+bool Memory::enable_large_user_arena() noexcept {
+    // Explicit before any user allocation or guest startup mapping.
+    // No resize of live allocations, mappings or stack; default is unchanged.
+    if(heap_pages_!=default_pages || bytes_.size()>arena_base || !heap_.empty() ||
+       !main_stack_.empty() || !rsx_device_.empty() || !rsx_local_.empty() || !rsx_context_.empty())return false;
+    heap_pages_=large_pages;
+    clear_rsx_io();
+    return true;
+}
 std::uint32_t Memory::allocate_pages(std::uint64_t length, std::uint32_t alignment) {
     if ((alignment != page && alignment != 16 * page) || !length || length % alignment ||
-        length > page * pages || bytes_.size() > arena_base) return 0;
+        length > page * heap_pages_ || bytes_.size() > arena_base) return 0;
     const auto count = static_cast<std::uint32_t>(length / page);
     // Keep the ownership span length explicitly bounded before subtracting.
-    if (count == 0 || count > pages) return 0;
-    for (std::uint32_t i = 0; i <= pages - count; i += alignment / page) {
+    if (count == 0 || count > heap_pages_) return 0;
+    for (std::uint32_t i = 0; i <= heap_pages_ - count; i += alignment / page) {
         const auto first = ownership_.begin() + i;
         if (!std::all_of(first, first + count, [](auto mark) { return mark == 0; })) continue;
         // A host allocation may fail, but not after the guest map has been committed.
         if (heap_.empty()) {
-            try { heap_.resize(page * pages); }
+            try { heap_.resize(page * heap_pages_); }
             catch (const std::bad_alloc&) { return 0; }
         }
         std::fill_n(heap_.begin() + i * page, static_cast<std::size_t>(length), 0);
         // Mark the bounded allocation span, then replace the head marker.
         // Unlike a [first + 1, first + count) range, this cannot imply a
         // negative iterator distance for an inferred zero-page allocation.
-        std::fill_n(first, count, std::uint8_t{255});
-        *first = static_cast<std::uint8_t>(count);
+        std::fill_n(first, count, allocation_tail);
+        *first = static_cast<std::uint16_t>(count);
         std::fill_n(ownership_1m_.begin()+i,count,alignment==io_page);
         return arena_base + i * page;
     }
@@ -269,14 +286,14 @@ UserMemorySize Memory::user_memory_size() const noexcept {
     // Match the exact set of pages managed by allocate_pages/free_pages;
     // baseline image, MMIO, thread-stack reservations and host memory are not here.
     if (bytes_.size()>arena_base) return {};
-    const auto free=std::count(ownership_.begin(),ownership_.end(),std::uint8_t{0});
-    return {pages*page,static_cast<std::uint32_t>(free)*page};
+    const auto free=std::count(ownership_.begin(),ownership_.begin()+heap_pages_,std::uint16_t{0});
+    return {heap_pages_*page,static_cast<std::uint32_t>(free)*page};
 }
 bool Memory::free_pages(std::uint64_t start) noexcept {
-    if (start < arena_base || start >= arena_base + page * pages || start % page) return false;
+    if (start < arena_base || start >= arena_base + page * heap_pages_ || start % page) return false;
     const auto i = static_cast<std::size_t>((start - arena_base) / page);
     const auto n = ownership_[i];
-    if (!n || n == 255 || rsx_io_pins_allocation(start)) return false;
+    if (!n || n == allocation_tail || n>heap_pages_-i || rsx_io_pins_allocation(start)) return false;
     std::fill_n(ownership_1m_.begin()+static_cast<std::ptrdiff_t>(i),n,false);
     std::fill_n(ownership_.begin() + static_cast<std::ptrdiff_t>(i), n, 0);
     return true;
@@ -287,7 +304,7 @@ const std::uint8_t* Memory::data_at(std::uint64_t a) const noexcept {
         if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))return worker_stack_[i].data()+static_cast<std::size_t>(a-worker_stack_at(i));
         if(covers_region(worker_tls_[i],worker_tls_at(i),a,1))return worker_tls_[i].data()+static_cast<std::size_t>(a-worker_tls_at(i));
     }
-    if(a>=stack_begin) return main_stack_.data()+static_cast<std::size_t>(a-stack_begin);
+    if(a>=stack_begin) return main_stack_.data()+static_cast<std::size_t>(a-main_stack_begin());
     if(covers_region(rsx_local_,rsx_local_base,a,1)) return rsx_local_.data()+static_cast<std::size_t>(a-rsx_local_base);
     if(covers_region(rsx_context_,rsx_context_base,a,1)) return rsx_context_.data()+static_cast<std::size_t>(a-rsx_context_base);
     if(covers_region(rsx_device_,rsx_device_base,a,1)) return rsx_device_.data()+static_cast<std::size_t>(a-rsx_device_base);

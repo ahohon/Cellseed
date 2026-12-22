@@ -107,7 +107,21 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
     constexpr U a=0xc0000000,z=0xc0708000,words=1280*720;
     std::vector<std::uint32_t> before;U total=0;Lv2Result r{};
     unsigned seen=0;
+    const auto exact_quality=[&](unsigned n){
+        if(!prefix){CHECK(!proc.rsx_draw_prefix());return;}
+        const auto& q=*proc.rsx_draw_prefix();
+        constexpr std::array<std::uint32_t,10> begin{0x1220,0x1260,0x1298,0x12d0,0x1300,0x1328,0x1350,0x1378,0x13a0,0x13d0};
+        CHECK(q.reference_mode==RsxPrefixMode::exact_only && q.committed==n && q.verified_prefix_draws==n && q.uncalibrated_draw_mask==0);
+        CHECK(q.surface_quality==(n?RsxDrawQuality::verified_host_reference:RsxDrawQuality::uncommitted));
+        CHECK(q.experimental_model==RsxExperimentalModel::none && !q.first_uncalibrated_ordinal && !q.first_uncalibrated_begin_io);
+        for(unsigned i=0;i<q.scope_quality.size();++i){
+            CHECK(q.scope_quality[i]==(i<n?RsxDrawQuality::verified_host_reference:RsxDrawQuality::uncommitted));
+            if(i<n)CHECK(q.begin[i]==begin[i]);
+            else CHECK(q.begin[i]==0 && q.end[i]==0 && q.mode[i]==0);
+        }
+    };
     const auto exact=[&](unsigned n){
+        exact_quality(n);
         unsigned lit=0;
         for(unsigned y=0;y<720;++y)for(unsigned x=0;x<1280;++x){
             const auto expected_pixel=color_oracle(x,y,n);
@@ -224,6 +238,7 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
     CHECK(r.cpu.reason==Stop::model_limit && proc.rsx_state_reject() && proc.import_calls()==43 && before.size()==words*2);
     CHECK(total==(expected>=10?18579u:expected>=8?18578u:expected>=6?18577u:expected>=4?18576u:expected>=2?18575u:18574u));
     CHECK(seen==expected && proc.rsx_point_bridge()->committed_draws==expected && proc.rsx_fifo_stats().publishes==expected);
+    exact_quality(expected);
     CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100044,4)==(expected==10?0x13e8u:expected==9?0x13b8u:expected==8?0x1390u:expected==7?0x1368u:expected==6?0x1340u:expected==5?0x1318u:expected==4?0x12e8u:expected==3?0x12b0u:expected==2?0x1278u:expected==1?0x1238u:0x1000u));
     CHECK(m.read(0x60100048,4)==UINT32_MAX && proc.flip_waiting()->status_known && !proc.flip_waiting()->done);
     CHECK(!proc.headless_flip());

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 namespace cellseed {
@@ -42,7 +43,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip, quads, polygon_fill };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip, quads, polygon_fill, polygon_points, polygon_line, polygon_stipple, experimental_polygon_smooth };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -58,13 +59,18 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const bool quad_strip=topology==PrivateTopology::quad_strip;
         const bool quads=topology==PrivateTopology::quads;
         const bool poly_fill=topology==PrivateTopology::polygon_fill;
+        const bool poly_points=topology==PrivateTopology::polygon_points;
+        const bool poly_line=topology==PrivateTopology::polygon_line;
+        const bool poly_stipple=topology==PrivateTopology::polygon_stipple;
+        const bool poly_smooth_experimental=topology==PrivateTopology::experimental_polygon_smooth;
+        const bool poly=poly_fill||poly_points||poly_line||poly_stipple||poly_smooth_experimental;
         const bool tris=topology==PrivateTopology::triangle_list||tri_strip||tri_fan||quad_strip||quads;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
-                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(poly_fill?6u:tris?8u:4u)&&
+                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(poly?6u:tris?8u:4u)&&
                          (lines?d.first==4&&d.primitive.point_size==bits(1):
                           strip?d.first==8&&d.primitive.point_size==bits(1):
                           loop?d.first==12&&d.primitive.point_size==bits(1):
-                          poly_fill?d.first==78&&d.primitive.point_size==bits(1):
+                          poly?d.first==(poly_stipple?102u:poly_line?96u:poly_points?90u:poly_smooth_experimental?84u:78u)&&d.primitive.point_size==bits(1):
                           tris?d.first==(quads?48u:quad_strip?40u:tri_fan?32u:tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
@@ -74,11 +80,18 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         if(tris&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
                   d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
                   d.primitive.back_polygon_mode))return false;
-        if(poly_fill&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
-                       d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
-                       d.primitive.back_polygon_mode!=0x1b02u||d.primitive.polygon_smooth||
-                       d.primitive.polygon_stipple))return false;
-        if(!d.count||d.count>(poly_fill?6u:tris?8u:4u)||d.first>0xffffffu||d.count>0x1000000u-d.first||
+        if(poly&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
+                   d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
+                   d.primitive.back_polygon_mode!=(poly_line?0x1b01u:poly_points?0x1b00u:0x1b02u)||
+                   (poly_smooth_experimental?d.primitive.polygon_smooth!=1:
+                    (poly_points||poly_line||poly_stipple)?d.primitive.polygon_smooth!=0:d.primitive.polygon_smooth.has_value())||
+                   (poly_stipple?d.primitive.polygon_stipple!=1:d.primitive.polygon_stipple.has_value())))return false;
+        if(poly_stipple){
+            if(!d.primitive.polygon_stipple_pattern)return false;
+            for(unsigned row=0;row<32;++row)
+                if((*d.primitive.polygon_stipple_pattern)[row]!=(std::uint32_t(1)<<row))return false;
+        }
+        if(!d.count||d.count>(poly?6u:tris?8u:4u)||d.first>0xffffffu||d.count>0x1000000u-d.first||
            !s.complete||!s.width||!s.height||(!large&&(s.width>64||s.height>64))||
            s.target!=1||s.window_offset!=0||
            s.shader_window!=(0x1000u|s.height)||s.clip_h!=(s.width<<16)||s.clip_v!=(s.height<<16)||
@@ -90,7 +103,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
            r.clip_min!=0||r.clip_max!=0x3f800000u||r.depth_test!=1||r.depth_func!=0x201||
            d.clear.depth_mask!=1||!d.primitive.point_size||
            (!loop&&d.primitive.line_smooth.value_or(0))||(!lines&&d.primitive.line_stipple.value_or(0))||
-           d.primitive.polygon_smooth.value_or(0)||d.primitive.polygon_stipple.value_or(0))return false;
+           (!poly_smooth_experimental&&d.primitive.polygon_smooth.value_or(0))||(!poly_stipple&&d.primitive.polygon_stipple.value_or(0)))return false;
         for(unsigned i=0;i<5;++i){
             if(s.dma[i]!=0xfeed0000u||!s.offset[i]||!s.pitch[i]||
                (*s.offset[i]&63u)||(*s.pitch[i]&63u)||*s.pitch[i]>(large?5120u:1024u)||
@@ -180,7 +193,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             if(!(x>-1&&x<1&&y>-1&&y<1))return false;
             const double px=double(half_w)*(1+double(x)),py=double(half_h)*(1-double(y));
             int center_x=0,center_y=0;
-            if(poly_fill){
+            if(poly){
                 // The original convex hexagon includes fractional x
                 // = integer plus .4/.6. Preserve tenth-pixel reference
                 // coordinates for interpolation; the measured coverage
@@ -360,12 +373,12 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             }
             if(triangle_samples.size()!=max_samples)return false;
         }
-        // The observed BACK FILL hexagon is strictly convex, clockwise
-        // in guest clip space (positive turns on the y-down target).
-        // The reference assumes initial CCW front-face and no culling.
-        // Only this tenth-pixel shape and vertex-zero fan are admitted.
+        // The observed BACK FILL/POINT/LINE/stipple hexagons are strictly convex,
+        // clockwise in guest clip space (positive turns on y-down target).
+        // Initial CCW front-face and no culling are reference assumptions.
+        // Only this tenth-pixel shape and the named polygon mode qualify.
         std::vector<Point> polygon_samples;
-        if(poly_fill){
+        if(poly){
             const int dxs[]={0,1920,2304,1920,0,-384},dys[]={0,0,540,1080,1080,540};
             const auto edge=[](const Point a,const Point b,int X,int Y){
                 return (b.x-a.x)*(Y-a.y)-(b.y-a.y)*(X-a.x);
@@ -375,7 +388,145 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 const auto next=points[(i+2)%6];
                 if(edge(points[i],points[(i+1)%6],next.x,next.y)<=0)return false;
             }
-            polygon_samples.reserve(24880);
+            if(poly_points){
+                // Six width-one point samples, one per original vertex.
+                // Measured host integer-center ties select left/top;
+                // .4/.6 fractional x select the containing pixel.
+                // Coordinates are already positive validated tenths.
+                polygon_samples.reserve(6);
+                for(unsigned i=0;i<6;++i){
+                    const auto q=points[i];
+                    polygon_samples.push_back({(q.x-1)/10,(q.y-1)/10,q.argb});
+                }
+            }else if(poly_line){
+                // Six width-one rectangular perimeter edges, including
+                // last-to-first. No internal fan diagonals. The observed
+                // horizontal edges choose the top row regardless of
+                // direction; no perpendicular or endpoint ties occur on
+                // the four diagonal edges in this specific geometry.
+                polygon_samples.reserve(656);
+                for(unsigned i=0;i<6;++i){
+                    const auto a=points[i],b=points[(i+1)%6];
+                    const int dx=b.x-a.x,dy=b.y-a.y,L2=dx*dx+dy*dy;
+                    for(int y=std::min(a.y,b.y)/10-1;y<=(std::max(a.y,b.y)+9)/10;++y)
+                        for(int x=std::min(a.x,b.x)/10-1;x<=(std::max(a.x,b.x)+9)/10;++x){
+                            const int X=10*x+5-a.x,Y=10*y+5-a.y;
+                            const int dot=X*dx+Y*dy,cross=X*dy-Y*dx;
+                            if(dot<0||dot>L2)continue;
+                            const auto cross2=std::int64_t(cross)*cross;
+                            if(dy&&cross2==25LL*L2)return false;
+                            if(dy?cross2>=25LL*L2:Y<-5||Y>=5)continue;
+                            if(!dot||dot==L2||polygon_samples.size()>=656)return false;
+                            std::uint32_t argb=0;
+                            for(unsigned shift=0;shift<32;shift+=8){
+                                const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u;
+                                const auto numerator=std::uint64_t(L2-dot)*av+std::uint64_t(dot)*bv;
+                                if(numerator%static_cast<unsigned>(L2)==static_cast<unsigned>(L2/2))return false;
+                                argb|=static_cast<std::uint32_t>((numerator+static_cast<unsigned>(L2/2))/static_cast<unsigned>(L2))<<shift;
+                            }
+                            polygon_samples.push_back({x,y,argb});
+                        }
+                }
+                if(polygon_samples.size()!=656)return false;
+            }else if(poly_smooth_experimental){
+                // EXPERIMENTAL ideal OpenGL-style polygon AA model.
+                // It is explicitly not calibrated to the PS3 reference.
+                // Integrate each affine fan triangle over its intersection
+                // with a pixel square, then combine all area contributions
+                // before creating ONE pixel sample. Internal fan edges are
+                // not antialiased independently and cannot create seams.
+                // RGB is area-mean; alpha is area-mean times coverage;
+                // depth is constant window z=0 with LESS and no blending or
+                // alpha test (named experimental reference assumptions).
+                struct XY{long double x,y;};
+                struct Poly {std::array<XY,8> v{};unsigned n=0;};
+                struct Integral {long double area=0;std::array<long double,4> sum{};};
+                const auto clip=[](const Poly& in,unsigned axis,long double boundary,int sign){
+                    Poly out;
+                    if(!in.n)return out;
+                    const auto distance=[&](XY v){return sign*((axis?v.y:v.x)-boundary);};
+                    const auto push=[&](XY v){if(out.n>=out.v.size())throw std::runtime_error("experimental clip bound");out.v[out.n++]=v;};
+                    for(unsigned k=0;k<in.n;++k){
+                        const auto a=in.v[k],b=in.v[(k+1)%in.n];
+                        const auto da=distance(a),db=distance(b);
+                        if(da>=0)push(a);
+                        if((da>=0)!=(db>=0)){
+                            const auto t=da/(da-db);
+                            push({a.x+t*(b.x-a.x),a.y+t*(b.y-a.y)});
+                        }
+                    }
+                    return out;
+                };
+                int xmin=points[0].x,xmax=xmin,ymin=points[0].y,ymax=ymin;
+                for(unsigned i=1;i<6;++i){
+                    xmin=std::min(xmin,points[i].x);xmax=std::max(xmax,points[i].x);
+                    ymin=std::min(ymin,points[i].y);ymax=std::max(ymax,points[i].y);
+                }
+                xmin/=10;ymin/=10;xmax=(xmax+9)/10;ymax=(ymax+9)/10;
+                if(xmin<0||ymin<0||xmax>static_cast<int>(s.width)||ymax>static_cast<int>(s.height)||
+                   xmax-xmin>272||ymax-ymin>108||xmax<=xmin||ymax<=ymin)return false;
+                const auto width=static_cast<unsigned>(xmax-xmin),height=static_cast<unsigned>(ymax-ymin);
+                std::vector<Integral> totals(std::size_t(width)*height);
+                const int observed_areas[]={1036800,1451520,2073600,414720};
+                const auto cross=[](XY a,XY b,XY c){return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);};
+                for(unsigned i=1;i<5;++i){
+                    const std::array<Point,3> tri={points[0],points[i],points[i+1]};
+                    const auto a=tri[0],b=tri[1],c=tri[2];
+                    if(edge(a,b,c.x,c.y)!=observed_areas[i-1])return false;
+                    for(int y=std::min({a.y,b.y,c.y})/10;y<(std::max({a.y,b.y,c.y})+9)/10;++y)
+                        for(int x=std::min({a.x,b.x,c.x})/10;x<(std::max({a.x,b.x,c.x})+9)/10;++x){
+                            // Work in local tenth-pixel coordinates to avoid
+                            // cancellation when evaluating tiny edge pieces.
+                            Poly p;
+                            for(auto q:tri)p.v[p.n++]={static_cast<long double>(q.x-10*x),static_cast<long double>(q.y-10*y)};
+                            const auto original=p;
+                            p=clip(p,0,0,1);p=clip(p,0,10,-1);p=clip(p,1,0,1);p=clip(p,1,10,-1);
+                            if(p.n<3)continue;
+                            long double area2=0,mx=0,my=0;
+                            for(unsigned k=0;k<p.n;++k){
+                                const auto a0=p.v[k],b0=p.v[(k+1)%p.n];
+                                const auto kross=a0.x*b0.y-b0.x*a0.y;
+                                area2+=kross;mx+=(a0.x+b0.x)*kross;my+=(a0.y+b0.y)*kross;
+                            }
+                            if(std::abs(area2)<1e-12L)continue;
+                            if(area2<0)return false;
+                            const long double area=area2/2;
+                            const XY centroid{mx/(3*area2),my/(3*area2)};
+                            const auto denom=cross(original.v[0],original.v[1],original.v[2]);
+                            const std::array<long double,3> weights={cross(original.v[1],original.v[2],centroid)/denom,
+                                cross(original.v[2],original.v[0],centroid)/denom,cross(original.v[0],original.v[1],centroid)/denom};
+                            auto& total=totals[std::size_t(y-ymin)*width+static_cast<unsigned>(x-xmin)];
+                            total.area+=area;
+                            for(unsigned k=0;k<4;++k){
+                                long double mean=0;
+                                for(unsigned j=0;j<3;++j)mean+=weights[j]*((tri[j].argb>>(8*k))&255u);
+                                total.sum[k]+=mean*area;
+                            }
+                        }
+                }
+                polygon_samples.reserve(std::size_t(width)*height);
+                for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x){
+                    const auto& total=totals[std::size_t(y)*width+x];
+                    if(total.area<=1e-12L)continue;
+                    if(total.area>100+1e-9L)return false;
+                    std::uint32_t argb=0;
+                    for(unsigned k=0;k<4;++k){
+                        // Coverage applies to alpha only. RGB is the
+                        // normalized area-weighted affine mean. Half-up
+                        // conversion is the named experimental policy;
+                        // tiny numerical error at an exact half is
+                        // stabilized for this tightly bounded geometry.
+                        const long double value=total.sum[k]/(k==3?100:total.area);
+                        if(!std::isfinite(value)||value< -1e-9L||value>255+1e-9L)return false;
+                        const auto byte=static_cast<std::uint32_t>(std::floor(std::clamp(value,0.0L,255.0L)+.5L+1e-10L));
+                        argb|=byte<<(8*k);
+                    }
+                    polygon_samples.push_back({xmin+static_cast<int>(x),ymin+static_cast<int>(y),argb});
+                }
+                if(polygon_samples.size()!=25064)return false;
+            }else{
+            const unsigned max_samples=poly_stipple?782u:24880u;
+            polygon_samples.reserve(max_samples);
             const int observed_areas[]={1036800,1451520,2073600,414720};
             for(unsigned i=1;i<5;++i){
                 const auto a=points[0],b=points[i],c=points[i+1];
@@ -386,7 +537,19 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                         const int X=10*x+5,Y=10*y+5;
                         const int wa=edge(b,c,X,Y),wb=edge(c,a,X,Y),wc=edge(a,b,X,Y);
                         if(wa<0||wb<0||wc<0)continue;
-                        if(!wa||!wb||!wc||wa+wb+wc!=area||polygon_samples.size()>=24880)return false;
+                        if(!wa||!wb||!wc||wa+wb+wc!=area)return false;
+                        if(poly_stipple){
+                            // Only the captured diagonal table has been
+                            // established. This top-origin bit mapping
+                            // matches the separate public reference and
+                            // freshly pinned GPU raster-mask witness.
+                            // Different row/column permutations may agree
+                            // on this table; no general mask layout claim.
+                            const auto row=(*d.primitive.polygon_stipple_pattern)[static_cast<unsigned>(y)&31u];
+                            const auto bit=(static_cast<unsigned>(x)&31u)^24u;
+                            if(!((row>>bit)&1u))continue;
+                        }
+                        if(polygon_samples.size()>=max_samples)return false;
                         std::uint32_t argb=0;
                         for(unsigned shift=0;shift<32;shift+=8){
                             const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u,cv=(c.argb>>shift)&255u;
@@ -397,7 +560,8 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                         polygon_samples.push_back({x,y,argb});
                     }
             }
-            if(polygon_samples.size()!=24880)return false;
+            if(polygon_samples.size()!=max_samples)return false;
+            }
         }
         // Every input/profile check has now passed. No operation below
         // allocates, throws or touches real guest memory; caller still owns
@@ -437,7 +601,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             for(const auto sample:loop_samples)paint(sample.x,sample.y,sample.argb);
         }else if(tris){
             for(const auto sample:triangle_samples)paint(sample.x,sample.y,sample.argb);
-        }else if(poly_fill){
+        }else if(poly){
             for(const auto sample:polygon_samples)paint(sample.x,sample.y,sample.argb);
         }else for(unsigned i=0;i<d.count;++i){
             const auto q=points[i];
@@ -488,5 +652,21 @@ bool render_rsx_quads(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
 bool render_rsx_polygon_fill(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                              std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::polygon_fill);
+}
+bool render_rsx_polygon_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                               std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::polygon_points);
+}
+bool render_rsx_polygon_line(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                             std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::polygon_line);
+}
+bool render_rsx_polygon_stipple(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                                std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::polygon_stipple);
+}
+bool render_rsx_polygon_smooth_experimental(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                                           std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::experimental_polygon_smooth);
 }
 }

@@ -80,8 +80,10 @@ std::string_view name(SpuPrintfEventStatus status) noexcept {
     return "unknown";
 }
 
-SpuPrintfEventHost::SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment) noexcept
-    : spu_(spu),channels_(channels),attachment_(attachment) {
+SpuPrintfEventHost::SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment,
+                                       SpuPrintfSinkProfile sink) noexcept
+    : spu_(spu),channels_(channels),attachment_(attachment),
+      sink_capacity_(sink==SpuPrintfSinkProfile::extended_64k?max_sink_limit_:default_sink_limit_) {
     if(attachment_fields_valid()&&!channels_.printf_event_owner_)
         channels_.printf_event_owner_=this;
 }
@@ -144,7 +146,7 @@ SpuPrintfEventStatus SpuPrintfEventHost::capture_arguments() noexcept {
     // Reserve room for both secure-send status and actual handler result.
     // No queue/host/output mutation until all input, ownership, capacity
     // and formatter checks have completed.
-    if(*channels_.inbound_capacity()<2||length>output_.size()-output_size_)return S::no_capacity;
+    if(*channels_.inbound_capacity()<2||length>sink_capacity_-output_size_)return S::no_capacity;
 
     // First host action: acknowledge the real ordinary word so DSYNC
     // can finish. No event, output or response yet; all validation
@@ -180,7 +182,7 @@ SpuPrintfEventStatus SpuPrintfEventHost::accept_event() noexcept {
         return S::mailbox_state;
     if(*interrupt!=printf_command)return S::bad_port;
     if(spu_.gpr[1][0]!=argument_+argument_bytes_||!record_unchanged())return S::record_changed;
-    if(*channels_.inbound_capacity()<2||stage_size_>output_.size()-output_size_)return S::no_capacity;
+    if(*channels_.inbound_capacity()<2||stage_size_>sink_capacity_-output_size_)return S::no_capacity;
     // Second host action: privileged drain and W1C, then real owned
     // queue enqueue. No automatic consumer or printf result.
     const auto interrupted=channels_.host_read_interrupt_outbound();
@@ -205,7 +207,7 @@ SpuPrintfEventStatus SpuPrintfEventHost::dispatch_event() noexcept {
        channels_.fault()||channels_.inbound_count()!=0)return S::wrong_phase;
     if(pending_->data_1!=attachment_.thread_id||pending_->queue_id!=attachment_.queue_id||
        !record_unchanged())return S::record_changed;
-    if(stage_size_>output_.size()-output_size_||*channels_.inbound_capacity()<1)return S::no_capacity;
+    if(stage_size_>sink_capacity_-output_size_||*channels_.inbound_capacity()<1)return S::no_capacity;
     // Fixed-capacity copy cannot fail. Handler return is exact produced
     // byte count, not the format length or a guessed success response.
     const auto status=channels_.host_write_inbound(stage_size_);

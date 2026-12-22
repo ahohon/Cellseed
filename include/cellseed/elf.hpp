@@ -16,11 +16,16 @@ struct CellTls {
 struct ElfOptions {
     bool elf_v1_descriptor = false;
     bool cell_thread = false;
+    bool cell_explicit_process_parameters = false; // opt-in bounded 64 KiB primary-stack profile
+};
+struct CellProcessParameters {
+    std::uint32_t version=0, sdk_version=0, primary_prio=0, primary_stacksize=0, malloc_pagesize=0;
 };
 struct ElfResult {
     std::uint64_t entry = 0, toc = 0, environment = 0;
     std::string error;
     std::optional<CellTls> tls{};
+    std::optional<CellProcessParameters> process_parameters{};
     [[nodiscard]] explicit operator bool() const { return error.empty(); }
 };
 

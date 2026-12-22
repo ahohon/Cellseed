@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.53 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.54 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.54
+
+- Exact-only original graphics still stops at the tenth BACK FILL polygon (156,155 lit pixels). Separate explicit experimental ideal-smooth policy consumes all 14 original draw scopes in order, 182,663 cumulative lit pixels, GET 0x1544 and PUT 0x1554; next real flip method 0xfeac refused; 246,551,895 exact byte/quality model checks. Quality tracking records ten verified host-reference draws, uncalibrated smooth scope ordinal 10 (mask 0x400), and sticky surface taint through later exact callbacks. Independent ideal rational-model pixels match the implementation, but physical public smooth reference differs (3,840/9,404 exact RGB in the 720x480 witness). No complete frame or flip, and no physical PS3 fidelity claim.
+- Explicit callback-free thread-exit wrapper releases guest TLS and permits real child exits. New zombie-preserving master exit profile keeps five original joinable zombies, releases only real joined master resources; 11 wrapper modes /9,464 checks and 10 zombie modes /14,288 checks. The unchanged public event flag homebrew reaches 241,811 instructions, 2,535/2,790 exact TTY bytes, actual master join and five retained child zombies; next detached create refused. No fabricated join or process exit.
+- Explicit architecture-permitted FESD default-QNaN policies (positive payload then positive signaling) preserve strict default, 164,510 and 246,173 independent full-state vectors. New explicitly attached 64 KiB bounded printf sink retains default 8 KiB. Actual ALU reaches 882 calls /52,038 exact bytes before unsupported ADDX; FPU 460 calls /27,140 exact bytes before unsupported negative QNaN; no guest completion or physical FPSCR measurement.
+- Actual unmodified static1 graphics-homebrew opt-in process parameter/64 KiB NX stack profile identifies the true 18 MiB allocation blocker. Explicit bounded 32 MiB user arena resolves it with 22,133 tests, preserving ordinary 4 MiB limit. Actual GCM initialization succeeds, explicit GCM debug level and video queries are processed (77 owned checks); current natural stop tiled pitch query at 4,069 retired /27 imports, real context exists, FIFO remains empty.
+- Full original exact-only normal suite: 336,666,834 A/Z/quality checks across 39 runs. Experimental normal suite: 246,551,895 checks across 16 runs; focused ASan/UBSan 6 cases/95,220,765 checks passed. Integrated Linux Release, 492/492 Linux QA, merged CPU and reference proofs and independent targeted ASan/UBSan passed. Native Windows and automated CI validation tracked separately.
+
 ## New in 0.53
 
 - Tenth actual original BACK FILL POLYGON prefix commits, 156,155 cumulative lit pixels, GET 0x13e8, PUT 0x1554, REF unchanged, 18,579 guest instructions and 43 imports; 336,660,168 exact checks in the merged build. Exact-only mode stops at the original SMOOTH POLYGON; no flip or frame.
 - Seven bounded real PPU contexts, multiwait and virtual sleep; 19 owned modes and 25,725 direct checks. STWX adds 393,216 full-state vectors (131,072 accepted and 262,144 rejected) and 144 QEMU differential states. The older 176,739-instruction seven-context observation is preserved as an explicit retirement-budget replay. The real original advances to 181,981 retired, 1,917/2,790 exact TTY bytes (+36), three real event wakeups and next unhandled thread-exit import. No fake process exit.
 - Explicit owned SPU printf event service validates actual port1 secure event and local-store records, bounded formatting and response, never consumes reference text. Original ALU/FPU each first produce 59 exact bytes. Sequential observer: ALU 138 complete calls / 8,142 exact bytes and atomic sink-cap refusal at 18,508 retired; FPU 18 calls / 1,062 exact bytes, natural unsupported FESD at 2,601 retired. No complete guest test, actual PPE runtime or game.
 - General fragment reference: exact-grid DP3, 80/80 CPU/Vulkan pixels, 65,536 swizzles and 16,384 signed grid values. First entire unchanged public static1 48-byte FP microcode executes in the bounded offscreen reference: 16/16 original-shaped pixels, 64/64 total across variants. CPU/Vulkan exact within proven binary16 domain. Public physical PNG center-model mismatch 32/512 retained. Separate unchanged static1 VP (96 bytes) and FP (48 bytes) pair: 180/180 CPU VP words, 80/80 paired CPU/Vulkan pixels and 48/48 COL0 diagnostic. Authored bounded offscreen geometry/state, no full guest ELF frame.
-- Integrated Linux Release, 460/460 standalone Linux QA, ten primitive CPU/Vulkan references, the full ten-prefix original graphics proof, actual PPU/SPU observers and complete static1 paired shader reference passed; Independent targeted ASan/UBSan passed, including graphics focused subset 16 runs / 151,439,174 checks (full controls in normal Release). Windows native and CI validation tracked separately.
+- Integrated Linux Release, 460/460 standalone Linux QA, ten primitive CPU/Vulkan references, the full ten-prefix original graphics proof, actual PPU/SPU observers and complete static1 paired shader reference passed; Independent targeted ASan/UBSan passed, including graphics focused subset 16 runs / 151,439,174 checks (full controls in normal Release). Native Windows QA 460/460, all original diagnostics and both GitHub Actions passed at `e5a7e9d`. Separate RTX 4070 native Vulkan test passed 256/256 GPU pixels including the unchanged public static1 shader pair.
 
 ## New in 0.52
 
@@ -183,11 +191,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_053.py --qa --run-qa -j 3
-python3 -B tools/build_053.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_054.py --qa --run-qa -j 3
+python3 -B tools/build_054.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-053](docs/BUILD-053.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-054](docs/BUILD-054.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

@@ -22,6 +22,12 @@ struct GcmFirstSegment {
     static constexpr std::uint32_t first_begin=0x1000,first_end=0x7ffc;
     static constexpr std::uint32_t segment_bytes=0x8000,modern_local_bytes=0x0f900000;
 };
+// Explicit opt-in metadata for cellGcmSetDebugOutputLevel. Named level0
+// is wire value 1 (not 0); no actual host debug logging/rendering asserted.
+struct GcmDebugOutputState {
+    std::uint8_t wire_level=1;
+    std::uint64_t requests=0;
+};
 // A deliberately virtual display configuration, not host monitor state or
 // evidence of a rendered frame. The profile admits only primary output 0.
 struct VirtualVideoState {
@@ -75,11 +81,23 @@ struct HeadlessFlipState {
     std::array<std::uint8_t,64*64*4> front_pixels{};
     std::uint64_t submitted=0,completed=0;
 };
-// Separate host-only incremental puller: at most ten fully validated
-// draw scopes, each with its own atomic A/Z and GET/REF commit.
+// Separate host-only incremental puller. The exact-only profile has at
+// most ten verified host-reference draws (not physical PS3 fidelity).
+// Experimental scopes require an explicit host policy, never guest state.
+enum class RsxPrefixMode : std::uint8_t { exact_only, experimental_ideal_smooth };
+enum class RsxDrawQuality : std::uint8_t { uncommitted, verified_host_reference, uncalibrated_ideal_smooth };
+enum class RsxExperimentalModel : std::uint8_t { none, ideal_area_integral_smooth_polygon_v1 };
+struct RsxExperimentalPolygonCallbacks {
+    RsxPointRenderer smooth=nullptr,points=nullptr,line=nullptr,stipple=nullptr;
+};
 struct RsxDrawPrefixState {
-    std::uint32_t committed=0;
-    std::array<std::uint32_t,10> end{},mode{};
+    std::uint32_t committed=0,verified_prefix_draws=0,uncalibrated_draw_mask=0;
+    std::array<std::uint32_t,14> begin{},end{},mode{};
+    std::array<RsxDrawQuality,14> scope_quality{};
+    RsxPrefixMode reference_mode=RsxPrefixMode::exact_only;
+    RsxDrawQuality surface_quality=RsxDrawQuality::uncommitted;
+    RsxExperimentalModel experimental_model=RsxExperimentalModel::none;
+    std::optional<std::uint32_t> first_uncalibrated_ordinal,first_uncalibrated_begin_io;
 };
 struct FlipAppendState {
     std::uint64_t commands=0;
@@ -175,6 +193,12 @@ struct PpuPairFlagStats {
 struct PpuSleepStats {
     std::uint64_t enqueued=0,completed=0,immediate=0,last_caller=0,last_seconds=0,last_deadline=0;
 };
+struct PpuZombieStats {
+    std::uint64_t master_exits=0,orphan_joins=0,process_reaps=0;
+};
+struct PpuThreadExitStats {
+    std::uint64_t attempts=0,completed=0,last_caller=0,last_value=0,last_tp=0;
+};
 struct PpuCreateProbe {
     std::uint64_t caller,id_out,descriptor,argument,priority,stack_bytes,flags,name;
 };
@@ -234,6 +258,7 @@ private:
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
     std::optional<HeadlessFlipState> headless_flip_;
+    std::optional<GcmDebugOutputState> gcm_debug_output_;
     std::optional<RsxRasterState> rsx_raster_state_;
     std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
@@ -245,6 +270,7 @@ private:
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
     RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr,prefix_loop_renderer_=nullptr,prefix_triangles_renderer_=nullptr,prefix_triangle_strip_renderer_=nullptr,prefix_triangle_fan_renderer_=nullptr,prefix_quad_strip_renderer_=nullptr,prefix_quads_renderer_=nullptr,prefix_polygon_fill_renderer_=nullptr;
+    RsxExperimentalPolygonCallbacks experimental_polygon_callbacks_{};
     std::optional<RsxDrawPrefixState> rsx_draw_prefix_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
@@ -253,6 +279,7 @@ private:
     [[nodiscard]] Stop sysutil_registry_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop display_setup_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop virtual_video_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_debug_output_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_first_segment_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] bool create_rsx_context(Memory&,std::uint32_t) noexcept;
     RsxMappedFifoStats rsx_fifo_stats_;
@@ -287,6 +314,7 @@ private:
             Ppu cpu{};Child state=Child::absent;
             std::size_t parent=0;
             std::uint64_t exit_value=0;
+            bool tls_released=false;
             std::uint32_t priority=0;
         };
         std::array<ChildSlot,6> children{};
@@ -294,7 +322,7 @@ private:
         std::array<std::optional<JoinWait>,7> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
-        bool initialized=false,event_queues=false,sync_services=false;
+        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false;
         [[nodiscard]] static constexpr std::uint64_t id(std::size_t i) noexcept {
             return i?0x1000001ull+i:main_thread_id;
         }
@@ -333,6 +361,8 @@ private:
         struct SleepWait {std::uint64_t pc,seconds,deadline;};
         std::array<std::optional<SleepWait>,7> sleep_waits{};
         PpuSleepStats sleep_stats{};
+        PpuThreadExitStats exit_stats{};
+        PpuZombieStats zombie_stats{};
         PpuThreadPairStats stats{};
         std::optional<PpuCreateProbe> last_create,last_accepted;
     };
@@ -388,6 +418,29 @@ public:
     [[nodiscard]] bool enable_thread_fifth_sibling_sync() noexcept {
         if(!enable_thread_fourth_sibling_sync())return false;
         thread_pair_->context_limit=7;return true;
+    }
+    [[nodiscard]] bool enable_thread_fifth_sibling_exit() noexcept {
+        if(!enable_thread_fifth_sibling_sync())return false;
+        thread_pair_->exit_wrapper=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_fifth_sibling_zombies() noexcept {
+        if(!enable_thread_fifth_sibling_exit())return false;
+        thread_pair_->zombie_master_exit=true;return true;
+    }
+    [[nodiscard]] const PpuZombieStats* thread_pair_zombie_stats() const noexcept {
+        return thread_pair_&&thread_pair_->zombie_master_exit?&thread_pair_->zombie_stats:nullptr;
+    }
+    [[nodiscard]] std::size_t thread_pair_orphan_zombies() const noexcept {
+        if(!thread_pair_ || !thread_pair_->zombie_master_exit)return 0;
+        const auto& q=*thread_pair_;
+        if(q.children[0].state!=PpuThreadPair::Child::exited && q.children[0].state!=PpuThreadPair::Child::reaped)return 0;
+        std::size_t count=0;
+        for(std::size_t i=2;i<q.context_limit;++i)
+            if(q.children[i-1].parent==1 && q.children[i-1].state==PpuThreadPair::Child::exited && q.children[i-1].tls_released)++count;
+        return count;
+    }
+    [[nodiscard]] const PpuThreadExitStats* thread_pair_exit_stats() const noexcept {
+        return thread_pair_&&thread_pair_->exit_wrapper?&thread_pair_->exit_stats:nullptr;
     }
     [[nodiscard]] bool thread_pair_fifth_sibling_enabled() const noexcept {
         return thread_pair_&&thread_pair_->context_limit==7;
@@ -522,6 +575,10 @@ public:
         if(!enable_flip_waiting())return false;
         flip_append_.emplace();return true;
     }
+    bool enable_gcm_debug_output() noexcept {
+        if(!enable_flip_append())return false;
+        gcm_debug_output_.emplace();return true;
+    }
     bool enable_rsx_raster_state() noexcept {
         if(!enable_flip_append())return false;
         rsx_raster_state_.emplace();return true;
@@ -574,6 +631,20 @@ public:
         if(!points || !lines || (loop && !strip) || (triangles && !loop) || (triangle_strip && !triangles) || (triangle_fan && !triangle_strip) || (quad_strip && !triangle_fan) || (quads && !quad_strip) || (polygon_fill && !quads) || !enable_rsx_point_bridge(points))return false;
         prefix_line_renderer_=lines;prefix_strip_renderer_=strip;prefix_loop_renderer_=loop;prefix_triangles_renderer_=triangles;prefix_triangle_strip_renderer_=triangle_strip;prefix_triangle_fan_renderer_=triangle_fan;prefix_quad_strip_renderer_=quad_strip;prefix_quads_renderer_=quads;prefix_polygon_fill_renderer_=polygon_fill;rsx_draw_prefix_.emplace();return true;
     }
+    // Explicit, separate host-only diagnostic API. Exact-only mode cannot
+    // reach the smooth draw. Require all ten preceding callbacks and the
+    // experimental one; optional subsequent reference callbacks are ordered.
+    // No implicit fallback, CLI flag, or headless-flip installation.
+    bool enable_rsx_experimental_smooth_prefix(const std::array<RsxPointRenderer,10>& exact,
+                                               RsxExperimentalPolygonCallbacks experimental) noexcept {
+        for(const auto callback:exact)if(!callback)return false;
+        if(!experimental.smooth || (experimental.line && !experimental.points) ||
+           (experimental.stipple && !experimental.line))return false;
+        if(!enable_rsx_draw_prefix(exact[0],exact[1],exact[2],exact[3],exact[4],exact[5],exact[6],exact[7],exact[8],exact[9]))return false;
+        experimental_polygon_callbacks_=experimental;
+        rsx_draw_prefix_->reference_mode=RsxPrefixMode::experimental_ideal_smooth;
+        return true;
+    }
     [[nodiscard]] const auto& rsx_draw_prefix() const noexcept {return rsx_draw_prefix_;}
     [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}
     [[nodiscard]] const auto& rsx_primitive_state() const noexcept {return rsx_primitive_state_;}
@@ -591,6 +662,7 @@ public:
     [[nodiscard]] const auto& sysutil_registry() const noexcept {return sysutil_registry_;}
     [[nodiscard]] const auto& display_setup() const noexcept {return display_setup_;}
     [[nodiscard]] const auto& virtual_video() const noexcept {return virtual_video_;}
+    [[nodiscard]] const auto& gcm_debug_output() const noexcept {return gcm_debug_output_;}
     [[nodiscard]] const auto& gcm_first_segment() const noexcept {return gcm_first_segment_;}
     [[nodiscard]] bool gcm_callback_blocked() const noexcept {return gcm_callback_blocked_;}
     [[nodiscard]] const RsxMappedFifoStats& rsx_fifo_stats() const noexcept {return rsx_fifo_stats_;}

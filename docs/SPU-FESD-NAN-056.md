@@ -1,0 +1,16 @@
+# Opt-in positive noncanonical QNaN FESD
+
+IBM [SPU ISA v1.2](https://moss.csc.ncsu.edu/~mueller/cluster/ps3/SDK3.0/docs/arch/SPU_ISA_v1.2_27Jan2007_pub.pdf), §9.2 p197, §9.2.1 p198, §9.3 pp200–201 and FESD p225, explicitly allows an implementation to return the default quiet NaN rather than propagate NaN payload; the nonpropagation flag is required when the proper NaN is not propagated. FESD conversion treats its left source words as IEEE binary32; the right words are ignored. FESD may set INV, NAN and DENORM, not OVF/UNF/INX. NAN is architectural bit 54 for slice 0 and bit 86 for slice 1, hence mask 0x0200 in FPSCR words 1 and 2. Status bits are sticky, existing RN fields remain unchanged.
+
+Default Spu construction retains the 0.52 strict exact subset. Explicit construction with `SpuFesdNanProfile::canonicalize_positive_quiet_nan` chooses an architecture-permitted model for positive noncanonical quiet inputs (0x7fc00001–0x7fffffff). This is not a measurement of physical PS3 FPSCR/payload implementation. Each supported selected input returns positive default binary64 QNaN 0x7ff8000000000000 and ORs the relevant NAN bit only. Exact previously supported conversions, including canonical positive 0x7fc00000, remain flag-neutral. The two slices commit together; signaling/negative NaN and denormal inputs, and reserved RR fields, refuse without changing PC/GPR/FPSCR/LS. No wider NaN policy is implied; the default CLI and previous host profiles are unchanged.
+
+Independent integer widening oracle plus separate payload/sign/quiet classification: 164510 vectors spanning explicit and strict profiles; 57969 accepted, 106541 refused. Every RN combination, sticky preexisting and clear flags, both slices, payload bit boundaries and random payloads, exact previous conversions, destination alias, unsupported other classes/reserved fields, all GPR/FPSCR/LS and step/run(1). FSCRRD checks real guest sticky state.
+
+With explicitly attached 0.53 owned printf service and bounded 0.54 sequential observer, the unchanged public FPU ELF now emits the first 87 records, exact 5133/5133 bytes compared independently with the pinned public reference. This is +69 records/+4071 bytes over strict 18 records/1062 bytes. The specialized observer checks the 16 actual executed noncanonical QNaN FESD instructions against independent exact finite widening and prescribed default QNaN/flag delta, complete guest GPR/FPSCR/LS, host RAM and mailbox state. It then stops naturally after 11763 retired at PC 0x408 opcode 0x77000107, source r2={7fbfffff,7fbfffff,bf800000,bf800000}; signaling NaN remains unsupported and atomic on retry. One-call opt-in replay is unchanged; strict 139-call observer still stops at the original 18 records and noncanonical positive NaN. No full guest diagnostic, PPE runtime, physical FPSCR measurement or game execution claim. Neither ELF nor expected reference is bundled or fed into guest.
+
+```
+make test-spu-fesd-nan-056 build/inspect_public_spu_fesd_nan_056 build/inspect_public_spu_printf_events_054
+python tools/verify_public_spu_fesd_nan_056.py build/inspect_public_spu_fesd_nan_056 build/inspect_public_spu_printf_events_054 /path/to/spu_fpu.spu.elf /path/to/_spu_fpu.expected
+```
+
+The optional printf service object now tracks its generated dependency file so header/profile layout changes trigger a correct incremental rebuild.

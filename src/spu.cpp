@@ -391,15 +391,25 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             }
             case 0x3b8: { // fesd: bounded exact IEEE binary32->binary64
                 if(rb)return {Stop::unsupported,0,cia,w};
-                Quad out{};
+                Quad out{},status=fpscr_;
                 for(unsigned i=0;i<2;++i){
                     // Ignore the right source words, even arbitrary raw bits.
-                    const auto value=spu_fp::extend_single(gpr[ra][2*i]);
+                    const auto raw=gpr[ra][2*i];
+                    auto value=spu_fp::extend_single(raw);
+                    const bool experimental=fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan;
+                    if(!value&&(experimental||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_quiet_nan)&&
+                       spu_fp::is_positive_noncanonical_quiet_nan(raw)){
+                        value=0x7ff8'0000'0000'0000ull;
+                        status[i+1]|=0x0200u; // sticky nonpropagated NaN, ISA §9.3
+                    }else if(!value&&experimental&&spu_fp::is_positive_signaling_nan(raw)){
+                        value=0x7ff8'0000'0000'0000ull;
+                        status[i+1]|=0x0600u; // INV and nonpropagated NAN, ISA §§9.2–9.3
+                    }
                     if(!value)return {Stop::unsupported,0,cia,w};
                     out[2*i]=static_cast<std::uint32_t>(*value>>32);
                     out[2*i+1]=static_cast<std::uint32_t>(*value);
                 }
-                gpr[rt]=out; // exact widening: no FPSCR changes, any RN fields
+                gpr[rt]=out;fpscr_=status; // commit both slices atomically
                 break;
             }
             case 0x3b9: { // frds: bounded binary64->binary32, left word each slice

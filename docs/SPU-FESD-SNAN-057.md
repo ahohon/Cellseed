@@ -1,0 +1,16 @@
+# Experimental positive signaling NaN FESD
+
+IBM [SPU ISA v1.2](https://moss.csc.ncsu.edu/~mueller/cluster/ps3/SDK3.0/docs/arch/SPU_ISA_v1.2_27Jan2007_pub.pdf), §9.2 p197, §9.2.1 p198, §9.3 pp199–201, Table 9-5 p200 and FESD p225, define quiet versus signaling NaNs by the highest fraction bit, permit an implementation to generate the default QNaN rather than propagate input payload, require the sticky NAN indicator for nonpropagation, and identify signaling NaN input as an invalid operation. FESD supports INV and NAN exceptions. INV/NAN occupy architectural bits 53/54 and 85/86, corresponding to mask 0x0600 per FPSCR word 1/2.
+
+A distinct explicit `SpuFesdNanProfile::canonicalize_positive_nan` profile extends the 0.56 positive noncanonical QNaN policy to positive signaling inputs 0x7f800001–0x7fbfffff. It selects positive default binary64 QNaN 0x7ff8000000000000 and ORs the relevant sticky INV and NAN flags simultaneously. Existing strict and positive quiet-only profiles do not accept signaling inputs. Prior exact conversions remain flag-neutral; positive QNaN payload policy remains NAN-only. Negative NaNs, denormal inputs and reserved RR fields remain refused atomically in all profiles. No rounding, sign or payload behavior beyond this stated architecture-permitted model is implied. This is not a physical PS3 FPSCR measurement.
+
+The independent oracle verifies all three profiles, 246173 vectors, 61951 accepted and 184222 refused. Includes mixed normal/zero/infinity/canonical/QNaN/SNaN/negative/denormal pairs, payload bit boundaries and random payloads, all RN fields, destination aliases, sticky preexisting and clear INV/NAN flags by lane, FSCRRD, complete GPR/LS/PC/retirement/FPSCR, reserved fields and atomic rejection.
+
+Under the explicit 0.53 owned printf service and bounded 0.54 sequential observer, the unchanged public FPU ELF advances from strict 18 records/1062 bytes and quiet-only 87 records/5133 bytes to 138 records/8142 bytes, exact externally compared pinned reference prefix (+51 records/+3009 bytes). At 18599 retired, the next call waits at DSYNC PC 0x41c4: the existing owned 8192-byte sink cannot fit record 139. No new response, no additional output, repeated refusal is atomic. The experimental observer checks 32 actual positive noncanonical FESD instructions including 8 signaling cases against independent finite binary32 widening and selected NaN bit/flag delta, complete GPR/FPSCR/LS/host RAM/mailbox state. The earlier opt-in quiet-only observer still stops at FESD opcode 0x77000107, #11763, input 0x7fbfffff with no SNaN response; strict and single-call proof unchanged. No later unsupported opcode is claimed beyond the actual sink boundary. No full diagnostic, PPE runtime, or gameplay claim.
+
+```
+make test-spu-fesd-snan-057 build/inspect_public_spu_fesd_snan_057 build/inspect_public_spu_fesd_nan_056 build/inspect_public_spu_printf_events_054
+python tools/verify_public_spu_fesd_snan_057.py build/inspect_public_spu_fesd_snan_057 build/inspect_public_spu_fesd_nan_056 build/inspect_public_spu_printf_events_054 /path/to/spu_fpu.spu.elf /path/to/_spu_fpu.expected
+```
+
+External pinned ELF and reference files are not included. Expected bytes are used by the independent verifier only, never provided to the guest or formatter.

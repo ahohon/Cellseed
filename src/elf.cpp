@@ -36,6 +36,8 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
     std::optional<CellTls> tls;
     std::uint64_t tls_offset=0;
     bool process_params_seen=false;
+    std::optional<CellProcessParameters> process_params;
+    std::uint64_t param_va=0,param_off=0;
     auto entry = read(24, 8);
     const auto phoff = read(32, 8);
     const auto phsize = read(54, 2);
@@ -50,12 +52,27 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
         const auto type = read(p, 4);
         if (type == 2 || type == 3) return fail("PT_DYNAMIC/PT_INTERP dynamic linking is not supported");
         if (type == 0x60000001 && opts.cell_thread) {
-            // Only default primary-stack policy: the observed empty main-executable
-            // process header, or no such header. Never silently override an explicit size.
-            if(process_params_seen || read(p+4,4) || read(p+8,8) || read(p+16,8) ||
-               read(p+24,8) || read(p+32,8) || read(p+40,8) || read(p+48,8)!=1)
+            // Keep the existing default profile strict. The optional
+            // profile recognizes one explicit bounded process record only.
+            if(process_params_seen)return fail("unsupported CELL_LV2 primary process parameters");
+            process_params_seen=true;
+            const auto flags=read(p+4,4),off=read(p+8,8),va=read(p+16,8),pa=read(p+24,8),
+                filesz=read(p+32,8),memsz=read(p+40,8),align=read(p+48,8);
+            if(!flags&&!off&&!va&&!pa&&!filesz&&!memsz&&align==1)continue;
+            if(!opts.cell_explicit_process_parameters || flags || filesz!=40 || memsz!=40 ||
+                align!=8 || va!=pa || off%8 || va%8 || !fits(off,filesz,data.size()) ||
+                !fits(va,memsz,memory.size()))
                 return fail("unsupported CELL_LV2 primary process parameters");
-            process_params_seen=true; continue;
+            // Size includes the zero crash dump field; trailing alignment
+            // padding, SDK/version, priority and page/segment policy are
+            // all validated, not ignored. No general scheduler is inferred.
+            if(read(off,4)!=36 || read(off+4,4)!=0x13bcc5f6u ||
+                read(off+8,4)!=0x00330000u || read(off+12,4)!=0x00400001u ||
+                read(off+16,4)!=1001 || read(off+20,4)!=0x10000u ||
+                read(off+24,4)!=0x100000u || read(off+28,4) || read(off+32,4) || read(off+36,4))
+                return fail("unsupported CELL_LV2 explicit process record");
+            process_params=CellProcessParameters{0x00330000u,0x00400001u,1001,0x10000u,0x100000u};
+            param_va=va;param_off=off;continue;
         }
         if (type == 7 && opts.cell_thread) {
             const auto off=read(p+8,8), va=read(p+16,8), f=read(p+32,8), m=read(p+40,8), al=read(p+48,8);
@@ -105,6 +122,12 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
         }
         return nullptr;
     };
+    if(process_params){
+        const auto* seg=segment_for(param_va,40,false);
+        if(!seg || !(seg->flags&4u) || param_off<seg->offset ||
+            param_off-seg->offset!=param_va-seg->addr)
+            return fail("explicit process record not in readable file-backed PT_LOAD");
+    }
     if (opts.cell_thread) {
         if (!tls || memory.size()<CellTls::end) return fail("missing TLS template or unavailable thread region");
         bool mapped=false;
@@ -150,7 +173,7 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
     }
     memory.set_image_writable(std::move(writable));
     memory.set_image_readable(std::move(readable));
-    return ElfResult{.entry=entry, .toc=toc, .environment=env, .error={}, .tls=tls};
+    return ElfResult{.entry=entry, .toc=toc, .environment=env, .error={}, .tls=tls, .process_parameters=process_params};
 }
 } // namespace cellseed
 

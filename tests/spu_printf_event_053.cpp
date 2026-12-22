@@ -19,9 +19,10 @@ struct Fixture {
     Spu spu;
     MfcChannels channels;
     SpuPrintfEventHost host;
-    Fixture(unsigned inbound_capacity=4,OwnedSpuPrintfAttachment attachment={0xabc,0x765,1})
+    Fixture(unsigned inbound_capacity=4,OwnedSpuPrintfAttachment attachment={0xabc,0x765,1},
+            SpuPrintfSinkProfile sink=SpuPrintfSinkProfile::standard_8k)
         :channels(ram,spu,InboundMailboxProfile{inbound_capacity},OutboundMailboxProfile{1},InterruptMailboxProfile{1}),
-         host(spu,channels,attachment) {
+         host(spu,channels,attachment,sink) {
         for(unsigned n=0;n<128;++n)spu.gpr[n]={0xdeadbeefu+n,0x76543210u^n,n+2,n*3};
         spu.gpr[7]={0x0f07,0x3f07,0x3f07,0x0f07};
         spu.local.write(0,4,0x77400380u);REQUIRE(spu.step().reason==Stop::running);
@@ -191,7 +192,38 @@ void output_capacity(){
     f.prepare(line);f.at_capture();auto before=Snapshot(f);
     REQUIRE(f.host.capture_arguments()==S::no_capacity);before.same(f);
 }
-int main()try{
+void extended_sink_capacity(){
+    // Explicit owner can choose the larger finite sink; normal Fixture
+    // remains 8192. Two separately owned runs prove refusal at 65535
+    // and exact fill plus refusal at 65536 without changing a pending call.
+    auto emit=[](Fixture& f,std::string_view text){
+        f.prepare(text);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+        REQUIRE(f.channels.host_set_class2_mailbox_mask(true));
+        REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.accept_event()==S::accepted&&f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.dispatch_event()==S::dispatched&&f.channels.run(100).reason==Stop::signal);
+        REQUIRE(f.spu.gpr[3]==(Q{static_cast<U>(text.size()),0,0,0}));
+    };
+    const std::string line(255,'z');
+    for(bool full:{false,true}){
+        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::extended_64k);
+        REQUIRE(f.host.sink_capacity()==65536&&f.host.attached());
+        for(unsigned n=0;n<257;++n)emit(f,line);
+        REQUIRE(f.host.output().size()==65535&&bytes(f.host)==std::string(65535,'z'));
+        if(full){emit(f,"x");REQUIRE(f.host.output().size()==65536&&bytes(f.host)==std::string(65535,'z')+"x");}
+        f.prepare(full?"x":"xx");f.at_capture();auto before=Snapshot(f);
+        REQUIRE(f.host.capture_arguments()==S::no_capacity);before.same(f);
+        REQUIRE(f.channels.run(1).reason==Stop::channel_wait&&f.host.capture_arguments()==S::no_capacity);before.same(f);
+    }
+    Fixture standard;REQUIRE(standard.host.sink_capacity()==8192);
+}
+int main(int argc,char** argv)try{
+    if(argc==2&&std::string_view(argv[1])=="--extended-sink"){
+        extended_sink_capacity();
+        std::cout<<"SPU owned extended sink: exact 65536/65536 bytes, atomic refusals before/at cap, default8192 unchanged\n";
+        return 0;
+    }
+    REQUIRE(argc==1);
     success_and_phases();malformed_capture();ownership_and_mutation();output_capacity();
     std::cout<<"SPU owned printf event: 4/4 lifecycle groups, exact 2-stage host event/response, bounded integer formatting, atomic malformed/unowned/capacity refusals\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

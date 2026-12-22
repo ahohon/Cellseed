@@ -123,6 +123,8 @@ int usage() {
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
+              << "       cellseed --lv2-cell-page-thread-fifth-sibling-zombies FILE [budget] (opt-in exited-child zombie lifetime)\n"
+              << "       cellseed --lv2-cell-page-thread-fifth-sibling-exit FILE [budget] (opt-in callback-free guest thread exit wrapper)\n"
               << "       cellseed --lv2-cell-page-thread-fifth-sibling-sync FILE [budget] (opt-in main, master and five nested siblings)\n"
               << "       cellseed --lv2-cell-page-thread-fourth-sibling-sync FILE [budget] (opt-in main, master and four nested siblings)\n"
               << "       cellseed --lv2-cell-page-thread-third-sibling-sync FILE [budget] (opt-in main, master and three nested siblings)\n"
@@ -316,7 +318,9 @@ int main(int argc, char** argv) {
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
         const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
-        const bool fifth_sibling_sync=command=="--lv2-cell-page-thread-fifth-sibling-sync";
+        const bool zombie_master_exit=command=="--lv2-cell-page-thread-fifth-sibling-zombies";
+        const bool exit_wrapper=zombie_master_exit || command=="--lv2-cell-page-thread-fifth-sibling-exit";
+        const bool fifth_sibling_sync=exit_wrapper || command=="--lv2-cell-page-thread-fifth-sibling-sync";
         const bool fourth_sibling_sync=fifth_sibling_sync || command=="--lv2-cell-page-thread-fourth-sibling-sync";
         const bool third_sibling_sync=fourth_sibling_sync || command=="--lv2-cell-page-thread-third-sibling-sync";
         const bool sibling_sync=third_sibling_sync || command=="--lv2-cell-page-thread-sibling-sync";
@@ -347,7 +351,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(thread_pair && !(fifth_sibling_sync?process.enable_thread_fifth_sibling_sync():fourth_sibling_sync?process.enable_thread_fourth_sibling_sync():third_sibling_sync?process.enable_thread_third_sibling_sync():sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
+                if(thread_pair && !(zombie_master_exit?process.enable_thread_fifth_sibling_zombies():exit_wrapper?process.enable_thread_fifth_sibling_exit():fifth_sibling_sync?process.enable_thread_fifth_sibling_sync():fourth_sibling_sync?process.enable_thread_fourth_sibling_sync():third_sibling_sync?process.enable_thread_third_sibling_sync():sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
                 if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
@@ -392,7 +396,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     std::cout << "prx.imports=" << process.imports().count()
-                              << " supported=" << (thread_pair?process.imports().thread_pair_known_count(pair_sync):process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry,sysutil_pending,flip_waiting,flip_append)) << '\n';
+                              << " supported=" << (thread_pair?process.imports().thread_pair_known_count(pair_sync,exit_wrapper):process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry,sysutil_pending,flip_waiting,flip_append)) << '\n';
                 }
                 auto r = process.run(ppu, mem, budget);
                 auto total = r.cpu.retired;
@@ -441,6 +445,15 @@ int main(int argc, char** argv) {
                 if(process.thread_pair_fifth_sibling_enabled()){
                     const auto* st=process.thread_pair_stats();
                     std::cout<<"lv2.fifth_sibling retired="<<st->fifth_sibling_retired<<" fifth_sibling_live="<<process.thread_pair_fifth_sibling_live()<<'\n';
+                }
+                if(const auto* st=process.thread_pair_zombie_stats()){
+                    std::cout<<"lv2.zombies master_exits="<<st->master_exits<<" pending="<<process.thread_pair_orphan_zombies()
+                             <<" orphan_joins="<<st->orphan_joins<<" process_reaps="<<st->process_reaps<<'\n';
+                }
+                if(const auto* st=process.thread_pair_exit_stats()){
+                    std::cout<<"lv2.thread_exit attempts="<<st->attempts<<" completed="<<st->completed
+                             <<" caller=0x"<<std::hex<<st->last_caller<<" value=0x"<<st->last_value
+                             <<" tls_tp=0x"<<st->last_tp<<std::dec<<'\n';
                 }
                 if(const auto* st=process.thread_pair_sleep_stats()){
                     std::cout<<"lv2.sleep enqueued="<<st->enqueued<<" completed="<<st->completed<<" immediate="<<st->immediate
