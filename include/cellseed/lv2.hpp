@@ -95,11 +95,40 @@ struct RsxVertexArrays {
     std::array<RsxVertexArrayBinding,16> attributes{};
     std::uint64_t packets=0,writes=0;
 };
+struct RsxFragmentBinding {
+    std::optional<std::uint32_t> address,local_offset,control;
+    std::uint64_t packets=0,writes=0;
+};
+struct RsxSurfaceState {
+    // color A/B/C/D and Z; raw DMA handles, pitches and offsets.
+    std::array<std::optional<std::uint32_t>,5> dma{},pitch{},offset{};
+    std::optional<std::uint32_t> format,target,clip_h,clip_v,window_offset,shader_window;
+    std::uint32_t width=0,height=0,color_span=0,depth_span=0;
+    bool complete=false;
+    std::uint64_t packets=0,writes=0;
+};
+struct RsxClearState {
+    // Explicit, reference reset values for this scoped profile only.
+    std::uint32_t zstencil=0xffffff00u,scissor_h=0x10000000u,scissor_v=0x10000000u,stencil_mask=0xffu,depth_mask=1u;
+    std::uint64_t packets=0,writes=0,clears=0,color_pixels=0,depth_pixels=0;
+};
+struct RsxPrimitiveState {
+    std::optional<std::uint32_t> point_size,line_width,line_smooth,line_stipple,line_stipple_pattern,
+        polygon_smooth,polygon_stipple,front_polygon_mode,back_polygon_mode;
+    std::optional<std::array<std::uint32_t,32>> polygon_stipple_pattern;
+    std::uint64_t packets=0,writes=0,invalidations=0;
+};
 struct RsxStateReject {
     std::uint32_t io,header,method,value,staged_packets,staged_writes;
     std::uint32_t staged_transform_packets=0,staged_transform_writes=0;
     std::uint32_t staged_parameter_packets=0,staged_parameter_writes=0;
     std::uint32_t staged_vertex_packets=0,staged_vertex_writes=0;
+    std::uint32_t staged_fragment_packets=0,staged_fragment_writes=0;
+    std::uint32_t staged_surface_packets=0,staged_surface_writes=0;
+    bool staged_surface_complete=false;
+    std::uint32_t staged_clear_packets=0,staged_clear_operations=0;
+    std::uint64_t staged_color_pixels=0,staged_depth_pixels=0;
+    std::uint32_t staged_primitive_packets=0,staged_primitive_writes=0,staged_invalidations=0;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -111,6 +140,7 @@ struct EventFlagState {
 };
 struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
+    std::uint64_t waits=0,trywaits=0,trywait_busy=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -137,7 +167,7 @@ private:
     std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
     std::size_t mutex_count_=0;
     std::uint32_t mutex_generation_=0; // monotonic guest token; never reuse on destroy
-    bool event_flags_enabled_=false;
+    bool event_flags_enabled_=false,event_flag_immediate_=false;
     std::array<EventFlagState,event_flag_limit> event_flags_{};
     std::size_t event_flag_count_=0;
     std::uint32_t event_flag_generation_=0;
@@ -165,6 +195,10 @@ private:
     std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
     std::optional<RsxVertexArrays> rsx_vertex_arrays_;
+    std::optional<RsxFragmentBinding> rsx_fragment_binding_;
+    std::optional<RsxSurfaceState> rsx_surface_state_;
+    std::optional<RsxClearState> rsx_clear_state_;
+    std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -208,9 +242,9 @@ public:
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
-    bool enable_event_flags() noexcept {
+    bool enable_event_flags(bool immediate=false) noexcept {
         if(main_cpu_ || event_flags_enabled_)return false;
-        event_flags_enabled_=true;return true;
+        event_flags_enabled_=true;event_flag_immediate_=immediate;return true;
     }
     [[nodiscard]] const EventFlagStats& event_flag_stats() const noexcept {return event_flag_stats_;}
     [[nodiscard]] std::span<const EventFlagState> event_flags() const noexcept {
@@ -289,6 +323,26 @@ public:
         if(!enable_rsx_shader_parameters())return false;
         rsx_vertex_arrays_.emplace();return true;
     }
+    bool enable_rsx_fragment_binding() noexcept {
+        if(!enable_rsx_vertex_arrays())return false;
+        rsx_fragment_binding_.emplace();return true;
+    }
+    bool enable_rsx_surface_state() noexcept {
+        if(!enable_rsx_fragment_binding())return false;
+        rsx_surface_state_.emplace();return true;
+    }
+    bool enable_rsx_clear_state() noexcept {
+        if(!enable_rsx_surface_state())return false;
+        rsx_clear_state_.emplace();return true;
+    }
+    bool enable_rsx_primitive_state() noexcept {
+        if(!enable_rsx_clear_state())return false;
+        rsx_primitive_state_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_primitive_state() const noexcept {return rsx_primitive_state_;}
+    [[nodiscard]] const auto& rsx_clear_state() const noexcept {return rsx_clear_state_;}
+    [[nodiscard]] const auto& rsx_surface_state() const noexcept {return rsx_surface_state_;}
+    [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}

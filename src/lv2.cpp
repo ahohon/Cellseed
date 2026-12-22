@@ -76,6 +76,30 @@ Stop Lv2Process::event_flag_syscall(std::uint64_t number,Ppu& p,Memory& m) noexc
     if(id>UINT32_MAX)return Stop::model_limit;
     auto first=event_flags_.begin(),last=first+static_cast<std::ptrdiff_t>(event_flag_count_);
     auto present=std::find_if(first,last,[&](const auto& f){return f.id==id;});
+    if(number==85 || number==86){
+        // This profile has no queued waiters. Validate before mutating anything.
+        const auto mask=p.gpr[4], out=p.gpr[6];
+        const auto mode=static_cast<std::uint32_t>(p.gpr[5]);
+        if(out && !m.valid_output(out,8))return ret(bad_ptr);
+        auto error=[&](std::uint32_t code){if(out)m.write(out,8,0);return ret(code);};
+        const auto condition=mode&15u, clear_mode=mode&~15u;
+        if((condition!=1 && condition!=2) || (clear_mode!=0 && clear_mode!=16 && clear_mode!=32))
+            return error(invalid);
+        if(present==last)return error(esrch);
+        const auto before=present->pattern;
+        const bool satisfied=condition==1 ? (before&mask)==mask : (before&mask)!=0;
+        if(!satisfied){
+            // Even a finite timeout requires a scheduler/time model. In particular
+            // do not synthesize ETIMEDOUT or overwrite result/arguments on stop.
+            if(number==85)return Stop::model_limit;
+            ++event_flag_stats_.trywait_busy;return error(0x8001000a);
+        }
+        if(out)m.write(out,8,before);
+        if(clear_mode==16)present->pattern=before&~mask;
+        else if(clear_mode==32)present->pattern=0;
+        if(number==85)++event_flag_stats_.waits;else ++event_flag_stats_.trywaits;
+        return ret(0);
+    }
     if(number==139){ // get: invalid live ID returns ESRCH (zero valid output).
         const auto out=p.gpr[4];
         if(out && !m.valid_output(out,8))return ret(bad_ptr);
@@ -220,9 +244,24 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto transform=rsx_transform_state_;
     auto parameters=rsx_shader_parameters_;
     auto vertex=rsx_vertex_arrays_;
-    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0;
+    auto fragment=rsx_fragment_binding_;
+    auto surface=rsx_surface_state_;
+    auto clear=rsx_clear_state_;
+    auto primitive=rsx_primitive_state_;
+    std::uint32_t primitive_packets=0,primitive_writes=0,invalidations=0;
+    // Immutable clear plans: all validate against live guest backing;
+    // no memory modifications until the entire PUT batch passes.
+    struct ClearPlan {
+        std::uint64_t color_base,depth_base;
+        std::uint32_t color_pitch,depth_pitch,width,height,color_mask,zmask,color,zstencil;
+    };
+    std::array<ClearPlan,16> plans{};
+    std::uint32_t clear_packets=0,clear_writes=0,plan_count=0;
+    std::uint64_t color_pixels=0,depth_pixels=0;
+    bool surface_dirty=false;
+    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0,fragment_packets=0,fragment_writes=0,surface_packets=0,surface_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations};
         return false;
     };
     const auto set_state=[&](std::uint32_t method,std::uint32_t value) {
@@ -251,9 +290,103 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 return false;
         }
     };
+    const auto surface_method=[](std::uint32_t method){
+        switch(method){
+            case 0x194: case 0x18c: case 0x1b4: case 0x1b8: case 0x198:
+            case 0x208: case 0x20c: case 0x210: case 0x214: case 0x218: case 0x21c:
+            case 0x22c: case 0x280: case 0x284: case 0x288: case 0x28c:
+            case 0x220: case 0x2b8: case 0x200: case 0x204: case 0x1d88:
+                return true;
+            default:return false;
+        }
+    };
+    const auto validate_surface=[&](){
+        if(!surface || !surface_dirty)return true;
+        auto& state=*surface;
+        // A DMA-only group can record actual local handles. Once any
+        // descriptor word exists, require a complete validated descriptor;
+        // no incomplete framebuffer is advertised or consumed.
+        state.complete=false;
+        if(!state.format && !state.target && !state.clip_h && !state.clip_v &&
+           !state.window_offset && !state.shader_window &&
+           std::none_of(state.pitch.begin(),state.pitch.end(),[](auto n){return n.has_value();}) &&
+           std::none_of(state.offset.begin(),state.offset.end(),[](auto n){return n.has_value();})){
+            surface_dirty=false;return true;
+        }
+        if(!state.format || !state.target || !state.clip_h || !state.clip_v ||
+           !state.window_offset || !state.shader_window)return false;
+        for(unsigned i=0;i<5;++i)if(!state.dma[i] || !state.pitch[i] || !state.offset[i])return false;
+        const auto width=*state.clip_h>>16,height=*state.clip_v>>16,format=*state.format;
+        // Linear single-sampled A8R8G8B8 and Z24S8, target A only, origin 0.
+        // SetSurface encodes floor(log2) dimensions; actual clip dimensions
+        // define the surface extent, not the rounded format exponent.
+        if(!width || !height || width>4095 || height>4095 || (*state.clip_h&0xffffu) || (*state.clip_v&0xffffu) ||
+           (format&0xffffu)!=0x0148u || ((format>>16)&0xffu)!=static_cast<unsigned>(std::bit_width(width)-1) ||
+           (format>>24)!=static_cast<unsigned>(std::bit_width(height)-1) || *state.target!=1 || *state.window_offset ||
+           *state.shader_window!=(0x1000u|height))return false;
+        const auto local=m.rsx_local_size();
+        const auto backed=[&](unsigned i,std::uint64_t span){
+            const auto off=*state.offset[i];
+            return off<local && span<=local-off &&
+                m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+off,span,false)==span;
+        };
+        // B/C/D are inactive; only the known local placeholder descriptors
+        // (pitch64, offset0) are admitted, never treated as full surfaces.
+        for(unsigned i=1;i<4;++i)
+            if(*state.pitch[i]!=64 || *state.offset[i]!=0 || !backed(i,4))return false;
+        if(*state.pitch[0]<width*4 || *state.pitch[4]<width*4)return false;
+        const auto color_span=static_cast<std::uint64_t>(*state.pitch[0])*(height-1)+width*4;
+        const auto depth_span=static_cast<std::uint64_t>(*state.pitch[4])*(height-1)+width*4;
+        if(!backed(0,color_span) || !backed(4,depth_span))return false;
+        const auto color=*state.offset[0],depth=*state.offset[4];
+        if(color<depth+depth_span && depth<color+color_span)return false;
+        state.width=width;state.height=height;
+        state.color_span=static_cast<std::uint32_t>(color_span);state.depth_span=static_cast<std::uint32_t>(depth_span);
+        state.complete=true;surface_dirty=false;return true;
+    };
+    const auto set_surface=[&](std::uint32_t method,std::uint32_t value){
+        auto& state=*surface;
+        std::optional<std::uint32_t>* field=nullptr;
+        switch(method){
+            case 0x194:field=&state.dma[0];break;case 0x18c:field=&state.dma[1];break;
+            case 0x1b4:field=&state.dma[2];break;case 0x1b8:field=&state.dma[3];break;
+            case 0x198:field=&state.dma[4];break;
+            case 0x20c:field=&state.pitch[0];break;case 0x21c:field=&state.pitch[1];break;
+            case 0x280:field=&state.pitch[2];break;case 0x284:field=&state.pitch[3];break;
+            case 0x22c:field=&state.pitch[4];break;
+            case 0x210:field=&state.offset[0];break;case 0x218:field=&state.offset[1];break;
+            case 0x288:field=&state.offset[2];break;case 0x28c:field=&state.offset[3];break;
+            case 0x214:field=&state.offset[4];break;
+            case 0x208:if((value&0xffffu)!=0x148u)return false;state.format=value;return true;
+            case 0x220:if(value!=1)return false;state.target=value;return true;
+            case 0x200:case 0x204:
+                if((value&0xffffu) || !(value>>16) || (value>>16)>4095)return false;
+                (method==0x200?state.clip_h:state.clip_v)=value;return true;
+            case 0x2b8:if(value)return false;state.window_offset=value;return true;
+            case 0x1d88:if((value&~0xfffu)!=0x1000u || !(value&0xfffu))return false;state.shader_window=value;return true;
+            default:return false;
+        }
+        for(unsigned i=0;i<5;++i){
+            if(field==&state.dma[i]){
+                if(value!=0xfeed0000u || !m.rsx_local_size())return false;
+                *field=value;return true;
+            }
+            if(field==&state.pitch[i]){
+                if(!value || (value&63u) || value>16384)return false;
+                *field=value;return true;
+            }
+            if(field==&state.offset[i]){
+                if((value&63u) || value>=m.rsx_local_size() || m.rsx_local_size()-value<4)return false;
+                *field=value;return true;
+            }
+        }
+        return false;
+    };
     while(next_get<published) {
         const auto word=m.read_rsx_io_word(next_get);
         if(!word)return reject(0,0,0);
+        if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
+            return reject(*word,*word&0xffffu,0);
         if(!*word){++nops;next_get+=4;continue;}
         if(*word==0x00040050) {
             if(published-next_get<8)return reject(*word,0x50,0);
@@ -264,6 +397,19 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // Older profiles retain their exact prior command admission.
         if(!staged)return false;
         const auto count=(*word>>18)&0x7ffu,method=*word&0xffffu;
+        // The SDK DrawVertexArray emits exactly the NI invalidate packet
+        // (three zero payloads); the single-register form is also defined.
+        // The scoped renderer has no vertex cache to flush: retain explicit
+        // invalidation epoch count, never fetch or acknowledge a draw.
+        if(primitive && (*word==0x400c1714u || *word==0x00041714u)){
+            if(count>(published-next_get-4)/4)return reject(*word,method,count);
+            for(std::uint32_t i=0;i<count;++i){
+                const auto value=m.read_rsx_io_word(next_get+4+4*i);
+                if(!value || *value)return reject(*word,method,value.value_or(0));
+            }
+            ++primitive_packets;primitive_writes+=count;invalidations+=count;
+            next_get+=4+4*count;continue;
+        }
         // Only ordinary incrementing methods, no branches/non-increment,
         // reserved bits, or truncated packets.
         if((*word&0xe0030003u) || !count || count>(published-next_get-4)/4)
@@ -383,6 +529,145 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
             ++vertex_packets;vertex_writes+=count;next_get+=4+4*count;continue;
         }
+        // Old fragment-program binding: the raw local address word includes
+        // location+1. Admit only the known 256-byte-aligned local fixture
+        // subset with at least one full instruction backed. No scanning,
+        // reading, translating or execution of microcode here.
+        if(fragment && (method==0x8e4 || method==0x1d60)){
+            const auto value=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !value)return reject(*word,method,count);
+            if(method==0x8e4) {
+                if((*value&0xffu)!=1u || (*value&~0x1fffffffu))
+                    return reject(*word,method,*value);
+                const auto offset=*value&~0xffu,local=m.rsx_local_size();
+                if(offset>=local || local-offset<16 ||
+                   m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+offset,16,false)!=16)
+                    return reject(*word,method,*value);
+                fragment->address=*value;fragment->local_offset=offset;
+            }else{
+                // Exact known full-precision two-temp control declaration.
+                // No attempt to model shader control effects or timing.
+                if(!fragment->address || *value!=0x02000440u)
+                    return reject(*word,method,*value);
+                fragment->control=*value;
+            }
+            ++fragment_packets;++fragment_writes;next_get+=8;continue;
+        }
+        if(surface && surface_method(method)){
+            surface_dirty=true;surface->complete=false;
+            for(std::uint32_t i=0;i<count;++i){
+                const auto at=method+4*i;
+                const auto value=m.read_rsx_io_word(next_get+4+4*i);
+                if(!value || !set_surface(at,*value))return reject(*word,at,value.value_or(0));
+            }
+            ++surface_packets;surface_writes+=count;next_get+=4+4*count;continue;
+        }
+        if(clear && (method==0x1d94 || method==0x1d8c || method==0x8c0 || method==0x8c4 ||
+                     method==0x32c || method==0xa70 || method==0x100)){
+            if(method==0x8c0 || method==0x8c4){
+                if(count>(method==0x8c0?2u:1u))return reject(*word,method,count);
+                for(std::uint32_t i=0;i<count;++i){
+                    const auto value=m.read_rsx_io_word(next_get+4+4*i);
+                    if(!value || !(*value>>16) || (*value>>16)>4096 ||
+                       (*value&0xffffu)+(*value>>16)>4096)return reject(*word,method+4*i,value.value_or(0));
+                    (method+4*i==0x8c0?clear->scissor_h:clear->scissor_v)=*value;
+                }
+            }else{
+                const auto value=m.read_rsx_io_word(next_get+4);
+                if(count!=1 || !value)return reject(*word,method,count);
+                if(method==0x1d8c)clear->zstencil=*value;
+                else if(method==0x32c){
+                    if(*value>0xff)return reject(*word,method,*value);
+                    clear->stencil_mask=*value;
+                }else if(method==0xa70){
+                    if(*value>1)return reject(*word,method,*value);
+                    clear->depth_mask=*value;
+                }else if(method==0x100){
+                    // The ClearSurface SDK emits this exact two-word NOP.
+                    if(*value)return reject(*word,method,*value);
+                    ++nops;next_get+=8;continue;
+                }else{
+                    // Only a fully validated local A8R8G8B8 + Z24S8 surface.
+                    // Require explicit/default full color-write mask and
+                    // depth mask1 for depth clears; no ambiguous partial
+                    // mask interaction beyond clear command channel flags.
+                    if(!surface || !surface->complete || !*value || (*value&~0xf3u) ||
+                       (*value&1u && clear->depth_mask!=1) ||
+                       (*value&0xf0u && (!staged->clear_color ||
+                           staged->color_mask.value_or(0x01010101u)!=0x01010101u)) ||
+                       plan_count==plans.size())return reject(*word,method,*value);
+                    const auto x=clear->scissor_h&0xffffu,y=clear->scissor_v&0xffffu;
+                    if(x>=surface->width || y>=surface->height)return reject(*word,method,*value);
+                    const auto width=std::min(clear->scissor_h>>16,surface->width-x),
+                               height=std::min(clear->scissor_v>>16,surface->height-y);
+                    const auto color_mask=((*value&0x80u)?0xff000000u:0u)|((*value&0x10u)?0x00ff0000u:0u)|
+                                          ((*value&0x20u)?0x0000ff00u:0u)|((*value&0x40u)?0x000000ffu:0u);
+                    const auto zmask=((*value&1u)?0xffffff00u:0u)|((*value&2u)?clear->stencil_mask:0u);
+                    const auto color_pitch=*surface->pitch[0],depth_pitch=*surface->pitch[4];
+                    const auto color_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[0]+static_cast<std::uint64_t>(y)*color_pitch+4*x;
+                    const auto depth_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[4]+static_cast<std::uint64_t>(y)*depth_pitch+4*x;
+                    const auto pixels=static_cast<std::uint64_t>(width)*height;
+                    const auto backed=[&](std::uint64_t at,std::uint32_t pitch){
+                        const auto span=static_cast<std::uint64_t>(height-1)*pitch+width*4;
+                        return m.data_prefix(at,span,false)==span && m.data_prefix(at,span,true)==span;
+                    };
+                    if((color_mask && !backed(color_base,color_pitch)) || (zmask && !backed(depth_base,depth_pitch)) ||
+                       color_pixels+depth_pixels+pixels*((color_mask?1u:0u)+(zmask?1u:0u))>32u*1024u*1024u)
+                        return reject(*word,method,*value);
+                    plans[plan_count++]={color_base,depth_base,color_pitch,depth_pitch,width,height,color_mask,zmask,
+                                         staged->clear_color.value_or(0),clear->zstencil};
+                    if(color_mask)color_pixels+=pixels;
+                    if(zmask)depth_pixels+=pixels;
+                }
+            }
+            ++clear_packets;clear_writes+=count;next_get+=4+4*count;continue;
+        }
+        // Bounded primitive-control state only; no BEGIN_END, DRAW_ARRAYS,
+        // index fetch, rasterization or fallback topology interpretation.
+        if(primitive && (method==0x1ee0 || method==0x3b8 || method==0x3bc || method==0x1db4 ||
+                         method==0x1db8 || method==0x1838 || method==0x147c || method==0x1480 ||
+                         method==0x1828 || method==0x182c)){
+            if(method==0x1480){
+                if(count!=32)return reject(*word,method,count);
+                std::array<std::uint32_t,32> pattern{};
+                for(unsigned i=0;i<32;++i){
+                    const auto value=m.read_rsx_io_word(next_get+4+4*i);
+                    if(!value)return reject(*word,method+4*i,0);
+                    pattern[i]=*value;
+                }
+                primitive->polygon_stipple_pattern=pattern;
+            }else{
+                const auto value=m.read_rsx_io_word(next_get+4);
+                if(count!=1 || !value)return reject(*word,method,count);
+                switch(method){
+                    case 0x1ee0:
+                        // Positive finite FP32 point size, narrow <=64 px.
+                        if(!*value || (*value&0x80000000u) || *value>0x42800000u)
+                            return reject(*word,method,*value);
+                        primitive->point_size=*value;break;
+                    case 0x3b8:
+                        // Fixed-point 1/8-pixel units, narrow <=64 px.
+                        if(!*value || *value>512)return reject(*word,method,*value);
+                        primitive->line_width=*value;break;
+                    case 0x1db8: {
+                        // Low16 factor, high16 pattern. Narrow factor 1..256.
+                        const auto factor=*value&0xffffu;
+                        if(!factor || factor>256)return reject(*word,method,*value);
+                        primitive->line_stipple_pattern=*value;break;
+                    }
+                    case 0x1828:case 0x182c:
+                        if(*value<0x1b00u || *value>0x1b02u)return reject(*word,method,*value);
+                        (method==0x1828?primitive->front_polygon_mode:primitive->back_polygon_mode)=*value;break;
+                    default:
+                        if(*value>1)return reject(*word,method,*value);
+                        if(method==0x3bc)primitive->line_smooth=*value;
+                        else if(method==0x1db4)primitive->line_stipple=*value;
+                        else if(method==0x1838)primitive->polygon_smooth=*value;
+                        else primitive->polygon_stipple=*value;
+                }
+            }
+            ++primitive_packets;primitive_writes+=count;next_get+=4+4*count;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -393,6 +678,25 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
         }
         ++state_packets;state_writes+=count;next_get+=4+4*count;
+    }
+    if(surface_dirty && !validate_surface())return reject(0,0,0);
+    // Every clear range, word and later packet is now validated. Apply in
+    // stream order so overlapping sequential clear masks observe earlier
+    // committed contents. Pixels outside the clip/scissor and pitch padding
+    // are untouched. No allocation, shader execution or rendering.
+    for(std::uint32_t i=0;i<plan_count;++i){
+        const auto& plan=plans[i];
+        const auto paint=[&](std::uint64_t base,std::uint32_t pitch,std::uint32_t mask,std::uint32_t value){
+            if(!mask)return;
+            for(std::uint32_t y=0;y<plan.height;++y)
+                for(std::uint32_t x=0;x<plan.width;++x){
+                    const auto at=base+static_cast<std::uint64_t>(y)*pitch+4*x;
+                    const auto old=mask==UINT32_MAX?0u:static_cast<std::uint32_t>(m.read(at,4));
+                    m.write(at,4,(old&~mask)|(value&mask));
+                }
+        };
+        paint(plan.color_base,plan.color_pitch,plan.color_mask,plan.color);
+        paint(plan.depth_base,plan.depth_pitch,plan.zmask,plan.zstencil);
     }
     m.write(ref,4,next_ref);m.write(get,4,next_get);
     ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
@@ -411,6 +715,22 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(vertex) {
         vertex->packets+=vertex_packets;vertex->writes+=vertex_writes;
         rsx_vertex_arrays_=*vertex;
+    }
+    if(fragment) {
+        fragment->packets+=fragment_packets;fragment->writes+=fragment_writes;
+        rsx_fragment_binding_=*fragment;
+    }
+    if(surface) {
+        surface->packets+=surface_packets;surface->writes+=surface_writes;
+        rsx_surface_state_=*surface;
+    }
+    if(clear) {
+        clear->packets+=clear_packets;clear->writes+=clear_writes;clear->clears+=plan_count;
+        clear->color_pixels+=color_pixels;clear->depth_pixels+=depth_pixels;rsx_clear_state_=*clear;
+    }
+    if(primitive) {
+        primitive->packets+=primitive_packets;primitive->writes+=primitive_writes;
+        primitive->invalidations+=invalidations;rsx_primitive_state_=*primitive;
     }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;
@@ -1031,8 +1351,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             ppu.gpr[3] = 0;
             break;
         }
-        case 82: case 83: case 87: case 118: case 139: {
-            const auto outcome=event_flags_enabled_?event_flag_syscall(number,ppu,memory):Stop::unhandled_syscall;
+        case 82: case 83: case 85: case 86: case 87: case 118: case 139: {
+            const auto outcome=(event_flags_enabled_ && ((number!=85 && number!=86) || event_flag_immediate_))?event_flag_syscall(number,ppu,memory):Stop::unhandled_syscall;
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

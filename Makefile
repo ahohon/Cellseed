@@ -1026,3 +1026,154 @@ test-public-event-flags: $(APP) $(BUILD)/inspect_public_event_flags
 	$(PYTHON) tools/verify_public_event_flags.py $(APP) "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
 
 test: test-vertex-arrays
+
+.PHONY: test-ppu-vmx-fused-038
+test: test-ppu-vmx-fused-038
+test-ppu-vmx-fused-038: $(BUILD)/ppu_vmx_fused_038_tests
+	$(BUILD)/ppu_vmx_fused_038_tests
+$(BUILD)/ppu_vmx_fused_038_tests: tests/ppu_vmx_fused_038_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-fragment-binding
+test-fragment-binding: $(APP)
+	$(PYTHON) tools/make_fragment_binding_fixture.py $(BUILD)/fragment-binding.elf
+	$(APP) --lv2-cell-page-gcm-fragment-binding $(BUILD)/fragment-binding.elf > $(BUILD)/fragment-binding.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/fragment-binding.txt
+	grep -Fx 'rsx.fragment_binding packets=4 writes=4 execution=0 frame=0' $(BUILD)/fragment-binding.txt
+	grep -Fx 'rsx.fragment_address=0xf8fff01' $(BUILD)/fragment-binding.txt
+	grep -Fx 'rsx.fragment_local_offset=0xf8fff00' $(BUILD)/fragment-binding.txt
+	grep -Fx 'rsx.fragment_control=0x2000440' $(BUILD)/fragment-binding.txt
+	! $(APP) --lv2-cell-page-gcm-vertex-arrays $(BUILD)/fragment-binding.elf > $(BUILD)/fragment-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/fragment-disabled.txt
+	@set -e; for mode in draw flip bad-location main-memory bad-align bad-high offset-oob bad-control mixed-count nonincrement truncated; do \
+		$(PYTHON) tools/make_fragment_binding_fixture.py $(BUILD)/fragment-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-fragment-binding $(BUILD)/fragment-$$mode.elf > $(BUILD)/fragment-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/fragment-$$mode.txt; \
+		grep -Fx 'rsx.fragment_binding packets=4 writes=4 execution=0 frame=0' $(BUILD)/fragment-$$mode.txt; \
+		grep -Fx 'rsx.fragment_address=0xf8fff01' $(BUILD)/fragment-$$mode.txt; \
+		grep -Fx 'rsx.fragment_control=0x2000440' $(BUILD)/fragment-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_fragment_binding_fixture.py $(BUILD)/fragment-missing-address.elf --mode missing-address
+	! $(APP) --lv2-cell-page-gcm-fragment-binding $(BUILD)/fragment-missing-address.elf > $(BUILD)/fragment-missing-address.txt
+	grep -q '^stop=model-limit ' $(BUILD)/fragment-missing-address.txt
+	grep -Fx 'rsx.fragment_binding packets=0 writes=0 execution=0 frame=0' $(BUILD)/fragment-missing-address.txt
+	$(BUILD)/fragment_binding_tests $(BUILD)/fragment-binding.elf $(BUILD)/fragment-draw.elf $(BUILD)/fragment-flip.elf $(BUILD)/fragment-bad-location.elf $(BUILD)/fragment-main-memory.elf $(BUILD)/fragment-bad-align.elf $(BUILD)/fragment-bad-high.elf $(BUILD)/fragment-offset-oob.elf $(BUILD)/fragment-bad-control.elf $(BUILD)/fragment-mixed-count.elf $(BUILD)/fragment-nonincrement.elf $(BUILD)/fragment-truncated.elf $(BUILD)/fragment-missing-address.elf
+$(BUILD)/fragment_binding_tests: tests/fragment_binding_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-fragment-binding: $(BUILD)/fragment_binding_tests
+
+.PHONY: test-public-fragment-binding
+test-public-fragment-binding: $(APP)
+	$(PYTHON) tests/optional/primitives_fragment_binding.py $(APP) "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-surface-state
+test-surface-state: $(APP)
+	$(PYTHON) tools/make_surface_state_fixture.py $(BUILD)/surface-state.elf
+	$(APP) --lv2-cell-page-gcm-surface-state $(BUILD)/surface-state.elf > $(BUILD)/surface-state.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/surface-state.txt
+	grep -Fx 'rsx.surface_state packets=11 writes=21 complete=1 width=64 height=32 color_span=8192 depth_span=8192 render=0 frame=0' $(BUILD)/surface-state.txt
+	grep -Fx 'rsx.surface_binding index=0 dma=0xfeed0000 offset=0x0 pitch=256' $(BUILD)/surface-state.txt
+	grep -Fx 'rsx.surface_binding index=4 dma=0xfeed0000 offset=0x2000 pitch=256' $(BUILD)/surface-state.txt
+	! $(APP) --lv2-cell-page-gcm-fragment-binding $(BUILD)/surface-state.elf > $(BUILD)/surface-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/surface-disabled.txt
+	@set -e; for mode in clear draw flip bad-dma bad-format bad-target pitch-small pitch-align offset-oob offset-align overlap bad-log bad-clip bad-origin inactive-pitch bad-window bad-shader-window; do \
+		$(PYTHON) tools/make_surface_state_fixture.py $(BUILD)/surface-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-surface-state $(BUILD)/surface-$$mode.elf > $(BUILD)/surface-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/surface-$$mode.txt; \
+		grep -Fx 'rsx.surface_state packets=11 writes=21 complete=1 width=64 height=32 color_span=8192 depth_span=8192 render=0 frame=0' $(BUILD)/surface-$$mode.txt; \
+		grep -Fx 'rsx.surface_binding index=0 dma=0xfeed0000 offset=0x0 pitch=256' $(BUILD)/surface-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_surface_state_fixture.py $(BUILD)/surface-missing-descriptor.elf --mode missing-descriptor
+	! $(APP) --lv2-cell-page-gcm-surface-state $(BUILD)/surface-missing-descriptor.elf > $(BUILD)/surface-missing-descriptor.txt
+	grep -q '^stop=model-limit ' $(BUILD)/surface-missing-descriptor.txt
+	grep -Fx 'rsx.surface_state packets=0 writes=0 complete=0 width=0 height=0 color_span=0 depth_span=0 render=0 frame=0' $(BUILD)/surface-missing-descriptor.txt
+	$(PYTHON) tools/make_surface_state_fixture.py $(BUILD)/surface-dma-only.elf --mode dma-only
+	$(APP) --lv2-cell-page-gcm-surface-state $(BUILD)/surface-dma-only.elf > $(BUILD)/surface-dma-only.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/surface-dma-only.txt
+	grep -Fx 'rsx.surface_state packets=1 writes=1 complete=0 width=0 height=0 color_span=0 depth_span=0 render=0 frame=0' $(BUILD)/surface-dma-only.txt
+	$(BUILD)/surface_state_tests $(BUILD)/surface-state.elf $(BUILD)/surface-clear.elf $(BUILD)/surface-draw.elf $(BUILD)/surface-flip.elf $(BUILD)/surface-bad-dma.elf $(BUILD)/surface-bad-format.elf $(BUILD)/surface-bad-target.elf $(BUILD)/surface-pitch-small.elf $(BUILD)/surface-pitch-align.elf $(BUILD)/surface-offset-oob.elf $(BUILD)/surface-offset-align.elf $(BUILD)/surface-overlap.elf $(BUILD)/surface-bad-log.elf $(BUILD)/surface-bad-clip.elf $(BUILD)/surface-bad-origin.elf $(BUILD)/surface-inactive-pitch.elf $(BUILD)/surface-bad-window.elf $(BUILD)/surface-bad-shader-window.elf $(BUILD)/surface-missing-descriptor.elf $(BUILD)/surface-dma-only.elf
+$(BUILD)/surface_state_tests: tests/surface_state_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-surface-state: $(BUILD)/surface_state_tests
+
+.PHONY: test-public-surface-state
+test-public-surface-state: $(APP)
+	$(PYTHON) tests/optional/primitives_surface_state.py $(APP) "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-clear-state
+test-clear-state: $(APP)
+	$(PYTHON) tools/make_clear_state_fixture.py $(BUILD)/clear-state.elf
+	$(APP) --lv2-cell-page-gcm-clear-state $(BUILD)/clear-state.elf > $(BUILD)/clear-state.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/clear-state.txt
+	grep -Fx 'rsx.clear_state packets=6 writes=7 clears=3 color_pixels=20 depth_pixels=24 draw=0 frame=0' $(BUILD)/clear-state.txt
+	! $(APP) --lv2-cell-page-gcm-surface-state $(BUILD)/clear-state.elf > $(BUILD)/clear-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/clear-disabled.txt
+	@set -e; for mode in draw flip bad-mask partial-color-write depth-mask-zero bad-scissor plan-limit nonincrement truncated; do \
+		$(PYTHON) tools/make_clear_state_fixture.py $(BUILD)/clear-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-clear-state $(BUILD)/clear-$$mode.elf > $(BUILD)/clear-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/clear-$$mode.txt; \
+		grep -Fx 'rsx.clear_state packets=6 writes=7 clears=3 color_pixels=20 depth_pixels=24 draw=0 frame=0' $(BUILD)/clear-$$mode.txt; \
+	done
+	@set -e; for mode in rollback-first no-color no-surface; do \
+		$(PYTHON) tools/make_clear_state_fixture.py $(BUILD)/clear-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-clear-state $(BUILD)/clear-$$mode.elf > $(BUILD)/clear-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/clear-$$mode.txt; \
+		grep -Fx 'rsx.clear_state packets=0 writes=0 clears=0 color_pixels=0 depth_pixels=0 draw=0 frame=0' $(BUILD)/clear-$$mode.txt; \
+	done
+	$(BUILD)/clear_state_tests $(BUILD)/clear-state.elf $(BUILD)/clear-draw.elf $(BUILD)/clear-flip.elf $(BUILD)/clear-bad-mask.elf $(BUILD)/clear-partial-color-write.elf $(BUILD)/clear-depth-mask-zero.elf $(BUILD)/clear-bad-scissor.elf $(BUILD)/clear-plan-limit.elf $(BUILD)/clear-nonincrement.elf $(BUILD)/clear-truncated.elf $(BUILD)/clear-rollback-first.elf $(BUILD)/clear-no-color.elf $(BUILD)/clear-no-surface.elf
+$(BUILD)/clear_state_tests: tests/clear_state_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-clear-state: $(BUILD)/clear_state_tests
+
+.PHONY: test-public-clear-rollback
+$(BUILD)/primitives_clear_rollback: tests/optional/primitives_clear_rollback.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-clear-rollback: $(APP) $(BUILD)/primitives_clear_rollback
+	$(PYTHON) tests/optional/primitives_clear_rollback.py $(APP) $(BUILD)/primitives_clear_rollback "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-event-immediate
+test: test-event-immediate
+$(BUILD)/lv2_event_immediate_tests: tests/lv2_event_immediate_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+test-event-immediate: $(APP) $(BUILD)/lv2_event_immediate_tests
+	$(BUILD)/lv2_event_immediate_tests
+	$(PYTHON) tests/test_event_immediate_cli.py $(APP) -v
+$(BUILD)/inspect_public_event_immediate: tools/inspect_public_event_immediate.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+
+test: test-fragment-binding test-surface-state test-clear-state
+
+
+.PHONY: test-primitive-state
+test-primitive-state: $(APP)
+	$(PYTHON) tools/make_primitive_state_fixture.py $(BUILD)/primitive-state.elf
+	$(APP) --lv2-cell-page-gcm-primitive-state $(BUILD)/primitive-state.elf > $(BUILD)/primitive-state.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/primitive-state.txt
+	grep -Fx 'rsx.primitive_state packets=12 writes=45 invalidations=4 draw=0 frame=0' $(BUILD)/primitive-state.txt
+	grep -Fx 'rsx.primitive_state point_size=0x40a00000' $(BUILD)/primitive-state.txt
+	grep -Fx 'rsx.polygon_stipple_words=32' $(BUILD)/primitive-state.txt
+	! $(APP) --lv2-cell-page-gcm-clear-state $(BUILD)/primitive-state.elf > $(BUILD)/primitive-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/primitive-disabled.txt
+	@set -e; for mode in begin draw flip bad-point bad-width bad-bool bad-factor bad-mode short-pattern bad-invalidate bad-invalidate-count nonincrement truncated; do \
+		$(PYTHON) tools/make_primitive_state_fixture.py $(BUILD)/primitive-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-primitive-state $(BUILD)/primitive-$$mode.elf > $(BUILD)/primitive-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/primitive-$$mode.txt; \
+		grep -Fx 'rsx.primitive_state packets=12 writes=45 invalidations=4 draw=0 frame=0' $(BUILD)/primitive-$$mode.txt; \
+		grep -Fx 'rsx.primitive_state point_size=0x40a00000' $(BUILD)/primitive-$$mode.txt; \
+	done
+	$(BUILD)/primitive_state_tests $(BUILD)/primitive-state.elf $(BUILD)/primitive-begin.elf $(BUILD)/primitive-draw.elf $(BUILD)/primitive-flip.elf $(BUILD)/primitive-bad-point.elf $(BUILD)/primitive-bad-width.elf $(BUILD)/primitive-bad-bool.elf $(BUILD)/primitive-bad-factor.elf $(BUILD)/primitive-bad-mode.elf $(BUILD)/primitive-short-pattern.elf $(BUILD)/primitive-bad-invalidate.elf $(BUILD)/primitive-bad-invalidate-count.elf $(BUILD)/primitive-nonincrement.elf $(BUILD)/primitive-truncated.elf
+$(BUILD)/primitive_state_tests: tests/primitive_state_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-primitive-state: $(BUILD)/primitive_state_tests
+
+.PHONY: test-public-first-draw
+$(BUILD)/primitives_first_draw: tests/optional/primitives_first_draw.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-first-draw: $(APP) $(BUILD)/primitives_first_draw
+	$(PYTHON) tests/optional/primitives_first_draw.py $(APP) $(BUILD)/primitives_first_draw "$(PRIMITIVES_ELF)"
+
+test: test-primitive-state

@@ -189,6 +189,83 @@ constexpr bool vmx_estimate_exact(std::uint32_t x,unsigned xo,std::uint32_t& res
     }
     return false;
 }
+// Exact 576-bit fixed binary grid for VMX binary32 addition and fused
+// multiply-add: bit 0 represents 2^-298, covering every finite product
+// and addend (maximum occupied bit 553). No host FP rounding or exceptions.
+using VmxGrid=std::array<std::uint64_t,9>;
+constexpr VmxGrid vmx_grid(std::uint64_t sig,unsigned shift) {
+    VmxGrid g{};
+    const unsigned i=shift/64,b=shift%64;
+    g[i]=sig<<b;
+    if(b&&i+1<g.size())g[i+1]=sig>>(64-b);
+    return g;
+}
+constexpr int vmx_grid_cmp(const VmxGrid& a,const VmxGrid& b) {
+    for(unsigned i=static_cast<unsigned>(a.size());i>0;--i){
+        if(a[i-1]!=b[i-1])return a[i-1]>b[i-1]?1:-1;
+    }
+    return 0;
+}
+constexpr VmxGrid vmx_grid_combine(const VmxGrid& a,const VmxGrid& b,bool subtract) {
+    VmxGrid r{};
+    bool carry=false;
+    for(unsigned i=0;i<r.size();++i){
+        if(subtract){
+            const auto v=a[i]-b[i];
+            r[i]=v-carry;
+            carry=a[i]<b[i]||(carry&&v==0);
+        }else{
+            const auto v=a[i]+b[i];
+            r[i]=v+carry;
+            carry=v<a[i]||(carry&&r[i]==0);
+        }
+    }
+    return r;
+}
+constexpr std::uint32_t vmx_grid_round(const VmxGrid& g,bool neg,bool nj) {
+    int high=-1;
+    for(unsigned i=static_cast<unsigned>(g.size());i>0;--i)if(g[i-1]){
+        high=static_cast<int>(64*i-1u)-static_cast<int>(std::countl_zero(g[i-1]));break;
+    }
+    // NJ tests the unrounded magnitude (ISA 5.6.2.6), including a value
+    // just below minimum normal which would otherwise round up to normal.
+    if(high<0||(nj&&high<172))return neg?0x80000000u:0u;
+    const unsigned cut=high>60?static_cast<unsigned>(high-60):0;
+    const unsigned i=cut/64,b=cut%64;
+    auto sig=g[i]>>b;
+    if(b&&i+1<g.size())sig|=g[i+1]<<(64-b);
+    bool sticky=b&&(g[i]&((std::uint64_t{1}<<b)-1u))!=0;
+    for(unsigned j=0;j<i;++j)sticky|=g[j]!=0;
+    if(sticky)sig|=1u;
+    return static_cast<std::uint32_t>(fp_round_format(sig,static_cast<int>(cut)-298,neg,binary32).bits);
+}
+constexpr std::uint32_t vmx_fp_arith(std::uint32_t a,std::uint32_t b,std::uint32_t c,unsigned xo,bool nj) {
+    // VX: a +/- b. VA: a*c + b or -(a*c - b). NaN precedence is VRA,
+    // VRB, VRC (addend before second multiplicand); never negate a NaN.
+    constexpr std::uint32_t sign=0x80000000u,inf=0x7f800000u,qnan=0x7fc00000u;
+    const bool mul=xo==46||xo==47,sub=xo==74||xo==47,negate=xo==47;
+    a=vmx_flush_input(a,nj);b=vmx_flush_input(b,nj);c=vmx_flush_input(c,nj);
+    const auto ma=a&~sign,mb=b&~sign,mc=c&~sign;
+    if(ma>inf)return a|0x00400000u;
+    if(mb>inf)return b|0x00400000u;
+    if(mul&&mc>inf)return c|0x00400000u;
+    const bool na=((a^(mul?c:0))&sign)!=0,nb=((b^(sub?sign:0))&sign)!=0;
+    if(mul&&((ma==inf&&!mc)||(mc==inf&&!ma)))return qnan;
+    const bool inta=ma==inf||(mul&&mc==inf),intb=mb==inf;
+    if(inta&&intb&&na!=nb)return qnan;
+    if(inta||intb)return ((inta?na:nb)!=negate?sign:0u)|inf;
+    const auto sig=[](std::uint32_t x)->std::uint64_t{return (x&0x7fffffu)|((x>>23)?0x800000u:0u);};
+    const auto exp=[](std::uint32_t x)->int{return (x>>23?static_cast<int>(x>>23):1)-150;};
+    const auto ag=mul?vmx_grid(sig(ma)*sig(mc),static_cast<unsigned>(exp(ma)+exp(mc)+298)):
+                      vmx_grid(sig(ma),static_cast<unsigned>(exp(ma)+298));
+    const auto bg=vmx_grid(sig(mb),static_cast<unsigned>(exp(mb)+298));
+    const int cmp=vmx_grid_cmp(ag,bg);
+    const bool different=na!=nb;
+    if(different&&cmp==0)return negate?sign:0u; // exact cancellation, RN-even
+    const auto sum=cmp>=0?vmx_grid_combine(ag,bg,different):vmx_grid_combine(bg,ag,different);
+    const bool sn=(cmp>=0?na:nb)!=negate;
+    return vmx_grid_round(sum,sn,nj);
+}
 constexpr FpRawResult fp_add(std::uint64_t a,std::uint64_t b,FpFormat fmt,bool subtract) {
     const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
     const auto orig_a=a&~sign,orig_b=b&~sign;
@@ -469,6 +546,15 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                             if(va_xo==41) sum=clamp(sum,INT32_MIN,INT32_MAX);
                             vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
                         }
+                    }
+                } else if(va_xo==46||va_xo==47||vx==10||vx==74) {
+                    const bool multiply=va_xo==46||va_xo==47;
+                    const auto a=vr[ra],b=vr[rb],c=vr[(vx>>6)&31u];
+                    const bool nj=(vscr&0x10000u)!=0;
+                    for(unsigned i=0;i<16;i+=4){
+                        const auto x=vmx_fp_arith(vector_get(a,i,4),vector_get(b,i,4),
+                            vector_get(c,i,4),multiply?va_xo:vx,nj);
+                        vector_put(vr[rt],i,4,x);
                     }
                 } else if(va_xo==42||va_xo==43) { // VSEL / VPERM, VA-form.
                     const auto a=vr[ra],b=vr[rb],c=vr[(vx>>6)&31u];

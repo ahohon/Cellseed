@@ -111,11 +111,12 @@ int usage() {
               << "       cellseed --lv2-ramfs FILE [budget] (opt-in RAM output, no host filesystem)\n"
               << "       cellseed --lv2-cell-page-ramfs-summary FILE [budget] (counts only, no hex dump)\n"
               << "       cellseed --lv2-tty-large | --lv2-cell-page-ramfs-tty-large-summary FILE [budget] (opt-in 16 MiB TTY, bounded preview)\n"
-              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append | --lv2-cell-page-gcm-raster-state | --lv2-cell-page-gcm-transform-state | --lv2-cell-page-gcm-shader-parameters | --lv2-cell-page-gcm-vertex-arrays FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
+              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append | --lv2-cell-page-gcm-raster-state | --lv2-cell-page-gcm-transform-state | --lv2-cell-page-gcm-shader-parameters | --lv2-cell-page-gcm-vertex-arrays | --lv2-cell-page-gcm-fragment-binding | --lv2-cell-page-gcm-surface-state | --lv2-cell-page-gcm-clear-state | --lv2-cell-page-gcm-primitive-state FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
               << "       cellseed --lv2-cell-page-gcm-first-segment FILE [budget] (opt-in first GCM segment only; no rendering/IRQ)\n"
               << "       cellseed --lv2-rsx-mapped-fifo FILE [budget] (opt-in raw IO mapping and NOP/SET_REF; no graphics)\n"
               << "       cellseed --lv2-rsx-idle-context FILE [budget] (opt-in backed idle context; no GPU/interrupts)\n"
               << "       cellseed --lv2-event-flags | --lv2-cell-page-event-flags FILE [budget] (opt-in private flag state; no waits or scheduling)\n"
+              << "       cellseed --lv2-event-flags-immediate | --lv2-cell-page-event-flags-immediate FILE [budget] (immediate wait/trywait only)\n"
               << "       cellseed --lv2-rsx-resources FILE [budget] (opt-in device/VRAM only; no GCM context)\n"
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
@@ -284,7 +285,11 @@ int main(int argc, char** argv) {
         const bool large_tty=large_tty_summary || command=="--lv2-tty-large";
         const bool summary=large_tty_summary || command=="--lv2-cell-page-ramfs-summary";
         const bool page_ramfs=command=="--lv2-cell-page-ramfs" || summary;
-        const bool rsx_vertex_arrays=command=="--lv2-cell-page-gcm-vertex-arrays";
+        const bool rsx_primitive_state=command=="--lv2-cell-page-gcm-primitive-state";
+        const bool rsx_clear_state=rsx_primitive_state || command=="--lv2-cell-page-gcm-clear-state";
+        const bool rsx_surface_state=rsx_clear_state || command=="--lv2-cell-page-gcm-surface-state";
+        const bool rsx_fragment_binding=rsx_surface_state || command=="--lv2-cell-page-gcm-fragment-binding";
+        const bool rsx_vertex_arrays=rsx_fragment_binding || command=="--lv2-cell-page-gcm-vertex-arrays";
         const bool rsx_shader_parameters=rsx_vertex_arrays || command=="--lv2-cell-page-gcm-shader-parameters";
         const bool rsx_transform_state=rsx_shader_parameters || command=="--lv2-cell-page-gcm-transform-state";
         const bool rsx_raster_state=rsx_transform_state || command=="--lv2-cell-page-gcm-raster-state";
@@ -295,8 +300,9 @@ int main(int argc, char** argv) {
         const bool display_setup=sysutil_registry || command=="--lv2-cell-page-gcm-display-setup";
         const bool virtual_video=display_setup || command=="--lv2-cell-page-gcm-virtual-video";
         const bool gcm_first_segment=virtual_video || command=="--lv2-cell-page-gcm-first-segment";
-        const bool page_event_flags=command=="--lv2-cell-page-event-flags";
-        const bool event_flags=page_event_flags || command=="--lv2-event-flags";
+        const bool immediate_flags=command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
+        const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate";
+        const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
         const bool default_page=gcm_first_segment || page_event_flags || command=="--lv2-cell-page" || page_ramfs;
         const bool ramfs=command=="--lv2-ramfs" || page_ramfs;
         const bool cell_thread=default_page || command=="--lv2-cell-thread";
@@ -320,9 +326,13 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(event_flags && !process.enable_event_flags())throw std::logic_error("event flag profile unavailable");
+                if(event_flags && !process.enable_event_flags(immediate_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
-                if(rsx_vertex_arrays && !process.enable_rsx_vertex_arrays()) throw std::logic_error("RSX vertex arrays profile unavailable");
+                if(rsx_primitive_state && !process.enable_rsx_primitive_state()) throw std::logic_error("RSX primitive state profile unavailable");
+                if(rsx_clear_state && !rsx_primitive_state && !process.enable_rsx_clear_state()) throw std::logic_error("RSX clear state profile unavailable");
+                if(rsx_surface_state && !rsx_clear_state && !process.enable_rsx_surface_state()) throw std::logic_error("RSX surface state profile unavailable");
+                if(rsx_fragment_binding && !rsx_surface_state && !process.enable_rsx_fragment_binding()) throw std::logic_error("RSX fragment binding profile unavailable");
+                if(rsx_vertex_arrays && !rsx_fragment_binding && !process.enable_rsx_vertex_arrays()) throw std::logic_error("RSX vertex arrays profile unavailable");
                 if(rsx_shader_parameters && !rsx_vertex_arrays && !process.enable_rsx_shader_parameters()) throw std::logic_error("RSX shader parameters profile unavailable");
                 if(rsx_transform_state && !rsx_shader_parameters && !process.enable_rsx_transform_state()) throw std::logic_error("RSX transform state profile unavailable");
                 if(rsx_raster_state && !rsx_transform_state && !process.enable_rsx_raster_state()) throw std::logic_error("RSX raster state profile unavailable");
@@ -384,6 +394,7 @@ int main(int argc, char** argv) {
                     const auto& s=process.event_flag_stats();
                     std::cout<<"lv2.event_flags creates="<<s.creates<<" destroys="<<s.destroys<<" gets="<<s.gets
                              <<" sets="<<s.sets<<" clears="<<s.clears<<" reaped="<<s.reaped<<" live="<<process.event_flags().size()<<'\n';
+                    if(immediate_flags)std::cout<<"lv2.event_immediate waits="<<s.waits<<" trywaits="<<s.trywaits<<" busy="<<s.trywait_busy<<'\n';
                     for(const auto& f:process.event_flags())std::cout<<"lv2.event_flag id=0x"<<std::hex<<f.id<<" pattern=0x"<<f.pattern<<std::dec<<" protocol="<<f.protocol<<" type="<<f.type<<'\n';
                 }
                 print_tty(process.tty());
@@ -492,6 +503,58 @@ int main(int argc, char** argv) {
                         if(const auto& reject=process.rsx_state_reject();reject)
                             std::cout<<"rsx.vertex_reject staged_packets="<<reject->staged_vertex_packets
                                      <<" staged_writes="<<reject->staged_vertex_writes<<" committed=0\n";
+                    }
+                    if(const auto& fragment=process.rsx_fragment_binding();fragment) {
+                        std::cout<<"rsx.fragment_binding packets="<<fragment->packets<<" writes="<<fragment->writes
+                                 <<" execution=0 frame=0\n";
+                        if(fragment->address)std::cout<<"rsx.fragment_address=0x"<<std::hex<<*fragment->address<<std::dec<<"\n";
+                        if(fragment->local_offset)std::cout<<"rsx.fragment_local_offset=0x"<<std::hex<<*fragment->local_offset<<std::dec<<"\n";
+                        if(fragment->control)std::cout<<"rsx.fragment_control=0x"<<std::hex<<*fragment->control<<std::dec<<"\n";
+                        if(const auto& reject=process.rsx_state_reject();reject)
+                            std::cout<<"rsx.fragment_reject staged_packets="<<reject->staged_fragment_packets
+                                     <<" staged_writes="<<reject->staged_fragment_writes<<" committed=0\n";
+                    }
+                    if(const auto& surface=process.rsx_surface_state();surface) {
+                        std::cout<<"rsx.surface_state packets="<<surface->packets<<" writes="<<surface->writes
+                                 <<" complete="<<surface->complete<<" width="<<surface->width<<" height="<<surface->height
+                                 <<" color_span="<<surface->color_span<<" depth_span="<<surface->depth_span<<" render=0 frame=0\n";
+                        for(unsigned i=0;i<surface->dma.size();++i) if(surface->dma[i]){
+                            std::cout<<"rsx.surface_binding index="<<i<<" dma=0x"<<std::hex<<*surface->dma[i];
+                            if(surface->offset[i])std::cout<<" offset=0x"<<*surface->offset[i];
+                            std::cout<<std::dec;
+                            if(surface->pitch[i])std::cout<<" pitch="<<*surface->pitch[i];
+                            std::cout<<'\n';
+                        }
+                        if(const auto& reject=process.rsx_state_reject();reject)
+                            std::cout<<"rsx.surface_reject staged_packets="<<reject->staged_surface_packets
+                                     <<" staged_writes="<<reject->staged_surface_writes<<" staged_complete="<<reject->staged_surface_complete<<" committed=0\n";
+                    }
+                    if(const auto& clear=process.rsx_clear_state();clear) {
+                        std::cout<<"rsx.clear_state packets="<<clear->packets<<" writes="<<clear->writes
+                                 <<" clears="<<clear->clears<<" color_pixels="<<clear->color_pixels
+                                 <<" depth_pixels="<<clear->depth_pixels<<" draw=0 frame=0\n";
+                        if(const auto& reject=process.rsx_state_reject();reject)
+                            std::cout<<"rsx.clear_reject staged_packets="<<reject->staged_clear_packets
+                                     <<" staged_operations="<<reject->staged_clear_operations
+                                     <<" staged_color_pixels="<<reject->staged_color_pixels
+                                     <<" staged_depth_pixels="<<reject->staged_depth_pixels<<" committed=0\n";
+                    }
+                    if(const auto& primitive=process.rsx_primitive_state();primitive) {
+                        std::cout<<"rsx.primitive_state packets="<<primitive->packets<<" writes="<<primitive->writes
+                                 <<" invalidations="<<primitive->invalidations<<" draw=0 frame=0\n";
+                        const auto show=[&](const char* name,const auto& word){
+                            if(word)std::cout<<"rsx.primitive_state "<<name<<"=0x"<<std::hex<<*word<<std::dec<<'\n';
+                        };
+                        show("point_size",primitive->point_size);show("line_width",primitive->line_width);
+                        show("line_smooth",primitive->line_smooth);show("line_stipple",primitive->line_stipple);
+                        show("line_stipple_pattern",primitive->line_stipple_pattern);
+                        show("polygon_smooth",primitive->polygon_smooth);show("polygon_stipple",primitive->polygon_stipple);
+                        show("front_polygon_mode",primitive->front_polygon_mode);show("back_polygon_mode",primitive->back_polygon_mode);
+                        if(primitive->polygon_stipple_pattern)std::cout<<"rsx.polygon_stipple_words=32\n";
+                        if(const auto& reject=process.rsx_state_reject();reject)
+                            std::cout<<"rsx.primitive_reject staged_packets="<<reject->staged_primitive_packets
+                                     <<" staged_writes="<<reject->staged_primitive_writes<<" staged_invalidations="
+                                     <<reject->staged_invalidations<<" committed=0\n";
                     }
                     const auto& hooks=process.exitspawn_descriptors();
                     for (unsigned i=0;i<2;++i) if (hooks[i])

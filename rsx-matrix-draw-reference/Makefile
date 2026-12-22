@@ -39,3 +39,19 @@ test-published-quads: test-published $(BUILD)/point-probe
 .PHONY: test-published-polygons
 test-published-polygons: test-published $(BUILD)/point-probe
 	python3 -B polygon_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" "$(PRIMITIVES_EXPECTED_PNG)"
+
+.PHONY: test-published-polygon-edges
+test-published-polygon-edges: test-published $(BUILD)/point-probe
+	python3 -B polygon_edges_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" "$(PRIMITIVES_EXPECTED_PNG)"
+
+.PHONY: test-published-ordered
+test-published-ordered: test-published $(BUILD)/point-probe
+	python3 -B ordered_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" $(if $(OUTPUT_RGBA),"$(OUTPUT_RGBA)")
+
+.PHONY: test-published-smooth-loop
+test-published-smooth-loop: test-published $(BUILD)/point-probe
+	python3 -B smooth_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" "$(PRIMITIVES_EXPECTED_PNG)" $(if $(OUTPUT_RGBA),"$(OUTPUT_RGBA)")
+
+.PHONY: test-published-ordered13
+test-published-ordered13: test-published $(BUILD)/point-probe
+	python3 -B ordered_probe.py --include-smooth "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" $(if $(OUTPUT_RGBA),"$(OUTPUT_RGBA)")

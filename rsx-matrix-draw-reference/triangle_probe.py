@@ -6,7 +6,7 @@ from point_probe import call, build, bind, words
 
 # Each scope starts from the diagnostic clear and raster defaults; never
 # combine the scopes into a purported guest framebuffer.
-def oracle(blob, scope, image, explicit_tris=None, vertex_range=None):
+def oracle(blob, scope, image, explicit_tris=None, vertex_range=None, coverage_mask=None):
     start,count=vertex_range if vertex_range is not None else (16+8*(scope-4),8)
     p=[];c=[]
     for i in range(start,start+count):
@@ -40,6 +40,7 @@ def oracle(blob, scope, image, explicit_tris=None, vertex_range=None):
         dist=bary/np.linalg.norm(inv[:,:2],axis=1)
         possible=np.all(dist>=-.02,axis=-1)
         certain=np.all(dist>.02,axis=-1)
+        if coverage_mask is not None:possible&=coverage_mask;certain&=coverage_mask
         uncertain=possible&~certain&remaining
         edge|=uncertain
         real=bary@colors
@@ -62,7 +63,7 @@ def oracle(blob, scope, image, explicit_tris=None, vertex_range=None):
     exterior=remaining&~edge
     assert np.all(allowed),('wrong pixels',scope,np.count_nonzero(~allowed),np.argwhere(~allowed)[:10])
     assert np.all(clear[exterior])
-    assert interior.sum()>1000 and exterior.sum()>800000
+    assert interior.sum()>(1000 if coverage_mask is None else 100) and exterior.sum()>800000
     print(f'scope={scope} assembled={len(tris)} nondegenerate={nondegenerate} certain_interiors={interior.sum()} strict_nearest={strict.sum()} exact_clear_exterior={exterior.sum()} edge_band={edge.sum()} coverage={np.count_nonzero(~clear)} bounded_valid={allowed.sum()}/{allowed.size} sha256={hashlib.sha256(image).hexdigest()}')
 
 def main():

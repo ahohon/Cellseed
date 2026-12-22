@@ -1,12 +1,22 @@
 # Changelog
 
+## 0.41 (integrates 0.38–0.41)
+
+- Bounded fragment binding, local surfaces, transactional real guest clears and primitive state.
+- Original first POINTS draw boundary identified; unconsumed transaction and memory rollback verified.
+- Ordered 13-scope shared Vulkan attachment; one smooth polygon remains unsupported.
+- Four exact VMX fused arithmetic operations; original PSL1GHT cross-product raw ELF self-check.
+- Bounded immediate private event-flag wait/trywait; unsupported blocking/timer behavior remains explicit.
+
+- Integrated Linux Release, targeted ASan/UBSan, 244/244 standalone Linux QA, Windows x64 cross-build and archive verification passed. Native Windows QA is pending.
+
 ## 0.37
 
 - Add bounded RSX vertex-array bindings and validation.
 - Add two authentic guest-input polygon diagnostics, bringing the isolated scope count to ten of fourteen.
 - Add sixteen exact VMX formatting operations; original compiled PSL1GHT vector-math function passes embedded checks.
 - Add opt-in private LV2 event-flag state and independent guest prefix verification.
-- Integrated Linux Release, targeted ASan/UBSan and 171/171 standalone QA passed on Linux and native Windows. Corrected an MSYS2 path separator mismatch in the event-flag fixture isolation assertion; GitHub CI verification pending.
+- Integrated Linux Release, targeted ASan/UBSan and 171/171 standalone QA passed on Linux and native Windows. Corrected an MSYS2 path separator mismatch in the event-flag fixture isolation assertion; Both GitHub Actions workflows passed following that correction.
 
 ## 0.36
 
