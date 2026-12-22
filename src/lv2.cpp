@@ -258,8 +258,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(headless_flip_ && headless_flip_->pending)return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
-    // Transaction: stage state, NOP/SET_REF and GET; any unsupported
-    // packet or invalid word rejects the entire published batch.
+    // Default transaction covers entire PUT batch. Explicit prefix
+    // profile instead commits only one fully executed draw scope at a
+    // time; unsupported later state leaves earlier committed GET intact.
     auto next_get=ctx.fifo_get,next_ref=ctx.fifo_ref;
     auto staged=rsx_raster_state_;
     auto transform=rsx_transform_state_;
@@ -275,7 +276,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     PointPhase point_phase=PointPhase::none;
     struct PointRange { std::uint32_t first,count; };
     std::array<PointRange,2> point_ranges{};
-    std::uint32_t point_scopes=0,point_first=0,point_count=0;
+    std::uint32_t point_scopes=0,point_first=0,point_count=0,draw_mode=0;
     // Immutable clear plans: all validate against live guest backing;
     // no memory modifications until the entire PUT batch passes.
     struct ClearPlan {
@@ -434,7 +435,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             const auto arg=m.read_rsx_io_word(next_get+4);
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
-               point_scopes<point_ranges.size() && *word==0x00041808u && *arg==1u){
+               point_scopes<point_ranges.size() && *word==0x00041808u &&
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<2 && *arg==rsx_draw_prefix_->committed+1):*arg==1u)){
+                draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
             }
@@ -445,7 +448,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
             if(point_phase==PointPhase::batched && *word==0x00041808u && !*arg){
                 point_ranges[point_scopes++]={point_first,point_count};
-                point_phase=PointPhase::closed;next_get+=8;continue;
+                point_phase=PointPhase::closed;next_get+=8;
+                if(rsx_draw_prefix_)break; // complete END, never a partial packet
+                continue;
             }
             return reject(*word,*word&0xffffu,*arg);
         }
@@ -747,15 +752,24 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
+    if(rsx_draw_prefix_ && point_phase!=PointPhase::closed)return reject(0,0x1808,0);
     if(point_phase==PointPhase::closed){
         // Narrow owned POINTS interface. All source and attachment spans
         // privately staged, never pass Memory or a live guest pointer.
-        if(!surface || !surface->complete || surface->width>64 || surface->height>64 ||
+        const bool prefix_large=rsx_draw_prefix_ && surface &&
+            surface->width==1280 && surface->height==720 &&
+            surface->pitch[0]==5120 && surface->pitch[4]==5120 &&
+            surface->offset[0]==0 && surface->offset[4]==0x708000u &&
+            surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
+            point_scopes==1 && point_ranges[0].count==4 &&
+            point_ranges[0].first==4u*(draw_mode-1);
+        if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
+           (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
            !primitive->point_size || !parameters || parameters->input_mask!=9 ||
            !transform || !transform->start || !transform->program[*transform->start] || !clear ||
            !staged || !staged->color_mask || *staged->color_mask!=0x01010101u ||
-           surface->color_span>1024*1024 || surface->depth_span>1024*1024)
+           (!prefix_large && (surface->color_span>1024*1024 || surface->depth_span>1024*1024)))
             return reject(0,0x1814,0);
         const auto color_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[0],
                    depth_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[4];
@@ -840,7 +854,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                if(!point_renderer_(draw,color_bytes,depth_bytes)){
+                const auto renderer=draw_mode==2?prefix_line_renderer_:point_renderer_;
+                if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
                 }
                 if(!padding_ok(color_bytes,color_base,color_pitch) || !padding_ok(depth_bytes,depth_base,depth_pitch)){
@@ -909,6 +924,11 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(primitive) {
         primitive->packets+=primitive_packets;primitive->writes+=primitive_writes;
         primitive->invalidations+=invalidations;rsx_primitive_state_=*primitive;
+    }
+    if(rsx_draw_prefix_){
+        auto& prefix=*rsx_draw_prefix_;
+        prefix.end[prefix.committed]=next_get;prefix.mode[prefix.committed]=draw_mode;
+        ++prefix.committed;
     }
     if(queued_flip){
         headless_flip_->pending=queued_flip;++headless_flip_->submitted;

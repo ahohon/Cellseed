@@ -37,7 +37,7 @@ class Memory {
     std::array<std::uint16_t,pages*page/io_page> rsx_io_{io_unmapped,io_unmapped,io_unmapped,io_unmapped};
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
-    std::vector<std::uint8_t> heap_, main_stack_;
+    std::vector<std::uint8_t> heap_, main_stack_, worker_stack_, worker_tls_;
     std::vector<std::uint8_t> rsx_device_, rsx_local_, rsx_context_;
     [[nodiscard]] static bool covers_region(const std::vector<std::uint8_t>&, std::uint64_t base, std::uint64_t a, std::uint64_t n) noexcept;
     std::uint32_t minimum_data_address_=0; // enable a null-page guard only on compact main startup
@@ -51,6 +51,15 @@ public:
     // A harness-chosen allocation in the Cell user-stack region, not a platform address promise.
     static constexpr std::uint32_t stack_guard=0x1000, stack_begin=0xd0001000, stack_bytes=0x100000;
     static constexpr std::uint32_t stack_end=stack_begin+stack_bytes, initial_sp=stack_end-0x70;
+    // One opt-in owned worker: disjoint 4 KiB stack and bounded TLS block,
+    // with unmapped guard pages. These are harness addresses, not PS3 promises.
+    static constexpr std::uint32_t worker_stack_begin=stack_end+stack_guard, worker_stack_bytes=0x1000;
+    static constexpr std::uint32_t worker_stack_end=worker_stack_begin+worker_stack_bytes;
+    static constexpr std::uint32_t worker_tls_base=worker_stack_end+stack_guard, worker_tls_system=0x30;
+    static constexpr std::uint32_t worker_tls_data=worker_tls_base+worker_tls_system, worker_tls_tp=worker_tls_data+0x7000;
+    static constexpr std::uint32_t worker_tls_limit=0x1000;
+    [[nodiscard]] bool map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz);
+    [[nodiscard]] bool free_worker_thread() noexcept;
     // Separate data-only regions: never executable, never billed to user RAM.
     // 0x60000000 is a chosen guest address, not a physical MMIO aperture.
     static constexpr std::uint32_t rsx_device_base=0x60000000, rsx_device_bytes=0x100000;

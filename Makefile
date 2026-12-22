@@ -1270,3 +1270,32 @@ test-ppu-thread-pair: $(BUILD)/inspect_ppu_thread_pair
 	$(PYTHON) tests/test_ppu_thread_pair.py $(BUILD)/inspect_ppu_thread_pair -v
 
 test: test-owned-headless-flip
+
+.PHONY: test-public-draw-prefix
+$(BUILD)/primitives_draw_prefix: tests/optional/primitives_draw_prefix.cpp $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp $(LDFLAGS) $(LDLIBS) -o $@
+test-public-draw-prefix: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b"' "$(PRIMITIVES_ELF)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-spu-controls-045
+test: test-spu-controls-045
+test-spu-controls-045: $(BUILD)/spu_controls_045_tests
+	$(BUILD)/spu_controls_045_tests
+$(BUILD)/spu_controls_045_tests: tests/spu_controls_045_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_spu_controls_045: tools/inspect_public_spu_controls_045.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_ppu_thread_tls: tools/inspect_ppu_thread_tls.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+$(BUILD)/ppu_worker_memory_tests: tests/ppu_worker_memory_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+.PHONY: test-ppu-thread-tls
+test: test-ppu-thread-tls
+test-ppu-thread-tls: $(BUILD)/inspect_ppu_thread_tls $(BUILD)/ppu_worker_memory_tests
+	$(BUILD)/ppu_worker_memory_tests
+	$(PYTHON) tests/test_ppu_thread_tls.py $(BUILD)/inspect_ppu_thread_tls -v

@@ -42,7 +42,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -51,11 +51,14 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         // first scope's exact surface geometry and point-size setup.
         // Do not change the original owned small-target subpixel guard.
         const bool lines=topology==PrivateTopology::stippled_horizontal_lines;
+        const bool strip=topology==PrivateTopology::wide_line_strip;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
                          s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==4&&
-                         (lines?d.first==4&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
+                         (lines?d.first==4&&d.primitive.point_size==bits(1):
+                          strip?d.first==8&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
+        if(strip&&(!large||d.primitive.line_width!=40||d.primitive.line_stipple!=0))return false;
         if(!d.count||d.count>4||d.first>0xffffffu||d.count>0x1000000u-d.first||
            !s.complete||!s.width||!s.height||(!large&&(s.width>64||s.height>64))||
            s.target!=1||s.window_offset!=0||
@@ -167,7 +170,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 const auto ix=std::round(px),iy=std::round(py);
                 if(std::abs(px-ix)>=1.0/512||std::abs(py-iy)>=1.0/512||
                    !(ix>=3&&ix<=s.width-2&&iy>=3&&iy<=s.height-2))return false;
-                center_x=static_cast<int>(ix)-(lines?0:1);center_y=static_cast<int>(iy)-1;
+                center_x=static_cast<int>(ix)-(lines||strip?0:1);center_y=static_cast<int>(iy)-(strip?0:1);
             }else{
                 // Preserve exact half-integer owned-fixture centers.
                 if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
@@ -192,6 +195,45 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                             return false; // no unvalidated exact rounding tie
                 }
             }
+        }
+        // Validate and generate the observed wide strip's complete sample
+        // list before any write. Actual three segments: horizontal east,
+        // diagonal northwest, horizontal east. This does not claim other
+        // widths, directions, endpoint ties or general line rasterization.
+        std::vector<Point> strip_samples;
+        if(strip){
+            const int dxs[]={128,-128,128},dys[]={0,-108,0};
+            strip_samples.reserve(2120);
+            for(unsigned i=0;i<3;++i){
+                const auto a=points[i],b=points[i+1];
+                const int dx=b.x-a.x,dy=b.y-a.y;
+                if(dx!=dxs[i]||dy!=dys[i])return false;
+                const int L2=dx*dx+dy*dy,D=2*L2;
+                for(int y=std::min(a.y,b.y)-3;y<=std::max(a.y,b.y)+3;++y)
+                    for(int x=std::min(a.x,b.x)-3;x<=std::max(a.x,b.x)+3;++x){
+                        // Doubled pixel-center coordinates; projected t is
+                        // dot/D, perpendicular distance uses cross^2.
+                        const int X=2*x+1-2*a.x,Y=2*y+1-2*a.y;
+                        const int dot=X*dx+Y*dy,cross=X*dy-Y*dx;
+                        if(dot<0||dot>=D)continue;
+                        // Horizontal edge ties: measured top inclusive,
+                        // bottom exclusive. The fixed diagonal has no
+                        // exact width-boundary tie (non-square L2).
+                        const bool covered=dy?std::int64_t(cross)*cross<25*L2:
+                                                 cross<=5*dx&&cross>-5*dx;
+                        if(!covered)continue;
+                        if(!dot||strip_samples.size()>=2120)return false; // no unvalidated endpoint tie
+                        std::uint32_t argb=0;
+                        for(unsigned shift=0;shift<32;shift+=8){
+                            const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u;
+                            const auto numerator=std::uint64_t(D-dot)*av+std::uint64_t(dot)*bv;
+                            if(numerator%static_cast<unsigned>(D)==static_cast<unsigned>(L2))return false;
+                            argb|=static_cast<std::uint32_t>((numerator+static_cast<unsigned>(L2))/static_cast<unsigned>(D))<<shift;
+                        }
+                        strip_samples.push_back({x,y,argb});
+                    }
+            }
+            if(strip_samples.size()!=2120)return false;
         }
         // Every input/profile check has now passed. No operation below
         // allocates, throws or touches real guest memory; caller still owns
@@ -225,6 +267,8 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     paint(a.x+static_cast<int>(j),a.y,packed);
                 }
             }
+        }else if(strip){
+            for(const auto sample:strip_samples)paint(sample.x,sample.y,sample.argb);
         }else for(unsigned i=0;i<d.count;++i){
             const auto q=points[i];
             for(int y=std::max(q.y-radius,static_cast<int>(sy));y<=std::min(q.y+radius,static_cast<int>(sy+sh-1));++y)
@@ -242,5 +286,9 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
 bool render_rsx_stippled_horizontal_lines(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                                          std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::stippled_horizontal_lines);
+}
+bool render_rsx_wide_line_strip(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                               std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::wide_line_strip);
 }
 }

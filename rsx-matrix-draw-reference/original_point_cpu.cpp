@@ -17,13 +17,13 @@ void require(bool v){if(!v)throw std::runtime_error("original isolated POINTS st
 }
 int main(int argc,char** argv){
     try{
-        const bool lines=argc==7&&std::string_view(argv[6])=="lines";require(argc==6||lines);
+        const bool lines=argc==7&&std::string_view(argv[6])=="lines";const bool strip=argc==7&&std::string_view(argv[6])=="strip";require(argc==6||lines||strip);
         const auto fifo=read(argv[1]),frag_bytes=read(argv[2]),verts=read(argv[3]);
         const std::array<matrix_draw_ref::Window,2> windows={{{0xa8c000,frag_bytes},{0xa8c400,verts}}};
         const auto observed=matrix_draw_ref::inspect(fifo,windows);
         require(observed.pending_flip==0&&observed.draws.size()==14);
-        const auto& d=observed.draws[lines?1:0];
-        require(d.primitive==(lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(lines?4u:0u)&&d.batches[0].count==4);
+        const auto& d=observed.draws[strip?2:lines?1:0];
+        require(d.primitive==(strip?4u:lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(strip?8u:lines?4u:0u)&&d.batches[0].count==4);
         std::map<unsigned,std::uint32_t> state;
         for(auto w:d.deferred_state)state[w.method]=w.value;
         const auto get=[&](unsigned m){return state.at(m);};
@@ -62,7 +62,7 @@ int main(int argc,char** argv){
         require(surface.width==1280&&surface.height==720&&surface.color_span==3686400&&surface.depth_span==3686400);
         RsxClearState clear; // same scoped reference reset as existing GCM
         RsxPrimitiveState primitive;primitive.point_size=get(0x1ee0);
-        if(lines){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);}
+        if(lines||strip){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);if(strip)primitive.line_width=get(0x3b8);}
         require(get(0x1d94)==0xf1&&raster.clear_color==0x40404040u);
         // Original staged clear requests color + depth, no stencil mask;
         // use known reference initial stencil=0, clear-depth reset 1.
@@ -74,7 +74,7 @@ int main(int argc,char** argv){
         auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400+d.batches[0].start*d.position.stride,3*d.position.stride+12);
         auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400+d.batches[0].start*d.color.stride,3*d.color.stride+4);
         draw.attributes[0]=position;draw.attributes[3]=colors;
-        const auto renderer=lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
+        const auto renderer=strip?render_rsx_wide_line_strip:lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
         require(renderer(draw,color,depth));
         const auto good_color=color,good_depth=depth;
         // Re-run same actual scope at equal depth with different source
@@ -85,20 +85,21 @@ int main(int argc,char** argv){
         draw.attributes[3]=colors;
         // Three rejected large-profile mutations leave private targets
         // unchanged, including a late invalid point and an ambiguous tie.
-        for(unsigned mode=0;mode<(lines?6u:3u);++mode){
+        for(unsigned mode=0;mode<(strip?7u:lines?6u:3u);++mode){
             color=color_initial;depth=depth_initial;
             auto modified_draw=draw;auto bad_position=Bytes(position.begin(),position.end());
             if(mode==0)primitive.point_size=0x40400000;
             if(mode==1)clear.scissor_h=0x10010000;
             if(mode==2){put(bad_position,3*d.position.stride,0x3e051eb8);modified_draw.attributes[0]=bad_position;}
-            if(mode==3)primitive.line_stipple_pattern=0x12340004;
+            if(mode==3){if(strip)primitive.line_width=32;else primitive.line_stipple_pattern=0x12340004;}
             if(mode==4)primitive.line_smooth=1;
             if(mode==5){put(bad_position,3*d.position.stride+4,0xbf000000);modified_draw.attributes[0]=bad_position;}
+            if(mode==6)primitive.line_stipple=1;
             require(!renderer(modified_draw,color,depth)&&color==color_initial&&depth==depth_initial);
-            primitive.point_size=get(0x1ee0);clear=RsxClearState{};if(lines){primitive.line_stipple_pattern=get(0x1db8);primitive.line_smooth.reset();}
+            primitive.point_size=get(0x1ee0);clear=RsxClearState{};if(lines||strip){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);primitive.line_smooth.reset();if(strip)primitive.line_width=get(0x3b8);}
         }
         write(argv[4],good_color);write(argv[5],good_depth);
-        std::cout<<"actual published "<<(lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, 4 source verts, equal-depth witness blocked, "<<(lines?6:3)<<" unsupported mutations rolled back; no guest GET/flip\n";
+        std::cout<<"actual published "<<(strip?"wide LINE_STRIP":lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, 4 source verts, equal-depth witness blocked, "<<(strip?7:lines?6:3)<<" unsupported mutations rolled back; no guest GET/flip\n";
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

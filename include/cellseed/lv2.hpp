@@ -75,6 +75,12 @@ struct HeadlessFlipState {
     std::array<std::uint8_t,64*64*4> front_pixels{};
     std::uint64_t submitted=0,completed=0;
 };
+// Separate host-only incremental puller: at most two fully validated
+// draw scopes, each with its own atomic A/Z and GET/REF commit.
+struct RsxDrawPrefixState {
+    std::uint32_t committed=0;
+    std::array<std::uint32_t,2> end{},mode{};
+};
 struct FlipAppendState {
     std::uint64_t commands=0;
     std::uint32_t last_ea=0,last_id=0;
@@ -223,6 +229,8 @@ private:
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
+    RsxPointRenderer prefix_line_renderer_=nullptr;
+    std::optional<RsxDrawPrefixState> rsx_draw_prefix_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -377,6 +385,13 @@ public:
     }
     [[nodiscard]] bool latch_headless_flip(Memory&) noexcept;
     [[nodiscard]] const auto& headless_flip() const noexcept {return headless_flip_;}
+    // Separate profile for the two independently validated original-sized
+    // POINTS and stippled LINES reference adapters. No headless flip.
+    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines) noexcept {
+        if(!points || !lines || !enable_rsx_point_bridge(points))return false;
+        prefix_line_renderer_=lines;rsx_draw_prefix_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_draw_prefix() const noexcept {return rsx_draw_prefix_;}
     [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}
     [[nodiscard]] const auto& rsx_primitive_state() const noexcept {return rsx_primitive_state_;}
     [[nodiscard]] const auto& rsx_clear_state() const noexcept {return rsx_clear_state_;}

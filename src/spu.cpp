@@ -253,6 +253,20 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = n < 32 ? gpr[ra][i] << n : 0u;
                 break;
             }
+            case 0x1d4: case 0x1d5: case 0x1d6: case 0x1d7:
+            case 0x1f4: case 0x1f5: case 0x1f6: case 0x1f7: {
+                // IBM SPU ISA 1.2 pp40–47: generate SHUFB insertion control,
+                // using only the preferred word and aligned low address bits.
+                const auto op=w>>21;
+                const unsigned width=1u<<(op&3u);
+                const auto offset=(op&0x20u)?sign_extend(rb,7):gpr[rb][0];
+                const unsigned at=(gpr[ra][0]+offset)&(16u-width);
+                const unsigned source=width==8?0u:4u-width;
+                gpr[rt]=make_bytes([&](unsigned i){
+                    return i>=at&&i<at+width?source+i-at:16u+i;
+                });
+                break;
+            }
             case 0x1dd: { // rotqmby: right byte shift by negated preferred count modulo 32
                 const auto n = (0u - gpr[rb][0]) & 31u;
                 gpr[rt] = make_bytes([&](unsigned i) { return i >= n ? byte_at(gpr[ra], i - n) : 0u; });

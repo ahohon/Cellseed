@@ -73,3 +73,7 @@ test-published-private-points: test-published $(BUILD)/original-point-cpu $(BUIL
 .PHONY: test-published-private-lines
 test-published-private-lines: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
 	python3 -B original_point_cpu.py --lines "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-line-strip
+test-published-private-line-strip: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --strip "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

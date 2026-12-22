@@ -10,4 +10,8 @@ bool render_rsx_points(const RsxPointDraw&,std::span<std::uint8_t> color_be,
 // installed in the live POINTS consumer. Bounded measured host profile.
 bool render_rsx_stippled_horizontal_lines(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                                          std::span<std::uint8_t> depth_be) noexcept;
+// Reference-only original three-segment wide LINE_STRIP path; not
+// installed in the live consumer or a general line backend.
+bool render_rsx_wide_line_strip(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                               std::span<std::uint8_t> depth_be) noexcept;
 }

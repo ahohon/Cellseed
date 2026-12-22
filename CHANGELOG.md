@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.45
+
+- First two successful real original homebrew FIFO prefixes write cumulative 184 pixels into guest VRAM; GET advances only at validated draw end, next mode4 remains unsupported. No flip or full frame.
+- Separate exact original wide LINE_STRIP CPU/Vulkan reference, 2,085 lit pixels and independent depth oracle.
+- Standalone two-context worker TLS/BSS isolation and guarded 4 KiB NX stack, actual join/exit/reap; production thread service still unsupported.
+- Eight precise SPU generate-control instructions and original public SPU ALU read-only PT_LOAD diagnostic progress to ROTQBY; default CLI note validation unchanged.
+- Integrated Linux Release, targeted ASan/UBSan, four reference Vulkan diagnostics, 281/281 standalone Linux QA, 12,976,780 original draw-prefix checks and package tests passed. Windows x64 cross-build and native Windows QA pending.
+
 ## 0.44
 
 - Owned guest flip queue and actual bounded headless front-buffer latch, WAITING→DONE only on copied pixels; no physical present/IRQ/VSYNC.
@@ -7,7 +15,7 @@
 - LVSL/LVSR exact VMX alignment masks, 65,536 state/memory tests and 2,048 exact original PSL1GHT self-check lanes.
 - Standalone owned PPU thread-pair scheduler executes two genuine contexts with distinct stacks, exit and blocking join; production LV2 thread creation remains unimplemented.
 
-- Integrated Linux Release, targeted ASan/UBSan, 270/270 standalone Linux QA, Windows x64 cross-build and archive verification passed. Native Windows QA and GitHub CI pending.
+- Integrated Linux Release, targeted ASan/UBSan, 270/270 standalone Linux QA, Windows x64 cross-build and archive verification passed. Native Windows QA passed 270/270; both GitHub Actions passed at `fac5d6f`.
 
 ## 0.43
 
@@ -16,7 +24,7 @@
 - Six VMX FP extrema and compare families, 81,920 complete-state tests and 3,072 exact original raw ELF self-check lanes.
 - Bounded private event flag cancel with zero possible waiters; exact public prefix 1,863/2,790, next blocker thread creation.
 
-- Integrated Linux Release, targeted ASan/UBSan, 260/260 Linux and native Windows QA passed; GitHub CI pending.
+- Integrated Linux Release, targeted ASan/UBSan, 260/260 Linux and native Windows QA passed; both GitHub Actions workflows passed at `883cdca`.
 
 ## 0.42
 
