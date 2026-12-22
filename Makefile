@@ -972,3 +972,57 @@ test-public-shader-parameters: $(APP)
 
 # Integrated shader parameter regression.
 test: test-shader-parameters
+
+.PHONY: test-vertex-arrays
+test-vertex-arrays: $(APP)
+	$(PYTHON) tools/make_vertex_arrays_fixture.py $(BUILD)/vertex-arrays.elf
+	$(APP) --lv2-cell-page-gcm-vertex-arrays $(BUILD)/vertex-arrays.elf > $(BUILD)/vertex-arrays.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/vertex-arrays.txt
+	grep -Fx 'rsx.vertex_arrays packets=6 writes=7 fetch=0 frame=0' $(BUILD)/vertex-arrays.txt
+	grep -Fx 'rsx.vertex_array index=15 format=0x412 element=4 stride=4 capacity=1 offset=0xf8ffffc' $(BUILD)/vertex-arrays.txt
+	! $(APP) --lv2-cell-page-gcm-shader-parameters $(BUILD)/vertex-arrays.elf > $(BUILD)/vertex-arrays-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/vertex-arrays-disabled.txt
+	@set -e; for mode in draw flip bad-type bad-count bad-stride bad-alignment bad-frequency bad-index-span main-memory offset-oob rebind-oob nonincrement truncated; do \
+		$(PYTHON) tools/make_vertex_arrays_fixture.py $(BUILD)/vertex-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-vertex-arrays $(BUILD)/vertex-$$mode.elf > $(BUILD)/vertex-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/vertex-$$mode.txt; \
+		grep -Fx 'rsx.vertex_arrays packets=6 writes=7 fetch=0 frame=0' $(BUILD)/vertex-$$mode.txt; \
+		grep -Fx 'rsx.vertex_array index=15 format=0x412 element=4 stride=4 capacity=1 offset=0xf8ffffc' $(BUILD)/vertex-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_vertex_arrays_fixture.py $(BUILD)/vertex-missing-format.elf --mode missing-format
+	! $(APP) --lv2-cell-page-gcm-vertex-arrays $(BUILD)/vertex-missing-format.elf > $(BUILD)/vertex-missing-format.txt
+	grep -q '^stop=model-limit ' $(BUILD)/vertex-missing-format.txt
+	grep -Fx 'rsx.vertex_arrays packets=0 writes=0 fetch=0 frame=0' $(BUILD)/vertex-missing-format.txt
+	$(BUILD)/vertex_arrays_tests $(BUILD)/vertex-arrays.elf $(BUILD)/vertex-draw.elf $(BUILD)/vertex-flip.elf $(BUILD)/vertex-bad-type.elf $(BUILD)/vertex-bad-count.elf $(BUILD)/vertex-bad-stride.elf $(BUILD)/vertex-bad-alignment.elf $(BUILD)/vertex-bad-frequency.elf $(BUILD)/vertex-bad-index-span.elf $(BUILD)/vertex-main-memory.elf $(BUILD)/vertex-offset-oob.elf $(BUILD)/vertex-rebind-oob.elf $(BUILD)/vertex-nonincrement.elf $(BUILD)/vertex-truncated.elf $(BUILD)/vertex-missing-format.elf
+$(BUILD)/vertex_arrays_tests: tests/vertex_arrays_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-vertex-arrays: $(BUILD)/vertex_arrays_tests
+
+.PHONY: test-public-vertex-arrays
+test-public-vertex-arrays: $(APP)
+	$(PYTHON) tests/optional/primitives_vertex_arrays.py $(APP) "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-ppu-vmx-format-036
+test: test-ppu-vmx-format-036
+test-ppu-vmx-format-036: $(BUILD)/ppu_vmx_format_036_tests
+	$(BUILD)/ppu_vmx_format_036_tests
+$(BUILD)/ppu_vmx_format_036_tests: tests/ppu_vmx_format_036_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-event-flags
+test: test-event-flags
+$(BUILD)/lv2_event_flags_tests: tests/lv2_event_flags_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-event-flags: $(APP) $(BUILD)/lv2_event_flags_tests
+	$(BUILD)/lv2_event_flags_tests
+	$(PYTHON) tests/test_event_flags_cli.py $(APP) -v
+
+$(BUILD)/inspect_public_event_flags: tools/inspect_public_event_flags.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-event-flags
+test-public-event-flags: $(APP) $(BUILD)/inspect_public_event_flags
+	$(PYTHON) tools/verify_public_event_flags.py $(APP) "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+
+test: test-vertex-arrays

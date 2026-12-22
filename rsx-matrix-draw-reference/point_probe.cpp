@@ -34,9 +34,9 @@ std::string shader(const matrix_draw_ref::Draw& d){
     return replace(s,"gl_Position=vec4(out0.x,-out0.y,out0.zw); varying0=out1;","gl_Position=vec4(out0.x,-out0.y,(out0.z+out0.w)*0.5,out0.w); gl_PointSize=f.point_size; varying0=out1;");
 }
 void validate_state(const matrix_draw_ref::Draw& d,unsigned scope){
-    const unsigned prim=scope==2?4:scope==7?9:scope==8?8:scope+1;
-    const unsigned start=scope<4?4*scope:16+8*(scope-4),count=scope<4?4:8;
-    if((scope==3||scope>8)||d.primitive!=prim||d.vertices.size()!=count||d.batches.size()!=1||d.batches[0].start!=start||d.batches[0].count!=count)
+    const unsigned prim=scope>=9?10:scope==2?4:scope==7?9:scope==8?8:scope+1;
+    const unsigned start=scope>=9?78+6*(scope-9):scope<4?4*scope:16+8*(scope-4),count=scope>=9?6:scope<4?4:8;
+    if((scope==3||scope==10||scope>11)||d.primitive!=prim||d.vertices.size()!=count||d.batches.size()!=1||d.batches[0].start!=start||d.batches[0].count!=count)
         throw std::runtime_error("not a bounded published draw");
     std::map<unsigned,std::uint32_t> state;for(auto w:d.deferred_state)state[w.method]=w.value;
     const std::pair<unsigned,std::uint32_t> required[]={
@@ -54,7 +54,24 @@ void validate_state(const matrix_draw_ref::Draw& d,unsigned scope){
         }else{
             for(auto m:{0x1db4u,0x03bcu})if(state.at(m)!=0)throw std::runtime_error("stipple or line smoothing enabled");
         }
-        for(auto m:{0x182cu,0x1838u,0x147cu})if(state.contains(m))throw std::runtime_error("polygon state outside default reference assumptions");
+        if(scope==9||scope==11){
+            if(state.at(0x182c)!=(scope==9?0x1b02u:0x1b00u)||state.contains(0x147c)||
+               (scope==9?state.contains(0x1838):state.at(0x1838)!=0))
+                throw std::runtime_error("unexpected captured polygon mode/smooth/stipple");
+            // Guest polygon order is clockwise in clip-space x/y. With
+            // reference CCW front-face, this selects guest BACK mode.
+            // Verify strictly convex, entirely unclipped six-vertex input.
+            for(unsigned i=0;i<6;++i){
+                const auto& a=d.vertices[i].clip_position.bits;
+                const auto& b=d.vertices[(i+1)%6].clip_position.bits;
+                const auto& c=d.vertices[(i+2)%6].clip_position.bits;
+                auto x=[](const auto& v){return std::bit_cast<float>(v[0]);};
+                auto y=[](const auto& v){return std::bit_cast<float>(v[1]);};
+                if(a[3]!=0x3f800000u||a[2]!=0xbf800000u||!(x(a)>-1&&x(a)<1&&y(a)>-1&&y(a)<1)||
+                   !((x(b)-x(a))*(y(c)-y(b))-(y(b)-y(a))*(x(c)-x(b))<0))
+                    throw std::runtime_error("polygon not captured clockwise convex unclipped profile");
+            }
+        }else for(auto m:{0x182cu,0x1838u,0x147cu})if(state.contains(m))throw std::runtime_error("polygon state outside default reference assumptions");
     }
 }
 // Vulkan has no native quads. Expand *indices*, not attributes or shader
@@ -106,7 +123,7 @@ struct Context {
         VkImageFormatProperties usable{};ck(vkGetPhysicalDeviceImageFormatProperties(physical,cf,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,0,&usable),"RGBA8 format");ck(vkGetPhysicalDeviceImageFormatProperties(physical,df,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,0,&usable),"D24S8 format");vkGetPhysicalDeviceMemoryProperties(physical,&memories);float priority=1;auto q=vi<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);q.queueFamilyIndex=family;q.queueCount=1;q.pQueuePriorities=&priority;VkPhysicalDeviceFeatures f{};f.largePoints=VK_TRUE;f.wideLines=scope==2;auto ci=vi<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);ci.queueCreateInfoCount=1;ci.pQueueCreateInfos=&q;ci.pEnabledFeatures=&f;if(lines){ci.pNext=&lf;ci.enabledExtensionCount=1;ci.ppEnabledExtensionNames=&extension;}ck(vkCreateDevice(physical,&ci,nullptr,&dev),"device");vkGetDeviceQueue(dev,family,0,&queue);
     }
     void mod(const char*path,VkShaderModule& out){const auto bytes=read(path,1<<20);if(bytes.size()<20||bytes.size()%4)throw std::runtime_error("bad SPIR-V size");std::vector<std::uint32_t> w(bytes.size()/4);std::memcpy(w.data(),bytes.data(),bytes.size());if(w[0]!=0x07230203)throw std::runtime_error("bad SPIR-V magic");auto m=vi<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);m.codeSize=bytes.size();m.pCode=w.data();ck(vkCreateShaderModule(dev,&m,nullptr,&out),"module");}
-    void setup(const char*vert,const char*frag,const matrix_draw_ref::Draw& d){buffer(vertices,d.vertices.size()*sizeof(Input),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);const auto ix=quad_indices(d);if(!ix.empty())buffer(indices,ix.size()*sizeof(ix[0]),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);buffer(readback,color_bytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT);image(color,cf,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,VK_IMAGE_ASPECT_COLOR_BIT);image(depth,df,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT);
+    void setup(const char*vert,const char*frag,const matrix_draw_ref::Draw& d,unsigned scope){buffer(vertices,d.vertices.size()*sizeof(Input),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);const auto ix=quad_indices(d);if(!ix.empty())buffer(indices,ix.size()*sizeof(ix[0]),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);buffer(readback,color_bytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT);image(color,cf,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,VK_IMAGE_ASPECT_COLOR_BIT);image(depth,df,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT);
         VkAttachmentDescription a{};a.format=cf;a.samples=VK_SAMPLE_COUNT_1_BIT;a.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;a.storeOp=VK_ATTACHMENT_STORE_OP_STORE;a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;a.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;a.finalLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         auto z=a;z.format=df;z.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;z.finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;std::array attachments{a,z};VkAttachmentReference cr{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},zr{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=1;sub.pColorAttachments=&cr;sub.pDepthStencilAttachment=&zr;
         const std::array<VkSubpassDependency,2> dependencies={{{VK_SUBPASS_EXTERNAL,0,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,0,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,0},{0,VK_SUBPASS_EXTERNAL,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,0}}};
@@ -121,6 +138,11 @@ struct Context {
         case 5:case 8:case 9:ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;break;
         case 6:ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;break;
         case 7:ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;break;
+        case 10: // guest back polygon mode; convex, unclipped six vertices
+            if(scope==9)ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+            else if(scope==11)ia.topology=VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+            else throw std::runtime_error("unsupported polygon mode");
+            break;
         default:throw std::runtime_error("unsupported probe topology");
         }VkViewport vp{0,0,W,H,0,1};VkRect2D sc{{0,0},{W,H}};auto vps=vi<VkPipelineViewportStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);vps.viewportCount=1;vps.pViewports=&vp;vps.scissorCount=1;vps.pScissors=&sc;auto rs=vi<VkPipelineRasterizationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);rs.polygonMode=VK_POLYGON_MODE_FILL;rs.cullMode=VK_CULL_MODE_NONE;rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;rs.lineWidth=d.primitive==4?5.f:1.f;
         auto ls=vi<VkPipelineRasterizationLineStateCreateInfoEXT>(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT);
@@ -139,11 +161,11 @@ struct Context {
 }
 int main(int argc,char**argv){try{
     unsigned scope=0;
-    if(argc>2&&std::string_view(argv[1])=="scope"){if(std::string_view(argv[2])=="1")scope=1;else if(std::string_view(argv[2])=="2")scope=2;else if(std::string_view(argv[2])=="4")scope=4;else if(std::string_view(argv[2])=="5")scope=5;else if(std::string_view(argv[2])=="6")scope=6;else if(std::string_view(argv[2])=="7")scope=7;else if(std::string_view(argv[2])=="8")scope=8;else throw std::invalid_argument("unsupported scope index");argc-=2;argv+=2;}
+    if(argc>2&&std::string_view(argv[1])=="scope"){if(std::string_view(argv[2])=="1")scope=1;else if(std::string_view(argv[2])=="2")scope=2;else if(std::string_view(argv[2])=="4")scope=4;else if(std::string_view(argv[2])=="5")scope=5;else if(std::string_view(argv[2])=="6")scope=6;else if(std::string_view(argv[2])=="7")scope=7;else if(std::string_view(argv[2])=="8")scope=8;else if(std::string_view(argv[2])=="9")scope=9;else if(std::string_view(argv[2])=="11")scope=11;else throw std::invalid_argument("unsupported scope index");argc-=2;argv+=2;}
     const std::string_view mode=argc>1?argv[1]:"";if((mode=="vertex"&&argc!=5)||(mode=="render"&&argc!=8)||(mode!="vertex"&&mode!="render"))throw std::invalid_argument("usage: vertex FIFO FP VERT / render FIFO FP VERT vertex.spv fragment.spv output.rgba");
     const auto fifo=read(argv[2],65536),fp=read(argv[3],4096),v=read(argv[4],1<<20);std::array<matrix_draw_ref::Window,2> windows={{{0xa8c000,fp},{0xa8c400,v}}};
     auto capture=matrix_draw_ref::inspect(fifo,windows);if(!capture.pending_flip||*capture.pending_flip!=0||capture.draws.size()<=scope)throw std::runtime_error("expected published capture with pending flip0");const auto& d=capture.draws[scope];validate_state(d,scope);
     if(mode=="vertex"){std::cout<<shader(d);return 0;}
-    Context ctx;ctx.init(scope);if(scope!=0&&ctx.props.limits.subPixelPrecisionBits<8)throw std::runtime_error("triangle oracle requires at least 8 subpixel bits");ctx.setup(argv[5],argv[6],d);auto pixels=ctx.draw(d);std::ofstream out(argv[7],std::ios::binary);if(!out.write(reinterpret_cast<const char*>(pixels.data()),pixels.size()))throw std::runtime_error("cannot write offscreen probe output");std::cerr<<"Vulkan device "<<ctx.props.deviceName<<", subpixelBits="<<ctx.props.limits.subPixelPrecisionBits<<", "<<d.vertices.size()<<" actual source vertices, one primitive "<<d.primitive<<" draw 1280x720; diagnostic clear-depth/reset assumptions; no guest GET/flip\n";
+    Context ctx;ctx.init(scope);if(scope!=0&&ctx.props.limits.subPixelPrecisionBits<8)throw std::runtime_error("triangle oracle requires at least 8 subpixel bits");ctx.setup(argv[5],argv[6],d,scope);auto pixels=ctx.draw(d);std::ofstream out(argv[7],std::ios::binary);if(!out.write(reinterpret_cast<const char*>(pixels.data()),pixels.size()))throw std::runtime_error("cannot write offscreen probe output");std::cerr<<"Vulkan device "<<ctx.props.deviceName<<", subpixelBits="<<ctx.props.limits.subPixelPrecisionBits<<", "<<d.vertices.size()<<" actual source vertices, one primitive "<<d.primitive<<" draw 1280x720; diagnostic clear-depth/reset assumptions; no guest GET/flip\n";
     return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -111,10 +111,11 @@ int usage() {
               << "       cellseed --lv2-ramfs FILE [budget] (opt-in RAM output, no host filesystem)\n"
               << "       cellseed --lv2-cell-page-ramfs-summary FILE [budget] (counts only, no hex dump)\n"
               << "       cellseed --lv2-tty-large | --lv2-cell-page-ramfs-tty-large-summary FILE [budget] (opt-in 16 MiB TTY, bounded preview)\n"
-              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append | --lv2-cell-page-gcm-raster-state | --lv2-cell-page-gcm-transform-state | --lv2-cell-page-gcm-shader-parameters FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
+              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append | --lv2-cell-page-gcm-raster-state | --lv2-cell-page-gcm-transform-state | --lv2-cell-page-gcm-shader-parameters | --lv2-cell-page-gcm-vertex-arrays FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
               << "       cellseed --lv2-cell-page-gcm-first-segment FILE [budget] (opt-in first GCM segment only; no rendering/IRQ)\n"
               << "       cellseed --lv2-rsx-mapped-fifo FILE [budget] (opt-in raw IO mapping and NOP/SET_REF; no graphics)\n"
               << "       cellseed --lv2-rsx-idle-context FILE [budget] (opt-in backed idle context; no GPU/interrupts)\n"
+              << "       cellseed --lv2-event-flags | --lv2-cell-page-event-flags FILE [budget] (opt-in private flag state; no waits or scheduling)\n"
               << "       cellseed --lv2-rsx-resources FILE [budget] (opt-in device/VRAM only; no GCM context)\n"
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
@@ -283,7 +284,8 @@ int main(int argc, char** argv) {
         const bool large_tty=large_tty_summary || command=="--lv2-tty-large";
         const bool summary=large_tty_summary || command=="--lv2-cell-page-ramfs-summary";
         const bool page_ramfs=command=="--lv2-cell-page-ramfs" || summary;
-        const bool rsx_shader_parameters=command=="--lv2-cell-page-gcm-shader-parameters";
+        const bool rsx_vertex_arrays=command=="--lv2-cell-page-gcm-vertex-arrays";
+        const bool rsx_shader_parameters=rsx_vertex_arrays || command=="--lv2-cell-page-gcm-shader-parameters";
         const bool rsx_transform_state=rsx_shader_parameters || command=="--lv2-cell-page-gcm-transform-state";
         const bool rsx_raster_state=rsx_transform_state || command=="--lv2-cell-page-gcm-raster-state";
         const bool flip_append=rsx_raster_state || command=="--lv2-cell-page-gcm-flip-append";
@@ -293,14 +295,16 @@ int main(int argc, char** argv) {
         const bool display_setup=sysutil_registry || command=="--lv2-cell-page-gcm-display-setup";
         const bool virtual_video=display_setup || command=="--lv2-cell-page-gcm-virtual-video";
         const bool gcm_first_segment=virtual_video || command=="--lv2-cell-page-gcm-first-segment";
-        const bool default_page=gcm_first_segment || command=="--lv2-cell-page" || page_ramfs;
+        const bool page_event_flags=command=="--lv2-cell-page-event-flags";
+        const bool event_flags=page_event_flags || command=="--lv2-event-flags";
+        const bool default_page=gcm_first_segment || page_event_flags || command=="--lv2-cell-page" || page_ramfs;
         const bool ramfs=command=="--lv2-ramfs" || page_ramfs;
         const bool cell_thread=default_page || command=="--lv2-cell-thread";
         const bool imported=cell_thread || command=="--lv2-imports" || command=="--lv2-imports-v1";
         const bool rsx_resources=command=="--lv2-rsx-resources";
         const bool rsx_idle_context=command=="--lv2-rsx-idle-context";
         const bool rsx_mapped_fifo=command=="--lv2-rsx-mapped-fifo";
-        const bool lv2 = large_tty || rsx_mapped_fifo || rsx_idle_context || rsx_resources || ramfs || imported || command == "--lv2" || command == "--lv2-v1";
+        const bool lv2 = event_flags || large_tty || rsx_mapped_fifo || rsx_idle_context || rsx_resources || ramfs || imported || command == "--lv2" || command == "--lv2-v1";
         if (command == "--elf" || command == "--elf-v1" || lv2) {
             const auto path = input_path(argv[2]);
             const auto data = read_file(path, 64 * 1024 * 1024);
@@ -316,8 +320,10 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
+                if(event_flags && !process.enable_event_flags())throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
-                if(rsx_shader_parameters && !process.enable_rsx_shader_parameters()) throw std::logic_error("RSX shader parameters profile unavailable");
+                if(rsx_vertex_arrays && !process.enable_rsx_vertex_arrays()) throw std::logic_error("RSX vertex arrays profile unavailable");
+                if(rsx_shader_parameters && !rsx_vertex_arrays && !process.enable_rsx_shader_parameters()) throw std::logic_error("RSX shader parameters profile unavailable");
                 if(rsx_transform_state && !rsx_shader_parameters && !process.enable_rsx_transform_state()) throw std::logic_error("RSX transform state profile unavailable");
                 if(rsx_raster_state && !rsx_transform_state && !process.enable_rsx_raster_state()) throw std::logic_error("RSX raster state profile unavailable");
                 if(flip_append && !rsx_raster_state && !process.enable_flip_append()) throw std::logic_error("flip append profile unavailable");
@@ -373,6 +379,12 @@ int main(int argc, char** argv) {
                     const auto& s=process.rsx_fifo_stats();
                     std::cout<<"rsx.mapped_fifo maps="<<s.maps<<" unmaps="<<s.unmaps<<" resets="<<s.resets
                              <<" publishes="<<s.publishes<<" nops="<<s.nops<<" set_ref_packets="<<s.set_refs<<'\n';
+                }
+                if(event_flags) {
+                    const auto& s=process.event_flag_stats();
+                    std::cout<<"lv2.event_flags creates="<<s.creates<<" destroys="<<s.destroys<<" gets="<<s.gets
+                             <<" sets="<<s.sets<<" clears="<<s.clears<<" reaped="<<s.reaped<<" live="<<process.event_flags().size()<<'\n';
+                    for(const auto& f:process.event_flags())std::cout<<"lv2.event_flag id=0x"<<std::hex<<f.id<<" pattern=0x"<<f.pattern<<std::dec<<" protocol="<<f.protocol<<" type="<<f.type<<'\n';
                 }
                 print_tty(process.tty());
                 if(const auto* fs=process.ram_output()) fs->print_capture(std::cout,!summary);
@@ -464,6 +476,22 @@ int main(int argc, char** argv) {
                         if(const auto& reject=process.rsx_state_reject();reject)
                             std::cout<<"rsx.parameter_reject staged_packets="<<reject->staged_parameter_packets
                                      <<" staged_writes="<<reject->staged_parameter_writes<<" committed=0\n";
+                    }
+                    if(const auto& arrays=process.rsx_vertex_arrays();arrays) {
+                        std::cout<<"rsx.vertex_arrays packets="<<arrays->packets<<" writes="<<arrays->writes
+                                 <<" fetch=0 frame=0\n";
+                        for(unsigned i=0;i<arrays->attributes.size();++i){
+                            const auto& a=arrays->attributes[i];
+                            if(a.format) {
+                                std::cout<<"rsx.vertex_array index="<<i<<" format=0x"<<std::hex<<*a.format<<std::dec
+                                         <<" element="<<a.element_bytes<<" stride="<<a.stride<<" capacity="<<a.capacity;
+                                if(a.offset)std::cout<<" offset=0x"<<std::hex<<*a.offset<<std::dec;
+                                std::cout<<'\n';
+                            }
+                        }
+                        if(const auto& reject=process.rsx_state_reject();reject)
+                            std::cout<<"rsx.vertex_reject staged_packets="<<reject->staged_vertex_packets
+                                     <<" staged_writes="<<reject->staged_vertex_writes<<" committed=0\n";
                     }
                     const auto& hooks=process.exitspawn_descriptors();
                     for (unsigned i=0;i<2;++i) if (hooks[i])

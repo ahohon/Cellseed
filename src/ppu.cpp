@@ -470,6 +470,34 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                             vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
                         }
                     }
+                } else if(va_xo==42||va_xo==43) { // VSEL / VPERM, VA-form.
+                    const auto a=vr[ra],b=vr[rb],c=vr[(vx>>6)&31u];
+                    for(unsigned i=0;i<16;++i){
+                        if(va_xo==42)vr[rt][i]=static_cast<std::uint8_t>((a[i]&~c[i])|(b[i]&c[i]));
+                        else {const auto k=c[i]&31u;vr[rt][i]=k<16?a[k]:b[k-16];}
+                    }
+                } else if(vx==524||vx==588||vx==652||vx==780||vx==844||vx==908) {
+                    // Splat an element or signed five-bit immediate into every destination lane.
+                    const unsigned bytes=1u<<((vx>>6)&3u);
+                    const bool immediate=(vx&256u)!=0;
+                    if(immediate?rb!=0:ra>=16u/bytes)return unsupported;
+                    const auto x=immediate?static_cast<std::uint32_t>(sext(ra,5)):vector_get(vr[rb],ra*bytes,bytes);
+                    for(unsigned i=0;i<16;i+=bytes)vector_put(vr[rt],i,bytes,x);
+                } else if((vx&63u)==14u&&vx<512u) {
+                    // Pack halfwords into bytes or words into halfwords, modulo or saturating.
+                    const unsigned bytes=(vx&64u)?2u:1u, mode=vx>>7;
+                    const auto a=vr[ra],b=vr[rb];
+                    const std::int64_t maxu=(std::int64_t{1}<<(bytes*8u))-1;
+                    const std::int64_t lo=mode==3?-(maxu+1)/2:0, hi=mode==3?maxu/2:maxu;
+                    for(unsigned i=0;i<16;i+=bytes){
+                        const auto x=vector_get(i<8?a:b,(i&7u)*2u,bytes*2u);
+                        auto z=mode>=2?vector_signed(x,bytes*2u):std::int64_t{x};
+                        if(mode){
+                            if(z<lo){z=lo;vscr|=1;}
+                            if(z>hi){z=hi;vscr|=1;}
+                        }
+                        vector_put(vr[rt],i,bytes,static_cast<std::uint32_t>(z));
+                    }
                 } else if(vx==266||vx==330||vx==394||vx==458) {
                     if(ra)return unsupported;
                     // Transactional: if even one lane needs an unverified Cell estimate, leave all state untouched.

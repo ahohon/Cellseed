@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.36 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.37 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -11,6 +11,14 @@
 - Experimental GCM/RSX context setup, mapped FIFO commands, display-buffer registration and callback tracking. Unsupported operations stop explicitly rather than reporting fake success.
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
+
+## New in 0.37
+
+- Optional bounded vertex-array state: F32 components and packed U8x4, validated local backing range, format, stride, alignment, capacity and grouped method count. The original guest stages four vertex-array packets and reaches unsupported fragment-program address method `0x8e4` at IO `0x1160`. GET remains unchanged, and no drawing or flip has completed. 458 transactional checks cover 15 cases.
+- Ten isolated genuine homebrew draw scopes: new BACK polygon fill and polygon point experiments use actual guest vertices, attributes, shaders and state. Both readbacks pass independent coverage/color checks (1,843,200 bounded valid pixels); the pinned public reference independently corroborates the fan pivot and point placement. These are not a completed framebuffer.
+- Sixteen exact VMX formatting instructions (splat, integer pack, select and permute), 36,864 test states with 7,424 reserved encodings. An independently compiled raw PPC64 ELF using unchanged PSL1GHT vector-math half-float functions ran 22,792 guest instructions and checked 2,048/2,048 halfwords; it stopped at its syscall with r3=0, a self-check success marker rather than a GameOS process exit. Mutated oracle output was rejected.
+- Opt-in bounded private LV2 event flags (create, destroy, get, set, clear): state-only, no wait, IRQ, cross-process IPC or scheduling. The original public event-flag test advanced from 2,713 instructions/unsupported syscall82 to 25,053 instructions/unsupported syscall85, with 260 exact TTY bytes and verified create error paths.
+- Integrated Linux Release, targeted ASan/UBSan, 171/171 standalone Linux QA and all ten standalone Vulkan diagnostics passed. Windows x64 cross-build succeeded; native Windows 0.37 execution is pending.
 
 ## New in 0.36
 
@@ -67,10 +75,10 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python -B tools/build_036.py --cxx zig --menu --qa --run-qa -j 3
+python -B tools/build_037.py --cxx zig --menu --qa --run-qa -j 3
 ```
 
-See [BUILD-036](docs/BUILD-036.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-037](docs/BUILD-037.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

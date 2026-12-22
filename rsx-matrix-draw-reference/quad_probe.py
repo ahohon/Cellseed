@@ -16,13 +16,14 @@ def assemble(scope,variant,reverse=False):
         tris.extend(pair[::-1] if reverse else pair)
     return tris
 
-def expected_reference(blob,scope,expected,variant,reverse=False):
+def expected_reference(blob,scope,expected,variant,reverse=False,explicit_tris=None,vertex_range=None):
     # Independent corroborating comparison against the public project's
     # 720x480 RGB expected image. Its provenance isn't a local console
     # capture, and its alpha is opaque. Use conservative 2px edge exclusion
     # and report absolute color residuals, not exact equality.
     p=[];c=[]
-    for i in range(16+8*(scope-4),24+8*(scope-4)):
+    start,count=vertex_range if vertex_range is not None else (16+8*(scope-4),8)
+    for i in range(start,start+count):
         v=blob[16*i:16*(i+1)]
         x,y,z=struct.unpack('>3f',v[:12]);assert z==-1
         p.append((360*(x+1),240*(1-y)));c.append(tuple(v[12:15]))
@@ -31,7 +32,7 @@ def expected_reference(blob,scope,expected,variant,reverse=False):
     box=(x>=p[:,0].min()-2)&(x<=p[:,0].max()+2)&(y>=p[:,1].min()-2)&(y<=p[:,1].max()+2)
     out=np.full(expected.shape,64.,dtype=float)
     remaining=np.ones(x.shape,bool);edge=np.zeros(x.shape,bool)
-    for tri in assemble(scope,variant,reverse):
+    for tri in explicit_tris if explicit_tris is not None else assemble(scope,variant,reverse):
         v=p[list(tri)];col=c[list(tri)]
         inv=np.linalg.inv(np.array([v[:,0],v[:,1],np.ones(3)]))
         bary=np.stack([inv[j,0]*x+inv[j,1]*y+inv[j,2] for j in range(3)],axis=-1)

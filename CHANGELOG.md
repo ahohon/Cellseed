@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.37
+
+- Add bounded RSX vertex-array bindings and validation.
+- Add two authentic guest-input polygon diagnostics, bringing the isolated scope count to ten of fourteen.
+- Add sixteen exact VMX formatting operations; original compiled PSL1GHT vector-math function passes embedded checks.
+- Add opt-in private LV2 event-flag state and independent guest prefix verification.
+- Integrated Linux Release, targeted ASan/UBSan and 171/171 standalone Linux QA passed; Windows x64 cross-build completed.
+
 ## 0.36
 
 - Bounded shader parameter state, 468 raw vec4 constants and validated rollback.

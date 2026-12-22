@@ -87,13 +87,30 @@ struct RsxShaderParameters {
     std::array<std::optional<Constant>,slots> constants{};
     std::uint64_t packets=0,writes=0,uploaded_constants=0;
 };
+struct RsxVertexArrayBinding {
+    std::optional<std::uint32_t> format,offset;
+    std::uint32_t element_bytes=0,stride=0,alignment=0,capacity=0;
+};
+struct RsxVertexArrays {
+    std::array<RsxVertexArrayBinding,16> attributes{};
+    std::uint64_t packets=0,writes=0;
+};
 struct RsxStateReject {
     std::uint32_t io,header,method,value,staged_packets,staged_writes;
     std::uint32_t staged_transform_packets=0,staged_transform_writes=0;
     std::uint32_t staged_parameter_packets=0,staged_parameter_writes=0;
+    std::uint32_t staged_vertex_packets=0,staged_vertex_writes=0;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
+};
+// Type-specific, process-private event flags. No waiter, thread, IPC or IRQ state.
+struct EventFlagState {
+    std::uint32_t id,protocol,type;
+    std::uint64_t name_be,pattern;
+};
+struct EventFlagStats {
+    std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -106,6 +123,7 @@ struct Lv2Result {
 class Lv2Process {
 public:
     static constexpr std::size_t lwmutex_limit=64;
+    static constexpr std::size_t event_flag_limit=32;
     static constexpr std::uint32_t main_thread_id=1; // matches CellTls::thread in the integrated profile
     static constexpr std::size_t tty_capture_limit=16*1024;
     static constexpr std::size_t tty_large_capture_limit=16*1024*1024;
@@ -119,6 +137,13 @@ private:
     std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
     std::size_t mutex_count_=0;
     std::uint32_t mutex_generation_=0; // monotonic guest token; never reuse on destroy
+    bool event_flags_enabled_=false;
+    std::array<EventFlagState,event_flag_limit> event_flags_{};
+    std::size_t event_flag_count_=0;
+    std::uint32_t event_flag_generation_=0;
+    EventFlagStats event_flag_stats_{};
+    [[nodiscard]] Stop event_flag_syscall(std::uint64_t,Ppu&,Memory&) noexcept;
+    void close_event_flags() noexcept;
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
@@ -139,6 +164,7 @@ private:
     std::optional<RsxRasterState> rsx_raster_state_;
     std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
+    std::optional<RsxVertexArrays> rsx_vertex_arrays_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -182,6 +208,14 @@ public:
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
+    bool enable_event_flags() noexcept {
+        if(main_cpu_ || event_flags_enabled_)return false;
+        event_flags_enabled_=true;return true;
+    }
+    [[nodiscard]] const EventFlagStats& event_flag_stats() const noexcept {return event_flag_stats_;}
+    [[nodiscard]] std::span<const EventFlagState> event_flags() const noexcept {
+        return {event_flags_.data(),event_flag_count_};
+    }
     bool enable_large_tty(){
         if(main_cpu_ || tty_large_capture_)return false;
         tty_large_capture_=std::make_unique<TtyByte[]>(tty_large_capture_limit);return true;
@@ -251,6 +285,11 @@ public:
         if(!enable_rsx_transform_state())return false;
         rsx_shader_parameters_.emplace();return true;
     }
+    bool enable_rsx_vertex_arrays() noexcept {
+        if(!enable_rsx_shader_parameters())return false;
+        rsx_vertex_arrays_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}
     [[nodiscard]] const auto& rsx_raster_state() const noexcept {return rsx_raster_state_;}

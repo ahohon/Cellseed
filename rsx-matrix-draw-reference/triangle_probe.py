@@ -6,10 +6,10 @@ from point_probe import call, build, bind, words
 
 # Each scope starts from the diagnostic clear and raster defaults; never
 # combine the scopes into a purported guest framebuffer.
-def oracle(blob, scope, image, explicit_tris=None):
-    start=16+8*(scope-4)
+def oracle(blob, scope, image, explicit_tris=None, vertex_range=None):
+    start,count=vertex_range if vertex_range is not None else (16+8*(scope-4),8)
     p=[];c=[]
-    for i in range(start,start+8):
+    for i in range(start,start+count):
         v=blob[16*i:16*(i+1)]
         x,y,z=struct.unpack('>3f',v[:12]);assert z==-1
         p.append((640*(x+1),360*(1-y)));c.append(tuple(v[12:]))

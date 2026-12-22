@@ -49,6 +49,55 @@ bool install_entry_arguments(Ppu& p,Memory& m,std::span<const std::string_view> 
     p.gpr[5]=base+(args.size()+1)*8; p.gpr[6]=env.size();
     return true;
 }
+Stop Lv2Process::event_flag_syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m)return Stop::model_limit;
+    constexpr std::uint32_t esrch=0x80010005;
+    auto ret=[&](std::uint32_t status){p.gpr[3]=signed_result(status);return Stop::running;};
+    if(number==82){ // sys_event_flag_create(u32* id, const attr*, u64 initial)
+        const auto out=p.gpr[3],attr=p.gpr[4],initial=p.gpr[5];
+        if(!m.valid_output(out,4) || !attr || (attr&7) || m.data_prefix(attr,32,false)!=32)return ret(bad_ptr);
+        // Snapshot BE fields before any write (output may alias the attr).
+        const auto protocol=static_cast<std::uint32_t>(m.read(attr,4));
+        const auto share=m.read(attr+4,4),key=m.read(attr+8,8),flags=m.read(attr+16,4);
+        const auto type=static_cast<std::uint32_t>(m.read(attr+20,4));
+        const auto name=m.read(attr+24,8);
+        if((protocol!=1 && protocol!=2) || (type!=0x10000 && type!=0x20000) ||
+            (share!=0x100 && share!=0x200))return ret(invalid);
+        // Only the observed private zero-key/flags profile. Do not model IPC,
+        // unsupported options, or claim a real LV2 exhaustion error at our cap.
+        if(share!=0x200 || key || flags || event_flag_count_==event_flag_limit || event_flag_generation_==0xffffff)
+            return Stop::model_limit;
+        const auto id=0x98000000u+(++event_flag_generation_);
+        m.write(out,4,id);
+        event_flags_[event_flag_count_++]={id,protocol,type,name,initial};
+        ++event_flag_stats_.creates;return ret(0);
+    }
+    const auto id=p.gpr[3];
+    if(id>UINT32_MAX)return Stop::model_limit;
+    auto first=event_flags_.begin(),last=first+static_cast<std::ptrdiff_t>(event_flag_count_);
+    auto present=std::find_if(first,last,[&](const auto& f){return f.id==id;});
+    if(number==139){ // get: invalid live ID returns ESRCH (zero valid output).
+        const auto out=p.gpr[4];
+        if(out && !m.valid_output(out,8))return ret(bad_ptr);
+        if(present==last){if(out)m.write(out,8,0);return ret(esrch);}
+        if(!out)return ret(bad_ptr);
+        m.write(out,8,present->pattern);++event_flag_stats_.gets;return ret(0);
+    }
+    if(present==last)return ret(esrch);
+    switch(number){
+    case 83: // no waiters exist in this profile, so destruction frees only this ID
+        *present=*(last-1);*(last-1)={};--event_flag_count_;
+        ++event_flag_stats_.destroys;return ret(0);
+    case 87: present->pattern|=p.gpr[4];++event_flag_stats_.sets;return ret(0);
+    case 118: present->pattern&=p.gpr[4];++event_flag_stats_.clears;return ret(0);
+    default:return Stop::unhandled_syscall;
+    }
+}
+void Lv2Process::close_event_flags() noexcept {
+    event_flag_stats_.reaped+=event_flag_count_;
+    event_flags_.fill({});event_flag_count_=0;
+}
+
 Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
     if (main_cpu_!=&p) return Stop::model_limit;
     const auto target=p.gpr[3], attr=p.gpr[4];
@@ -170,9 +219,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto staged=rsx_raster_state_;
     auto transform=rsx_transform_state_;
     auto parameters=rsx_shader_parameters_;
-    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0;
+    auto vertex=rsx_vertex_arrays_;
+    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes};
         return false;
     };
     const auto set_state=[&](std::uint32_t method,std::uint32_t value) {
@@ -297,6 +347,42 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
             ++parameter_packets;parameter_writes+=count;next_get+=4+4*count;continue;
         }
+        // Vertex arrays: a bounded metadata binding only. This profile
+        // admits local-memory F32 and normalized packed U8x4, no instancing,
+        // zero stride, main-memory array or draw/vertex fetch.
+        const bool array_format=method>=0x1740 && method<=0x177c;
+        const bool array_offset=method>=0x1680 && method<=0x16bc;
+        if(vertex && (array_format || array_offset)){
+            const auto first=(method-(array_format?0x1740u:0x1680u))/4;
+            if(count>vertex->attributes.size()-first)return reject(*word,method,count);
+            const auto check_backing=[&](RsxVertexArrayBinding& binding){
+                if(!binding.offset || !binding.format)return false;
+                const auto offset=*binding.offset,bytes=binding.element_bytes,local=m.rsx_local_size();
+                if((offset&0x80000000u) || offset%binding.alignment || offset>=local || bytes>local-offset ||
+                   m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+offset,bytes,false)!=bytes)return false;
+                binding.capacity=1+(local-offset-bytes)/binding.stride;return true;
+            };
+            for(std::uint32_t i=0;i<count;++i){
+                const auto value=m.read_rsx_io_word(next_get+4+4*i);
+                if(!value)return reject(*word,method+4*i,0);
+                auto& binding=vertex->attributes[first+i];
+                if(array_format){
+                    const auto type=*value&0xfu,components=(*value>>4)&0xfu,stride=(*value>>8)&0xffu,frequency=*value>>16;
+                    if(frequency || !components || components>4 ||
+                       (type!=2 && !(type==4 && components==4)))
+                        return reject(*word,method+4*i,*value);
+                    const auto alignment=type==2?4u:1u,element=components*alignment;
+                    if(stride<element || stride%alignment)return reject(*word,method+4*i,*value);
+                    binding.format=*value;binding.element_bytes=element;
+                    binding.stride=stride;binding.alignment=alignment;
+                    if(binding.offset && !check_backing(binding))return reject(*word,method+4*i,*value);
+                }else{
+                    binding.offset=*value;
+                    if(!check_backing(binding))return reject(*word,method+4*i,*value);
+                }
+            }
+            ++vertex_packets;vertex_writes+=count;next_get+=4+4*count;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -321,6 +407,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(parameters) {
         parameters->packets+=parameter_packets;parameters->writes+=parameter_writes;
         rsx_shader_parameters_=*parameters;
+    }
+    if(vertex) {
+        vertex->packets+=vertex_packets;vertex->writes+=vertex_writes;
+        rsx_vertex_arrays_=*vertex;
     }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;
@@ -740,6 +830,7 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
         if (main_cpu_!=&p || main_memory_!=&m || exitspawn_descriptors_[0] ||
             exitspawn_descriptors_[1]) return Stop::model_limit;
         if(ram_output_)ram_output_->process_terminated();
+        if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
         if(rsx_resources_){m.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
         mutexes_.fill({});
@@ -809,7 +900,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     // Pin the logical main thread before its first guest instruction (regardless of
     // which import it calls first). Merely polling with a zero budget cannot claim it.
     if (budget && !main_cpu_) { main_cpu_=&ppu; main_memory_=&memory; }
-    if(budget && (ram_output_ || tty_large_capture_ || rsx_resources_) && (main_cpu_!=&ppu || main_memory_!=&memory))
+    if(budget && (ram_output_ || tty_large_capture_ || event_flags_enabled_ || rsx_resources_) && (main_cpu_!=&ppu || main_memory_!=&memory))
         return {{Stop::model_limit,0,ppu.pc,0}}; // cannot terminate or change another address space
     if (terminal_) {
         auto result = *terminal_;
@@ -940,6 +1031,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             ppu.gpr[3] = 0;
             break;
         }
+        case 82: case 83: case 87: case 118: case 139: {
+            const auto outcome=event_flags_enabled_?event_flag_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 403: { // PSL1GHT sysTtyWrite(s32 channel, const void* src, u32 len, u32* written)
             const auto channel=ppu.gpr[3], src=ppu.gpr[4], n=ppu.gpr[5], out=ppu.gpr[6];
             if (channel>15 || n>UINT32_MAX) { ppu.gpr[3]=signed_result(invalid); break; }
@@ -1028,6 +1124,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         }
         case process_exit:
             if(ram_output_)ram_output_->process_terminated();
+            if(event_flags_enabled_)close_event_flags();
             if(rsx_resources_){memory.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
             trap.reason = Stop::guest_exit;
             terminal_ = Lv2Result{trap, number, std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(ppu.gpr[3]))};
