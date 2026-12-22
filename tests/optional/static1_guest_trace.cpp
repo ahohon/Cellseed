@@ -18,7 +18,47 @@ std::vector<std::uint8_t> read(const char* path){
     require(in.peek()==std::char_traits<char>::eof(),"ELF changed while reading");
     return b;
 }
-void capture(const Memory& m,const Lv2Process& proc){
+void capture_shader_windows(const Memory& m,U begin,U cur){
+    // Diagnostic only: recognize the actual single bounded static1 packet
+    // stream's local addresses, never consume or execute a command.
+    std::optional<U> fp,vertex,vertex1,vertex2,draw,mode,fmt0,fmt1,fmt2;
+    for(U at=begin;at<cur;){
+        const auto h=m.read(at,4),count=(h>>18)&0x7ff,method=h&0x1ffc;
+        require(count&&count<=(cur-at-4)/4&&!(h&~0x5ffc1ffcu),"unexpected static1 FIFO packet header");
+        if(count==1){
+            auto record=[&](std::optional<U>& slot){require(!slot,"duplicate static1 capture field");slot=m.read(at+4,4);};
+            switch(method){
+                case 0x8e4:record(fp);break;
+                case 0x1680:record(vertex);break;
+                case 0x1684:record(vertex1);break;
+                case 0x1688:record(vertex2);break;
+                case 0x1740:record(fmt0);break;
+                case 0x1744:record(fmt1);break;
+                case 0x1748:record(fmt2);break;
+                case 0x1814:record(draw);break;
+                case 0x1808:if(m.read(at+4,4)!=0)record(mode);break;
+                default:break;
+            }
+        }
+        at+=4*(1+count);
+    }
+    require(fp&&vertex&&vertex1&&vertex2&&draw&&mode&&fmt0&&fmt1&&fmt2,
+            "missing static1 shader/vertex capture fields");
+    require((*fp&15)==1&&*fmt0==0x1832&&*fmt1==0x1844&&*fmt2==0x1822&&
+            *vertex1==*vertex+12&&*vertex2==*vertex+16&&*mode==5&&*draw==0x05000000,
+            "unproven static1 FP address/vertex format/draw bounds");
+    const auto window=[&](const char* name,U offset,U size){
+        require(offset<=m.rsx_local_size()&&size<=m.rsx_local_size()-offset&&
+                m.data_prefix(Memory::rsx_local_base+offset,size,false)==size,
+                "shader capture outside local mapping");
+        std::cout<<"LOCAL_CAPTURE "<<name<<" offset=0x"<<std::hex<<offset<<std::dec<<" bytes="<<size<<" hex=";
+        for(U j=0;j<size;++j)std::cout<<std::hex<<std::setw(2)<<std::setfill('0')<<m.read(Memory::rsx_local_base+offset+j,1);
+        std::cout<<std::dec<<" (read-only)\n";
+    };
+    window("FP",*fp&~U(15),48);
+    window("VERTICES",*vertex,6*24);
+}
+void capture(const Memory& m,const Lv2Process& proc,bool shader_windows){
     if(!proc.gcm_first_segment()){std::cout<<"GCM no first-segment context, FIFO bytes=0\n";return;}
     const auto& g=*proc.gcm_first_segment();
     require(m.data_prefix(g.context,16,false)==16,"unreadable context");
@@ -43,17 +83,20 @@ void capture(const Memory& m,const Lv2Process& proc){
     std::cout<<" (read-only)\n";
     for(U at=begin;at<cur;at+=4)
         std::cout<<"FIFO_WORD io=0x"<<std::hex<<U(*bi)+at-begin<<" word=0x"<<m.read(at,4)<<std::dec<<"\n";
+    if(shader_windows)capture_shader_windows(m,begin,cur);
 }
 }
 int main(int argc,char** argv){
     try{
-        require(argc==2||((argc>=3&&argc<=7)&&std::string_view(argv[2])=="--large-arena"&&
+        require(argc==2||((argc>=3&&argc<=9)&&std::string_view(argv[2])=="--large-arena"&&
                 (argc==3||std::string_view(argv[3])=="--debug-output")&&
                 (argc<5||std::string_view(argv[4])=="--tiled-pitch")&&
                 (argc<6||std::string_view(argv[5])=="--tile-info")&&
-                (argc<7||std::string_view(argv[6])=="--bind-tile")),
-                "usage: static1_guest_trace PINNED-ELF [--large-arena [--debug-output [--tiled-pitch [--tile-info [--bind-tile]]]]]");
-        const bool large=argc>=3,debug=argc>=4,pitch=argc>=5,tile=argc>=6,bind=argc==7;
+                (argc<7||std::string_view(argv[6])=="--bind-tile")&&
+                (argc<8||std::string_view(argv[7])=="--depth-tile-metadata")&&
+                (argc<9||std::string_view(argv[8])=="--flip-handler")),
+                "usage: static1_guest_trace PINNED-ELF [--large-arena [--debug-output [--tiled-pitch [--tile-info [--bind-tile [--depth-tile-metadata [--flip-handler]]]]]]]");
+        const bool large=argc>=3,debug=argc>=4,pitch=argc>=5,tile=argc>=6,bind=argc>=7,depth=argc>=8,flip_handler=argc==9;
         const auto b=read(argv[1]);
         Memory m(1u<<25);auto e=load_elf(b,m,{false,true,true});
         require(bool(e),e.error.c_str());require(e.tls.has_value()&&e.process_parameters.has_value(),"missing actual TLS/process record");
@@ -61,7 +104,7 @@ int main(int argc,char** argv){
         const auto& params=*e.process_parameters;
         Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[7]=CellTls::thread;
         p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;
-        Lv2Process proc(e.tls);require(bind?proc.enable_gcm_bind_tile():tile?proc.enable_gcm_tile_info():pitch?proc.enable_gcm_tiled_pitch():debug?proc.enable_gcm_debug_output():proc.enable_flip_append(),"capture-only profile unavailable");
+        Lv2Process proc(e.tls);require(flip_handler?proc.enable_gcm_flip_handler():depth?proc.enable_gcm_depth_tile_metadata():bind?proc.enable_gcm_bind_tile():tile?proc.enable_gcm_tile_info():pitch?proc.enable_gcm_tiled_pitch():debug?proc.enable_gcm_debug_output():proc.enable_flip_append(),"capture-only profile unavailable");
         const auto error=proc.imports().bind(b,m,true);require(error.empty(),error.c_str());
         require(m.map_main_stack(params.primary_stacksize),"explicit primary stack unavailable");
         p.gpr[1]=Memory::initial_sp;p.gpr[12]=params.malloc_pagesize;
@@ -132,7 +175,16 @@ int main(int argc,char** argv){
                     <<" base="<<t->base<<" bank="<<unsigned(t->bank)<<(state->bound[i]?" bound":" unbound")<<"\n";
             }
         }
-        capture(m,proc);
+        if(depth)std::cout<<"GCM_DEPTH_TILE_METADATA comp9 tag only; raster profile excluded\n";
+        if(const auto& state=proc.gcm_flip_handler()){
+            std::cout<<"GCM_FLIP_HANDLER registrations="<<state->registrations<<" unregistrations="<<state->unregistrations
+                <<" initial_toc=0x"<<std::hex<<state->initial_toc<<std::dec<<" (no invocation)\n";
+            if(const auto& h=state->handler){
+                std::cout<<"GCM_FLIP_HANDLER descriptor=0x"<<std::hex<<h->descriptor<<" entry=0x"<<h->entry<<" toc=0x"<<h->toc
+                    <<" toc_anchor=0x"<<h->toc-0x8000<<std::dec<<"\n";
+            }
+        }
+        capture(m,proc,flip_handler);
         std::cout<<"No renderer invoked; no frame claim.\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<"static1 trace: "<<e.what()<<'\n';return 2;}

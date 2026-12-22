@@ -66,12 +66,13 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const bool poly=poly_fill||poly_points||poly_line||poly_stipple||poly_smooth_experimental;
         const bool tris=topology==PrivateTopology::triangle_list||tri_strip||tri_fan||quad_strip||quads;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
-                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(poly?6u:tris?8u:4u)&&
+                         s.offset[0]==(d.second_original_buffer?0x384000u:0u)&&s.offset[4]==0x708000u&&d.count==(poly?6u:tris?8u:4u)&&
                          (lines?d.first==4&&d.primitive.point_size==bits(1):
                           strip?d.first==8&&d.primitive.point_size==bits(1):
                           loop?d.first==12&&d.primitive.point_size==bits(1):
                           poly?d.first==(poly_stipple?102u:poly_line?96u:poly_points?90u:poly_smooth_experimental?84u:78u)&&d.primitive.point_size==bits(1):
                           tris?d.first==(quads?48u:quad_strip?40u:tri_fan?32u:tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
+        if(d.second_original_buffer && !large)return false;
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
         if(strip&&(!large||d.primitive.line_width!=40||d.primitive.line_stipple!=0))return false;
@@ -79,13 +80,13 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                   d.primitive.line_smooth!=1))return false;
         if(tris&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
                   d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
-                  d.primitive.back_polygon_mode))return false;
+                  (d.second_original_buffer?d.primitive.back_polygon_mode!=0x1b02u:bool(d.primitive.back_polygon_mode))))return false;
         if(poly&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
                    d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
                    d.primitive.back_polygon_mode!=(poly_line?0x1b01u:poly_points?0x1b00u:0x1b02u)||
                    (poly_smooth_experimental?d.primitive.polygon_smooth!=1:
-                    (poly_points||poly_line||poly_stipple)?d.primitive.polygon_smooth!=0:d.primitive.polygon_smooth.has_value())||
-                   (poly_stipple?d.primitive.polygon_stipple!=1:d.primitive.polygon_stipple.has_value())))return false;
+                    (poly_points||poly_line||poly_stipple)?d.primitive.polygon_smooth!=0:(d.second_original_buffer?d.primitive.polygon_smooth!=0:d.primitive.polygon_smooth.has_value()))||
+                   (poly_stipple?d.primitive.polygon_stipple!=1:(d.second_original_buffer?d.primitive.polygon_stipple!=0:d.primitive.polygon_stipple.has_value()))))return false;
         if(poly_stipple){
             if(!d.primitive.polygon_stipple_pattern)return false;
             for(unsigned row=0;row<32;++row)

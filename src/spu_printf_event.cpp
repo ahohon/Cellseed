@@ -1,6 +1,7 @@
 #include "cellseed/spu_printf_event.hpp"
 #include <algorithm>
 #include <cassert>
+#include <new>
 
 namespace cellseed {
 namespace {
@@ -83,7 +84,9 @@ std::string_view name(SpuPrintfEventStatus status) noexcept {
 SpuPrintfEventHost::SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment,
                                        SpuPrintfSinkProfile sink) noexcept
     : spu_(spu),channels_(channels),attachment_(attachment),
-      sink_capacity_(sink==SpuPrintfSinkProfile::extended_64k?max_sink_limit_:default_sink_limit_) {
+      sink_capacity_(sink==SpuPrintfSinkProfile::extended_256k?max_sink_limit_:
+                     sink==SpuPrintfSinkProfile::extended_64k?medium_sink_limit_:default_sink_limit_),
+      output_(new(std::nothrow) std::uint8_t[sink_capacity_]) {
     if(attachment_fields_valid()&&!channels_.printf_event_owner_)
         channels_.printf_event_owner_=this;
 }
@@ -93,7 +96,7 @@ SpuPrintfEventHost::~SpuPrintfEventHost(){
     if(channels_.printf_event_owner_==this)channels_.printf_event_owner_=nullptr;
 }
 bool SpuPrintfEventHost::attachment_fields_valid() const noexcept {
-    return attachment_.thread_id&&attachment_.queue_id&&attachment_.port==1&&
+    return output_&&attachment_.thread_id&&attachment_.queue_id&&attachment_.port==1&&
            channels_.owns_spu(spu_)&&spu_.local.size()==Spu::local_size&&
            channels_.inbound_capacity()&&channels_.outbound_capacity()&&
            channels_.interrupt_outbound_capacity();
@@ -212,7 +215,7 @@ SpuPrintfEventStatus SpuPrintfEventHost::dispatch_event() noexcept {
     // byte count, not the format length or a guessed success response.
     const auto status=channels_.host_write_inbound(stage_size_);
     assert(status==InboundWriteStatus::accepted);(void)status;
-    std::copy_n(stage_.begin(),stage_size_,output_.begin()+output_size_);
+    std::copy_n(stage_.begin(),stage_size_,output_.get()+output_size_);
     output_size_+=stage_size_;pending_.reset();
     return S::dispatched;
 }

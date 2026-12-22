@@ -30,6 +30,8 @@ struct RsxPointDraw {
     std::uint32_t first,count;
     std::array<std::span<const std::uint8_t>,16> attributes{};
     std::span<const std::uint8_t> fragment_code;
+    // Host-admitted second original buffer; default remains first/owned.
+    bool second_original_buffer=false;
 };
 
 // Called only after the whole bounded batch has validated. The target spans

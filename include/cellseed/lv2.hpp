@@ -42,6 +42,16 @@ struct GcmTileInfoState {
     std::uint64_t requests=0,bind_requests=0;
     bool operator==(const GcmTileInfoState&) const = default;
 };
+// Guest function descriptor snapshot, never a host function or invocation.
+struct GcmFlipHandlerRegistration {
+    std::uint32_t descriptor,entry,toc;
+    bool operator==(const GcmFlipHandlerRegistration&) const = default;
+};
+struct GcmFlipHandlerState {
+    std::optional<GcmFlipHandlerRegistration> handler;
+    std::uint64_t initial_toc=0,registrations=0,unregistrations=0;
+    bool operator==(const GcmFlipHandlerState&) const = default;
+};
 // A deliberately virtual display configuration, not host monitor state or
 // evidence of a rendered frame. The profile admits only primary output 0.
 struct VirtualVideoState {
@@ -107,6 +117,7 @@ struct RsxExperimentalPolygonCallbacks {
 };
 struct RsxDrawPrefixState {
     std::uint32_t committed=0,verified_prefix_draws=0,uncalibrated_draw_mask=0;
+    std::uint32_t display_buffer_index=0;
     std::array<std::uint32_t,14> begin{},end{},mode{};
     std::array<RsxDrawQuality,14> scope_quality{};
     RsxPrefixMode reference_mode=RsxPrefixMode::exact_only;
@@ -125,7 +136,10 @@ struct RsxExperimentalHeadlessFrame {
 struct RsxExperimentalHeadlessFlipState {
     static constexpr std::uint32_t width=1280,height=720,bytes=width*height*4;
     std::optional<RsxExperimentalHeadlessFrame> pending,front;
-    std::vector<std::uint8_t> reserved_pixels,front_pixels;
+    std::vector<std::uint8_t> reserved_pixels,front_pixels,second_pixels;
+    bool two_frames=false;
+    std::uint64_t label_releases=0,label_acquires=0;
+    std::optional<RsxDrawPrefixState> first_surface_quality;
     std::uint64_t submitted=0,completed=0;
     std::uint64_t virtual_sleep_requests=0,virtual_sleep_completions=0;
 };
@@ -214,6 +228,9 @@ struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
     std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0,cancels=0;
 };
+struct PpuMutexMultiStats {
+    std::uint64_t peak_waiters=0,partial_transfers=0,last_owner=0,last_woken=0,last_remaining=0;
+};
 struct PpuPairMutexStats {
     std::uint64_t creates=0,locks=0,unlocks=0,destroys=0,enqueued=0,transfers=0,timeouts=0,deadlocks=0,owner_errors=0,reaped=0;
 };
@@ -222,6 +239,9 @@ struct PpuPairFlagStats {
 };
 struct PpuSleepStats {
     std::uint64_t enqueued=0,completed=0,immediate=0,last_caller=0,last_seconds=0,last_deadline=0;
+};
+struct PpuJoinableWaveStats {
+    std::uint64_t creates=0,joined=0,retired=0,id=0,slot=0,exit_value=0;
 };
 struct PpuDetachedReuseStats {
     std::uint64_t creates=0,reaped=0,retired=0,last_id=0,last_reaped_id=0,last_slot=0,last_reaped_slot=0;
@@ -236,7 +256,7 @@ struct PpuCreateProbe {
     std::uint64_t caller,id_out,descriptor,argument,priority,stack_bytes,flags,name;
 };
 struct PpuThreadPairStats {
-    std::uint64_t main_retired=0,worker_retired=0,creates=0,joins=0,blocked_joins=0,exits=0,identities=0,nested_retired=0,sibling_retired=0,third_sibling_retired=0,fourth_sibling_retired=0,fifth_sibling_retired=0,detached_second_retired=0,detached_third_retired=0,detached_fourth_retired=0,last_context=0;
+    std::uint64_t main_retired=0,worker_retired=0,creates=0,joins=0,blocked_joins=0,exits=0,identities=0,nested_retired=0,sibling_retired=0,third_sibling_retired=0,fourth_sibling_retired=0,fifth_sibling_retired=0,detached_second_retired=0,detached_third_retired=0,detached_fourth_retired=0,wave_tail_retired=0,last_context=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -294,7 +314,8 @@ private:
     std::optional<GcmDebugOutputState> gcm_debug_output_;
     bool gcm_tiled_pitch_enabled_=false;
     std::optional<GcmTileInfoState> gcm_tile_info_;
-    bool gcm_bind_tile_enabled_=false;
+    bool gcm_bind_tile_enabled_=false,gcm_depth_tile_metadata_enabled_=false;
+    std::optional<GcmFlipHandlerState> gcm_flip_handler_;
     std::optional<RsxRasterState> rsx_raster_state_;
     std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
@@ -317,6 +338,7 @@ private:
     [[nodiscard]] Stop sysutil_registry_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop display_setup_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop virtual_video_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_flip_handler_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_bind_tile_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_tile_info_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_tiled_pitch_import(Ppu&,Memory&) noexcept;
@@ -355,15 +377,15 @@ private:
             Ppu cpu{};Child state=Child::absent;
             std::size_t parent=0;
             std::uint64_t exit_value=0,tid=0,creator_id=0;
-            bool tls_released=false,detached=false;
+            bool tls_released=false,detached=false,wave_joinable=false;
             std::uint32_t priority=0;
         };
-        std::array<ChildSlot,9> children{};
+        std::array<ChildSlot,10> children{};
         struct JoinWait {std::size_t target;std::uint64_t out,pc;};
-        std::array<std::optional<JoinWait>,10> joins{};
+        std::array<std::optional<JoinWait>,11> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
-        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false;
+        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false;
         [[nodiscard]] static constexpr std::uint64_t original_id(std::size_t i) noexcept {
             return i?0x1000001ull+i:main_thread_id;
         }
@@ -393,21 +415,24 @@ private:
         };
         // One wait belongs to exactly one context and can be completed only
         // by a real set/cancel/finite virtual deadline in the same process.
-        std::array<std::optional<FlagWait>,10> flag_waits{};
+        std::array<std::optional<FlagWait>,11> flag_waits{};
         PpuPairFlagStats flag_stats{};
         std::uint64_t flag_sequence=0;
         struct MutexWait {
-            std::uint64_t control,queue_id,owner,pc,timeout;
+            std::uint64_t control,queue_id,owner,pc,timeout,sequence;
             std::optional<std::uint64_t> deadline;
         };
-        std::array<std::optional<MutexWait>,10> mutex_waits{};
+        std::array<std::optional<MutexWait>,11> mutex_waits{};
         PpuPairMutexStats mutex_stats{};
+        PpuMutexMultiStats multi_mutex_stats{};
+        std::uint64_t mutex_sequence=0;
         struct SleepWait {std::uint64_t pc,seconds,deadline;};
-        std::array<std::optional<SleepWait>,10> sleep_waits{};
+        std::array<std::optional<SleepWait>,11> sleep_waits{};
         PpuSleepStats sleep_stats{};
         PpuThreadExitStats exit_stats{};
         PpuZombieStats zombie_stats{};
         PpuDetachedReuseStats reuse_stats{};
+        PpuJoinableWaveStats wave_stats{};
         static constexpr std::uint64_t reuse_limit=4;
         PpuThreadPairStats stats{};
         std::optional<PpuCreateProbe> last_create,last_accepted;
@@ -492,8 +517,28 @@ public:
         if(!enable_thread_detached_trio())return false;
         thread_pair_->context_limit=10;return true;
     }
+    [[nodiscard]] bool enable_thread_joinable_wave() noexcept {
+        if(!enable_thread_detached_quartet())return false;
+        thread_pair_->context_limit=11;thread_pair_->joinable_wave=true;return true;
+    }
     [[nodiscard]] bool thread_pair_detached_quartet_enabled() const noexcept {
-        return thread_pair_&&thread_pair_->context_limit==10;
+        return thread_pair_&&thread_pair_->context_limit>=10;
+    }
+    [[nodiscard]] bool enable_thread_multi_mutex() noexcept {
+        if(!enable_thread_joinable_wave())return false;
+        thread_pair_->multi_mutex=true;return true;
+    }
+    [[nodiscard]] const PpuMutexMultiStats* thread_pair_multi_mutex_stats() const noexcept {
+        return thread_pair_&&thread_pair_->multi_mutex?&thread_pair_->multi_mutex_stats:nullptr;
+    }
+    [[nodiscard]] const PpuJoinableWaveStats* thread_pair_wave_stats() const noexcept {
+        return thread_pair_&&thread_pair_->joinable_wave?&thread_pair_->wave_stats:nullptr;
+    }
+    [[nodiscard]] bool thread_pair_wave_live() const noexcept {
+        if(!thread_pair_ || !thread_pair_->joinable_wave)return false;
+        const auto& q=*thread_pair_;
+        for(std::size_t i=1;i<q.context_limit;++i)if(q.children[i-1].wave_joinable&&q.live(i))return true;
+        return false;
     }
     [[nodiscard]] bool thread_pair_detached_trio_enabled() const noexcept {
         return thread_pair_&&thread_pair_->context_limit>=9;
@@ -667,6 +712,16 @@ public:
         if(!enable_flip_waiting())return false;
         flip_append_.emplace();return true;
     }
+    // Explicit capture-only profile: depth/stencil compression tag metadata
+    // must not coexist with any surface/raster/shader/renderer profile.
+    bool enable_gcm_flip_handler() noexcept {
+        if(!enable_gcm_depth_tile_metadata())return false;
+        gcm_flip_handler_.emplace();return true;
+    }
+    bool enable_gcm_depth_tile_metadata() noexcept {
+        if(rsx_raster_state_ || !enable_gcm_bind_tile())return false;
+        gcm_depth_tile_metadata_enabled_=true;return true;
+    }
     bool enable_gcm_bind_tile() noexcept {
         if(!enable_gcm_tile_info())return false;
         gcm_bind_tile_enabled_=true;return true;
@@ -684,7 +739,7 @@ public:
         gcm_debug_output_.emplace();return true;
     }
     bool enable_rsx_raster_state() noexcept {
-        if(!enable_flip_append())return false;
+        if(gcm_depth_tile_metadata_enabled_ || !enable_flip_append())return false;
         rsx_raster_state_.emplace();return true;
     }
     bool enable_rsx_transform_state() noexcept {
@@ -760,6 +815,18 @@ public:
         if(!enable_rsx_experimental_smooth_prefix(exact,experimental))return false;
         experimental_prefix_flip_.emplace(std::move(flip));return true;
     }
+    // Separate bounded two-frame opt-in, retaining the one-shot API.
+    bool enable_rsx_experimental_two_frame_prefix(const std::array<RsxPointRenderer,10>& exact,
+                                                   RsxExperimentalPolygonCallbacks experimental) {
+        if(!experimental.smooth || !experimental.points || !experimental.line || !experimental.stipple)return false;
+        RsxExperimentalHeadlessFlipState flip;
+        try{flip.reserved_pixels.resize(RsxExperimentalHeadlessFlipState::bytes);
+            flip.second_pixels.resize(RsxExperimentalHeadlessFlipState::bytes);}
+        catch(const std::bad_alloc&){return false;}
+        if(!enable_rsx_experimental_smooth_prefix(exact,experimental))return false;
+        flip.two_frames=true;
+        experimental_prefix_flip_.emplace(std::move(flip));return true;
+    }
     [[nodiscard]] bool latch_experimental_prefix_flip(Memory&) noexcept;
     [[nodiscard]] const auto& experimental_prefix_flip() const noexcept {return experimental_prefix_flip_;}
     [[nodiscard]] const auto& rsx_draw_prefix() const noexcept {return rsx_draw_prefix_;}
@@ -779,6 +846,7 @@ public:
     [[nodiscard]] const auto& sysutil_registry() const noexcept {return sysutil_registry_;}
     [[nodiscard]] const auto& display_setup() const noexcept {return display_setup_;}
     [[nodiscard]] const auto& virtual_video() const noexcept {return virtual_video_;}
+    [[nodiscard]] const auto& gcm_flip_handler() const noexcept {return gcm_flip_handler_;}
     [[nodiscard]] const auto& gcm_tile_info() const noexcept {return gcm_tile_info_;}
     [[nodiscard]] const auto& gcm_debug_output() const noexcept {return gcm_debug_output_;}
     [[nodiscard]] const auto& gcm_first_segment() const noexcept {return gcm_first_segment_;}

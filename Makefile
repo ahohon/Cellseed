@@ -1639,7 +1639,7 @@ $(BUILD)/primitives_experimental_prefix: tests/optional/primitives_experimental_
 .PHONY: test-public-experimental-ideal-smooth-prefix
 test-public-experimental-ideal-smooth-prefix: $(BUILD)/primitives_experimental_prefix
 	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34","77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5","01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f","82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc","57563a6addd0ac937e903b6af6cd3f4ff2bd150d7f6fdf5b4fd9d630035d72e6","2cff5f745892e4ccae2e2fafc04811ae22c5c22a7fee5ff6ff0d4763d02b6d80","f2a5133e3ef3f3cf1725f5a84fbda2b413765b24cce0c35a043fa5f4d0c53abf","c2e93314366ff453a87f7668ff11da51607912abe7223f8b1154430a6dd02079","360ca052bc9d5d97a94d138e44d55ecdc5690237cd2aefe14a092c1298e97f21"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)"
-	$(BUILD)/primitives_experimental_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)" $(if $(filter 1,$(PREFIX_EXPERIMENTAL_HEADLESS)),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--headless-flip-subset,--headless-flip),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset))
+	$(BUILD)/primitives_experimental_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)" $(if $(filter 1,$(PREFIX_TWO_FRAME)),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--two-frame-subset,--two-frame),$(if $(filter 1,$(PREFIX_EXPERIMENTAL_HEADLESS)),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--headless-flip-subset,--headless-flip),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset)))
 
 
 $(BUILD)/inspect_public_spu_printf_sink_058: tools/inspect_public_spu_printf_sink_058.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
@@ -1791,3 +1791,74 @@ test-public-static1-bind-tile: test-gcm-bind-tile test-public-static1-tile-info
 .PHONY: test-public-experimental-headless-flip
 test-public-experimental-headless-flip: PREFIX_EXPERIMENTAL_HEADLESS=1
 test-public-experimental-headless-flip: test-public-experimental-ideal-smooth-prefix
+
+
+.PHONY: test-public-joinable-wave test-lv2-joinable-wave
+test: test-lv2-joinable-wave
+$(BUILD)/inspect_public_joinable_wave: tools/inspect_public_joinable_wave.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-joinable-wave: $(APP) $(BUILD)/inspect_public_joinable_wave
+	$(PYTHON) -B tools/verify_public_joinable_wave.py $(APP) $(BUILD)/inspect_public_joinable_wave "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_joinable_wave_tests: tests/lv2_joinable_wave_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-joinable-wave: $(APP) $(BUILD)/lv2_joinable_wave_tests
+	$(PYTHON) -B tests/test_lv2_joinable_wave.py $(APP) $(BUILD)/lv2_joinable_wave_tests
+
+
+$(BUILD)/inspect_public_spu_fesd_negative_snan_063: tools/inspect_public_spu_fesd_negative_snan_063.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fesd-negative-snan-063
+test: test-spu-fesd-negative-snan-063
+test-spu-fesd-negative-snan-063: $(BUILD)/spu_fesd_negative_snan_063_driver
+	$(PYTHON) tests/test_spu_fesd_negative_snan_063.py $(BUILD)/spu_fesd_negative_snan_063_driver
+$(BUILD)/spu_fesd_negative_snan_063_driver: tests/spu_fesd_negative_snan_063_driver.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_public_spu_printf_sink_064: tools/inspect_public_spu_printf_sink_064.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-printf-sink-064
+test: test-spu-printf-sink-064
+test-spu-printf-sink-064: $(BUILD)/spu_printf_event_053
+	$(BUILD)/spu_printf_event_053 --large-sink
+
+
+.PHONY: test-gcm-depth-tile-metadata
+$(BUILD)/gcm_depth_tile_metadata_tests: tests/gcm_depth_tile_metadata_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-depth-tile-metadata: $(BUILD)/gcm_depth_tile_metadata_tests
+	$(PYTHON) tests/gcm_depth_tile_metadata.py $(BUILD)/gcm_depth_tile_metadata_tests
+test: test-gcm-depth-tile-metadata
+.PHONY: test-public-static1-depth-tile-metadata
+test-public-static1-depth-tile-metadata: test-gcm-depth-tile-metadata test-public-static1-bind-tile
+	$(PYTHON) tests/optional/static1_depth_tile_metadata.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+
+
+.PHONY: test-gcm-flip-handler
+$(BUILD)/gcm_flip_handler_tests: tests/gcm_flip_handler_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-flip-handler: $(BUILD)/gcm_flip_handler_tests
+	$(PYTHON) tests/gcm_flip_handler.py $(BUILD)/gcm_flip_handler_tests
+test: test-gcm-flip-handler
+.PHONY: test-public-static1-flip-handler
+test-public-static1-flip-handler: test-gcm-flip-handler test-public-static1-depth-tile-metadata
+	$(PYTHON) tests/optional/static1_flip_handler.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+
+
+.PHONY: test-public-multi-mutex test-lv2-multi-mutex
+test: test-lv2-multi-mutex
+$(BUILD)/inspect_public_multi_mutex: tools/inspect_public_multi_mutex.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-multi-mutex: $(APP) $(BUILD)/inspect_public_multi_mutex
+	$(PYTHON) -B tools/verify_public_multi_mutex.py $(APP) $(BUILD)/inspect_public_multi_mutex "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_multi_mutex_tests: tests/lv2_multi_mutex_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-multi-mutex: $(APP) $(BUILD)/lv2_multi_mutex_tests
+	$(PYTHON) -B tests/test_lv2_multi_mutex.py $(APP) $(BUILD)/lv2_multi_mutex_tests
+
+
+.PHONY: test-public-experimental-two-frame
+test-public-experimental-two-frame: PREFIX_TWO_FRAME=1
+test-public-experimental-two-frame: test-public-experimental-ideal-smooth-prefix

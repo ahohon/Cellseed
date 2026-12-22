@@ -192,10 +192,10 @@ void output_capacity(){
     f.prepare(line);f.at_capture();auto before=Snapshot(f);
     REQUIRE(f.host.capture_arguments()==S::no_capacity);before.same(f);
 }
-void extended_sink_capacity(){
+void bounded_sink_capacity(SpuPrintfSinkProfile profile,unsigned capacity){
     // Explicit owner can choose the larger finite sink; normal Fixture
-    // remains 8192. Two separately owned runs prove refusal at 65535
-    // and exact fill plus refusal at 65536 without changing a pending call.
+    // remains 8192. Two separately owned runs prove refusal just below
+    // selected capacity and exact fill plus refusal without changing a pending call.
     auto emit=[](Fixture& f,std::string_view text){
         f.prepare(text);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
         REQUIRE(f.channels.host_set_class2_mailbox_mask(true));
@@ -206,12 +206,13 @@ void extended_sink_capacity(){
     };
     const std::string line(255,'z');
     for(bool full:{false,true}){
-        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::extended_64k);
-        REQUIRE(f.host.sink_capacity()==65536&&f.host.attached());
-        for(unsigned n=0;n<257;++n)emit(f,line);
-        REQUIRE(f.host.output().size()==65535&&bytes(f.host)==std::string(65535,'z'));
-        if(full){emit(f,"x");REQUIRE(f.host.output().size()==65536&&bytes(f.host)==std::string(65535,'z')+"x");}
-        f.prepare(full?"x":"xx");f.at_capture();auto before=Snapshot(f);
+        Fixture f(4,{0xabc,0x765,1},profile);
+        REQUIRE(f.host.sink_capacity()==capacity&&f.host.attached());
+        const auto whole=capacity/255u, used=whole*255u, tail=capacity-used;
+        for(unsigned n=0;n<whole;++n)emit(f,line);
+        REQUIRE(f.host.output().size()==used&&bytes(f.host)==std::string(used,'z'));
+        if(full){const std::string last(tail,'x');emit(f,last);REQUIRE(f.host.output().size()==capacity&&bytes(f.host)==std::string(used,'z')+last);}
+        f.prepare(std::string(full?1u:tail+1u,'x'));f.at_capture();auto before=Snapshot(f);
         REQUIRE(f.host.capture_arguments()==S::no_capacity);before.same(f);
         REQUIRE(f.channels.run(1).reason==Stop::channel_wait&&f.host.capture_arguments()==S::no_capacity);before.same(f);
     }
@@ -219,8 +220,13 @@ void extended_sink_capacity(){
 }
 int main(int argc,char** argv)try{
     if(argc==2&&std::string_view(argv[1])=="--extended-sink"){
-        extended_sink_capacity();
+        bounded_sink_capacity(SpuPrintfSinkProfile::extended_64k,65536);
         std::cout<<"SPU owned extended sink: exact 65536/65536 bytes, atomic refusals before/at cap, default8192 unchanged\n";
+        return 0;
+    }
+    if(argc==2&&std::string_view(argv[1])=="--large-sink"){
+        bounded_sink_capacity(SpuPrintfSinkProfile::extended_256k,262144);
+        std::cout<<"SPU owned large sink: exact 262144/262144 bytes, atomic refusals before/at cap, default8192 and medium65536 unchanged\n";
         return 0;
     }
     REQUIRE(argc==1);

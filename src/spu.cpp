@@ -411,7 +411,8 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                     // Ignore the right source words, even arbitrary raw bits.
                     const auto raw=gpr[ra][2*i];
                     auto value=spu_fp::extend_single(raw);
-                    const bool negative_canonical=fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan_and_negative_quiet;
+                    const bool negative_signaling=fesd_nan_profile_==SpuFesdNanProfile::canonicalize_all_nan;
+                    const bool negative_canonical=negative_signaling||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan_and_negative_quiet;
                     const bool negative_payload=negative_canonical||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan_and_negative_quiet_payload;
                     const bool experimental=negative_payload||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan;
                     if(!value&&(experimental||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_quiet_nan)&&
@@ -419,7 +420,8 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                         (negative_payload&&spu_fp::is_negative_noncanonical_quiet_nan(raw)))){
                         value=0x7ff8'0000'0000'0000ull;
                         status[i+1]|=0x0200u; // sticky nonpropagated NaN, ISA §9.3
-                    }else if(!value&&experimental&&spu_fp::is_positive_signaling_nan(raw)){
+                    }else if(!value&&experimental&&(spu_fp::is_positive_signaling_nan(raw)||
+                              (negative_signaling&&spu_fp::is_negative_signaling_nan(raw)))){
                         value=0x7ff8'0000'0000'0000ull;
                         status[i+1]|=0x0600u; // INV and nonpropagated NAN, ISA §§9.2–9.3
                     }else if(!value&&negative_canonical&&raw==0xffc00000u){

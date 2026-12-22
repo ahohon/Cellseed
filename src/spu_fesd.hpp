@@ -4,7 +4,7 @@
 
 namespace cellseed::spu_fp {
 // Choose default QNaN only under the explicit implementation policy.
-// Negative signaling NaNs and denormals remain refused.
+// Denormals remain outside these selected NaN policies.
 constexpr bool is_positive_noncanonical_quiet_nan(std::uint32_t bits) noexcept {
     return bits>0x7fc00000u && bits<=0x7fffffffu;
 }
@@ -13,6 +13,9 @@ constexpr bool is_positive_signaling_nan(std::uint32_t bits) noexcept {
 }
 constexpr bool is_negative_noncanonical_quiet_nan(std::uint32_t bits) noexcept {
     return bits>0xffc00000u;
+}
+constexpr bool is_negative_signaling_nan(std::uint32_t bits) noexcept {
+    return bits>0xff800000u&&bits<0xffc00000u;
 }
 // IBM SPU ISA 1.2 §§9.2,9.2.1, p225: exact IEEE binary32 widening.
 // Only signed normals/zeros/infinities and positive canonical quiet NaN.

@@ -32,6 +32,7 @@ struct PrxImport {
     [[nodiscard]] bool gcm_first_segment() const noexcept {
         return library=="cellGcmSys" && (nid==0x15bae46b || nid==0x21ac3697 || nid==0xa547adde || nid==0xe315a0b2);
     }
+    [[nodiscard]] bool gcm_flip_handler() const noexcept {return library=="cellGcmSys" && nid==0xa41ef7e8;}
     [[nodiscard]] bool gcm_bind_tile() const noexcept {return library=="cellGcmSys" && nid==0x4524cccd;}
     [[nodiscard]] bool gcm_tile_info() const noexcept {return library=="cellGcmSys" && nid==0xbd100dbc;}
     [[nodiscard]] bool gcm_tiled_pitch() const noexcept {return library=="cellGcmSys" && nid==0x055bd74d;}

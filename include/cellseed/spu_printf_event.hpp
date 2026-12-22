@@ -1,6 +1,7 @@
 #pragma once
 #include "cellseed/mfc.hpp"
 #include <array>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -18,7 +19,7 @@ struct OwnedSpuPrintfEvent {
     bool operator==(const OwnedSpuPrintfEvent&) const = default;
 };
 // Caller-selected finite byte sink; guest cannot change this policy.
-enum class SpuPrintfSinkProfile { standard_8k, extended_64k };
+enum class SpuPrintfSinkProfile { standard_8k, extended_64k, extended_256k };
 enum class SpuPrintfEventStatus {
     captured, accepted, dispatched, bad_attachment, busy, no_event, wrong_phase,
     mailbox_state, bad_port, bad_ls_span, unsupported_format,
@@ -33,7 +34,7 @@ enum class SpuPrintfEventStatus {
 // second RDCH wait (actual produced byte count). No automatic guest
 // execution or host format-string evaluation.
 class SpuPrintfEventHost {
-    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,max_sink_limit_=65536;
+    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,medium_sink_limit_=65536,max_sink_limit_=262144;
     Spu& spu_;
     MfcChannels& channels_;
     OwnedSpuPrintfAttachment attachment_;
@@ -45,7 +46,8 @@ class SpuPrintfEventHost {
     std::array<std::uint8_t,argument_bytes_> argument_snapshot_{};
     std::array<std::uint8_t,format_limit_> format_snapshot_{};
     std::array<std::uint8_t,stage_limit_> stage_{};
-    std::array<std::uint8_t,max_sink_limit_> output_{};
+    // One fixed allocation chosen at construction, no resize or growth.
+    std::unique_ptr<std::uint8_t[]> output_;
     [[nodiscard]] bool attachment_fields_valid() const noexcept;
     [[nodiscard]] bool attachment_valid() const noexcept;
     [[nodiscard]] bool record_unchanged() const noexcept;
@@ -62,7 +64,7 @@ public:
     [[nodiscard]] SpuPrintfEventStatus dispatch_event() noexcept;
     [[nodiscard]] const std::optional<OwnedSpuPrintfEvent>& pending_event() const noexcept {return pending_;}
     [[nodiscard]] std::span<const std::uint8_t> output() const noexcept {
-        return {output_.data(),output_size_};
+        return {output_.get(),output_size_};
     }
 };
 } // namespace cellseed

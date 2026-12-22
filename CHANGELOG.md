@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.56
+
+- Two genuine original headless flips, 28 draws, real semaphore label release/acquire, second DONE at26,878 retired. Separate A0/A1, preserved sticky experimental quality and third publication refusal. 178,053,113 normal checks; no physical present/FPS.
+- Real joinable wave and multiwait lwmutex; first full original event-flag TTY 2,790/2,790 exact at251,991 retired; actual #988 refusal, no successful process exit.
+- Explicit negative signaling QNaN and 256KiB fixed sink, strict/default preserved. ALU4,164/262,086 and FPU4,209/262,116 bytes exact both historic/current public refs, bounded cap refusal.
+- Explicit compressed-depth metadata and validated real flip-handler descriptor; original static1 attempted 636B FIFO capture, actual full shader and vertex bytes, GET unchanged, no render.
+- Integrated Linux Release and 596/596 Linux QA passed, alongside merged original CPU and two-frame graphics proofs and independent targeted ASan/UBSan; Windows native and CI validation tracked separately.
+
 ## 0.55
 
 - First actual experimental headless flip: original primitives14 → flip id0 → WAITING/explicit host latch/virtual 300us wait → actual DONE at 22,681 retired. 1280x720 latched front, 182,663 lit pixels, quality taint0x400; 210,311,145 normal checks, focused ASan/UBSan127,365,510 checks, next publication refused. Static viewer on Windows verified raw hash and closed normally; no live present or FPS.
 - Four detached worker slots and bounded fresh-ID reuse; 18,106+19,843+45,544+39,785 checks. Actual public event flag 242,433 retired, exact2,535/2,790 bytes, real waiters, next joinable request.
 - Strict/experimental ADDX, actual ALU 1,092 calls/65,478 bytes against modern/historical refs. Explicit negative payload/sign-only QNaN FESD, actual FPU549/32,391 bytes, true next negative signaling refusal.
 - Actual static1 tiled pitch, uncompressed tile descriptor/bind; 196,650+581+140 checks, next compression9, original 30,451 retired/84 imports, FIFO empty.
-- Integrated Linux Release, 566/566 Linux QA, merged headless and CPU/SPU/static1 original proofs and targeted ASan/UBSan passed; native Windows and CI tracked separately.
+- Integrated Linux Release, 566/566 Linux QA, merged headless and CPU/SPU/static1 original proofs and targeted ASan/UBSan passed; native Windows QA 566/566, all seven diagnostics and both GitHub Actions passed at `7f54769`.
 
 ## 0.54
 

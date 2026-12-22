@@ -76,7 +76,9 @@ void prepare_oracle(char** argv){
     merge(10,smooth,depth); // independent rational ideal area-integral oracle, not physical PS3
     for(unsigned scope=11;scope<14;++scope)merge(scope,read_file(argv[scope+1]));
 }
-void check_quality(const RsxDrawPrefixState& q,unsigned n,bool experimental){
+void check_quality(const RsxDrawPrefixState& q,unsigned n,bool experimental,bool second=false){
+    CHECK(q.display_buffer_index==unsigned(second));
+    const auto delta=second?0x564u:0u;
     CHECK(q.committed==n && q.verified_prefix_draws==std::min(n,10u));
     CHECK(q.reference_mode==(experimental?RsxPrefixMode::experimental_ideal_smooth:RsxPrefixMode::exact_only));
     const bool taint=n>10;
@@ -84,9 +86,9 @@ void check_quality(const RsxDrawPrefixState& q,unsigned n,bool experimental){
     CHECK(q.surface_quality==(taint?RsxDrawQuality::uncalibrated_ideal_smooth:n?RsxDrawQuality::verified_host_reference:RsxDrawQuality::uncommitted));
     CHECK(q.experimental_model==(taint?RsxExperimentalModel::ideal_area_integral_smooth_polygon_v1:RsxExperimentalModel::none));
     CHECK(q.first_uncalibrated_ordinal==(taint?std::optional<std::uint32_t>{10}:std::nullopt));
-    CHECK(q.first_uncalibrated_begin_io==(taint?std::optional<std::uint32_t>{0x1408}:std::nullopt));
+    CHECK(q.first_uncalibrated_begin_io==(taint?std::optional<std::uint32_t>{0x1408u+delta}:std::nullopt));
     for(unsigned i=0;i<14;++i){
-        if(i<n){CHECK(q.begin[i]==begins[i] && q.end[i]==ends[i] && q.mode[i]==modes[i]);
+        if(i<n){CHECK(q.begin[i]==begins[i]+delta && q.end[i]==ends[i]+delta && q.mode[i]==modes[i]);
             CHECK(q.scope_quality[i]==(i==10?RsxDrawQuality::uncalibrated_ideal_smooth:RsxDrawQuality::verified_host_reference));}
         else{CHECK(q.begin[i]==0 && q.end[i]==0 && q.mode[i]==0 && q.scope_quality[i]==RsxDrawQuality::uncommitted);}
     }
@@ -366,11 +368,171 @@ void run_headless_suite(const std::vector<std::uint8_t>& b,bool subset){
     }
     std::cout<<"experimental headless actual A/Z/front/quality/status checks="<<checks<<"; no physical present/IRQ/FPS\n";
 }
+enum class TwoFault { none, offset, acquire, label, buffer, id, smooth, latch_backing };
+bool refuse_second_smooth(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
+    CHECK(render_rsx_polygon_smooth_experimental(d,a,z));
+    if(!d.second_original_buffer)return true;
+    a[0]^=255;z[0]^=255;return false;
+}
+void verify_two_pixels(const Memory& m,unsigned n,const std::vector<std::uint8_t>& front,bool second){
+    constexpr U a0=0xc0000000,a1=0xc0384000,z=0xc0708000;
+    CHECK(front.size()==words*4);
+    unsigned lit=0;
+    for(U i=0;i<words;++i){
+        const auto pixel=oracle[static_cast<std::size_t>(i)];
+        const auto full=pixel.first<14?pixel.color:clear_a;
+        const auto a=pixel.first<n?pixel.color:clear_a;
+        CHECK(m.read(a0+i*4,4)==full);
+        CHECK(m.read((second?a1:a0)+i*4,4)==a);
+        CHECK(m.read(z+i*4,4)==(pixel.first<n?0u:clear_z));
+        std::uint32_t f=0;for(unsigned b=0;b<4;++b)f=(f<<8)|front[4*i+b];
+        CHECK(f==full);lit+=pixel.first<n;
+    }
+    CHECK(lit==lit_counts[n-1]);
+}
+void run_two(const std::vector<std::uint8_t>& b,TwoFault fault,bool capture){
+    Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e && e.tls);
+    Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[7]=CellTls::thread;
+    p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;
+    Lv2Process proc(e.tls);CHECK(proc.enable_rsx_experimental_two_frame_prefix(exact_callbacks,
+        {fault==TwoFault::smooth?refuse_second_smooth:experimental_callbacks[0],experimental_callbacks[1],experimental_callbacks[2],experimental_callbacks[3]}));
+    CHECK(proc.imports().bind(b,m,true).empty());CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;p.gpr[12]=0x100000;
+    const std::array<std::string_view,1> args{"primitives.ppu.elf"};CHECK(install_entry_arguments(p,m,args,{}));
+    constexpr U label=Memory::rsx_context_base+2*Memory::rsx_device_bytes+0x10;
+    auto& h=*proc.experimental_prefix_flip();
+    CHECK(h.two_frames && h.second_pixels.size()==words*4);
+    U total=0;Lv2Result r{};bool first_done=false,second_done=false,edited=false,descriptor_changed=false;
+    unsigned seen=0;std::vector<std::uint8_t> first_front;std::vector<std::uint32_t> initial_a1;
+    std::optional<RsxDrawPrefixState> first_quality;
+    while(total<100000){
+        if(fault==TwoFault::buffer && !descriptor_changed)if(const auto* imp=proc.imports().at_trap(p.pc);
+            imp && imp->library=="cellGcmSys" && imp->nid==0xa53d12ae && p.gpr[3]==1){
+            CHECK(p.gpr[4]==0x384000 && p.gpr[5]==5120 && p.gpr[6]==1280);p.gpr[6]=1279;descriptor_changed=true;
+        }
+        if(first_done && !edited && p.pc==0x13dc0 && m.read(0x60100040,4)==0x1554){
+            CHECK(m.read(0x60100044,4)==0x1554 && h.front && h.front->selected.id==0 && !h.pending);
+            initial_a1.reserve(words);
+            for(U i=0;i<words;++i)initial_a1.push_back(static_cast<std::uint32_t>(m.read(0xc0384000+i*4,4)));
+            for(unsigned k=0;k<16;k+=4)CHECK(m.read(label+k,4)==0);
+            if(fault==TwoFault::offset){CHECK(m.read(0x301016d0,4)==0x10);m.write(0x301016d0,4,0x20);}
+            if(fault==TwoFault::acquire){CHECK(m.read(0x301016d8,4)==0);m.write(0x301016d8,4,1);}
+            if(fault==TwoFault::label)m.write(label,4,1);
+            if(fault==TwoFault::id){CHECK(m.read(0x30101ab4,4)==1);m.write(0x30101ab4,4,0);}
+            edited=true;
+        }
+        r=proc.run(p,m,1);total+=r.cpu.retired;
+        if(h.pending && h.submitted==1 && proc.flip_waiting()->waiting_queries==1 && h.completed==0){
+            CHECK(total==22639 && p.gpr[3]==1 && h.pending->selected.id==0 && h.label_releases==0);
+            CHECK(m.read(label,4)!=0 && !h.front);
+            CHECK(proc.latch_experimental_prefix_flip(m));
+            CHECK(h.completed==1 && h.label_releases==1 && h.label_acquires==0 && h.front && h.front->selected.id==0);
+            for(unsigned k=0;k<16;k+=4)CHECK(m.read(label+k,4)==0);
+            first_front=h.front_pixels;first_quality=h.front->quality;
+            check_quality(*first_quality,14,true);
+            verify_two_pixels(m,14,first_front,false);
+        }
+        if(r.cpu.reason==Stop::timer_wait){
+            CHECK(r.syscall==141 && p.gpr[3]==300 && h.completed==1 && !first_done);
+            CHECK(!proc.advance_to(301) && proc.advance_to(300));continue;
+        }
+        if(!first_done && h.completed==1 && proc.flip_waiting()->completed_queries==1){
+            CHECK(total==22681 && p.gpr[3]==0 && h.virtual_sleep_completions==1);first_done=true;
+        }
+        const auto& q=*proc.rsx_draw_prefix();
+        if(q.display_buffer_index==1 && q.committed>seen){
+            seen=q.committed;CHECK(h.front && h.front->selected.id==0 && h.front->quality==*first_quality);
+            CHECK(h.front_pixels==first_front && h.first_surface_quality==first_quality && h.label_releases==1 && h.label_acquires==1);
+            check_quality(q,seen,true,true);verify_two_pixels(m,seen,first_front,true);
+            CHECK(m.read(0x60100048,4)==UINT32_MAX && m.read(0x60100040,4)==0x1ab8);
+            CHECK(m.read(0x60100044,4)==(h.pending?0x1ab8u:ends[seen-1]+0x564u));
+        }
+        if(h.pending && h.submitted==2){
+            CHECK((fault==TwoFault::none || fault==TwoFault::latch_backing) && seen==14 && total==22820 && h.completed==1);
+            CHECK(h.pending->selected.id==1 && h.pending->selected.descriptor.offset==0x384000 &&
+                h.pending->quality==q && h.pending->queue_io==0x1ab0 && !proc.flip_waiting()->done);
+            CHECK(h.pending->guest_ref==UINT32_MAX && h.pending->guest_put==0x1ab8 && h.pending->guest_get==0x1ab8);
+            CHECK(h.front_pixels==first_front && h.front->selected.id==0);
+            if(fault==TwoFault::latch_backing){
+                const auto pending=*h.pending;CHECK(m.free_rsx_context());
+                CHECK(!proc.latch_experimental_prefix_flip(m) && h.pending && h.pending->quality==pending.quality &&
+                    h.pending->selected.id==1 && h.completed==1 && h.label_releases==1 && h.label_acquires==1 &&
+                    h.front->selected.id==0 && h.front_pixels==first_front && !proc.flip_waiting()->done);
+                verify_two_pixels(m,14,first_front,true);
+                std::cout<<"second latch missing control backing refused, prior front and pending quality preserved\n";return;
+            }
+            CHECK(proc.latch_experimental_prefix_flip(m) && !proc.latch_experimental_prefix_flip(m));
+            CHECK(h.completed==2 && h.label_releases==2 && h.label_acquires==1 &&
+                  h.front->selected.id==1 && h.front->quality==q && h.first_surface_quality==first_quality);
+            verify_two_pixels(m,14,h.front_pixels,true);
+            CHECK(h.front_pixels==first_front); // independent oracle: scene repeats, identity is descriptor.
+            if(capture){
+                std::ofstream a("second-front.argb",std::ios::binary);
+                a.write(reinterpret_cast<const char*>(h.front_pixels.data()),static_cast<std::streamsize>(h.front_pixels.size()));
+                std::ofstream z("second-depth.z24s8",std::ios::binary);
+                for(U i=0;i<words*4;++i){const char v=static_cast<char>(m.read(0xc0708000+i,1));z.write(&v,1);}
+            }
+        }
+        if(!second_done && h.completed==2 && proc.flip_waiting()->completed_queries==2){
+            CHECK(total==26878 && proc.import_calls()==52 && p.gpr[3]==0 && proc.flip_waiting()->done);
+            CHECK(proc.rsx_fifo_stats().publishes==30 && proc.rsx_point_bridge()->committed_draws==28);
+            std::cout<<"two actual guest DONE retired="<<total<<" imports="<<proc.import_calls()<<" two separate headless latches, each mask0x400\n";
+            second_done=true;if(capture)break;
+        }
+        if(r.cpu.reason!=Stop::budget)break;
+    }
+    CHECK(first_done && edited && first_quality);
+    if(fault!=TwoFault::none){
+        CHECK(r.cpu.reason==Stop::model_limit && proc.rsx_state_reject() && h.completed==1 && h.submitted==1 &&
+            !h.pending && h.front->selected.id==0 && h.front->quality==*first_quality && h.front_pixels==first_front && !proc.flip_waiting()->done);
+        const auto& q=*proc.rsx_draw_prefix();
+        if(fault==TwoFault::offset || fault==TwoFault::acquire || fault==TwoFault::label || fault==TwoFault::buffer){
+            CHECK(seen==0 && q==*first_quality && h.label_acquires==0 && !h.first_surface_quality &&
+                m.read(0x60100044,4)==0x1554 && total==22813);
+            verify_two_pixels(m,14,first_front,false);
+            CHECK(initial_a1.size()==words);
+            for(U i=0;i<words;++i)CHECK(m.read(0xc0384000+i*4,4)==initial_a1[i]);
+            if(fault==TwoFault::offset)CHECK(proc.rsx_state_reject()->io==0x16cc);
+            if(fault==TwoFault::acquire || fault==TwoFault::label)CHECK(proc.rsx_state_reject()->io==0x16d4);
+            if(fault==TwoFault::label)CHECK(m.read(label,4)==1);
+            if(fault==TwoFault::buffer)CHECK(descriptor_changed);
+        }else{
+            CHECK(h.label_acquires==1 && h.first_surface_quality==first_quality);
+            CHECK(q.committed==(fault==TwoFault::id?14:10) && q.display_buffer_index==1);
+            CHECK(m.read(0x60100044,4)==(fault==TwoFault::id?0x1aa8:0x194c));
+            check_quality(q,q.committed,true,true);verify_two_pixels(m,q.committed,first_front,true);
+        }
+        CHECK(!proc.latch_experimental_prefix_flip(m));
+        std::cout<<"fault "<<static_cast<unsigned>(fault)<<" rollback GET="<<std::hex<<m.read(0x60100044,4)<<" reject="<<proc.rsx_state_reject()->io<<std::dec<<" first front preserved\n";
+    }else {
+        CHECK(second_done && h.completed==2 && h.submitted==2 && seen==14);
+        if(!capture){
+            CHECK(r.cpu.reason==Stop::model_limit && total==27010 && proc.import_calls()==56 &&
+                proc.rsx_state_reject() && proc.rsx_state_reject()->io==0x1ab8 &&
+                proc.rsx_state_reject()->method==0x324 && proc.rsx_state_reject()->value==0x01010101);
+            CHECK(m.read(0x60100040,4)==0x201c && m.read(0x60100044,4)==0x1ab8 &&
+                m.read(0x60100048,4)==UINT32_MAX && proc.flip_append()->commands==3 &&
+                proc.flip_waiting()->resets==3 && !proc.flip_waiting()->done && !h.pending &&
+                h.label_releases==2 && h.label_acquires==1 && proc.rsx_fifo_stats().publishes==30 &&
+                h.front->selected.id==1 && h.front->quality==*proc.rsx_draw_prefix() &&
+                h.first_surface_quality==first_quality);
+            verify_two_pixels(m,14,h.front_pixels,true);CHECK(!proc.latch_experimental_prefix_flip(m));
+            std::cout<<"third genuine PUT=201c refused at GET=1ab8, second front preserved\n";
+        }
+    }
+}
+void run_two_suite(const std::vector<std::uint8_t>& b,bool subset,bool capture){
+    run_two(b,TwoFault::none,capture);
+    if(!capture){run_two(b,TwoFault::label,false);run_two(b,TwoFault::smooth,false);
+        if(!subset){run_two(b,TwoFault::offset,false);run_two(b,TwoFault::acquire,false);run_two(b,TwoFault::buffer,false);run_two(b,TwoFault::id,false);run_two(b,TwoFault::latch_backing,false);}}
+    std::cout<<"two-frame full-reference actual A0/A1/Z/quality checks="<<checks<<" no physical PS3 fidelity or present/FPS\n";
+}
 int main(int argc,char** argv){
     const auto flag=argc==16?std::string_view(argv[15]):std::string_view{};
     const bool subset=flag=="--sanitizer-subset",headless=flag=="--headless-flip"||flag=="--headless-flip-subset";
-    if(subset||headless)--argc;
+    const bool two=flag=="--two-frame"||flag=="--two-frame-subset"||flag=="--two-frame-capture";
+    if(subset||headless||two)--argc;
     CHECK(argc==15);const auto b=read_file(argv[1]);CHECK(b.size()==196632);prepare_oracle(argv);
+    if(two){run_two_suite(b,flag=="--two-frame-subset",flag=="--two-frame-capture");return 0;}
     if(headless){run_headless_suite(b,flag=="--headless-flip-subset");return 0;}
     constexpr RsxExperimentalPolygonCallbacks smooth_only{render_rsx_polygon_smooth_experimental};
     {Lv2Process proc;auto missing=exact_callbacks;missing[8]=nullptr;

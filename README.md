@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.55 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.56 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.56
+
+- Explicit two-frame experimental headless profile: two original FIFO publications, real double-buffer A0/A1, 28 actual draws and 30 FIFO commits; first actual flip releases mapped label and second actual guest semaphore acquire reads zero, then original FLIP id1 and host latch. Actual guest second DONE at 26,878 retired /52 imports, GET0x1ab8. Both 1280x720 front images contain identical 182,663 lit pixels because the original sample repeats the scene, rendered separately. Per-buffer quality taint0x400 persists, verified host-reference prefix10; 178,053,113 independent A/Z/front/quality checks across 8 normal scenarios. Third actual publication is refused. No physical PS3 fidelity or present/FPS claim.
+- Explicit final joinable worker and bounded multiwait lwmutex with actual owner/scheduling and atomic timeout/alias refusals. Original unmodified public event-flag homebrew now reproduces all 2,790/2,790 reference TTY bytes exactly at 251,991 retired; 11 real exits, 2 joins, 4 real detached reaps, five original zombies retained. Natural unsupported raw syscall 988 in the guest exit path remains refused; no fake guest process exit.
+- Explicit negative signaling QNaN policy preserves all prior profiles; 528,794 independent full-state vectors. New separate fixed 256 KiB output sink retains previous 8/64 KiB caps. Original ALU 4,164 calls /262,086 exact bytes, FPU 4,209 calls /262,116 exact bytes against both modern and historical public references, genuine next record capacity refusal, no full guest execution.
+- Real static1 with explicit compressed-depth metadata-only gate progresses through two tile records and actual flip-handler descriptor registration without invocation. Original guest now attempts publication of 636 FIFO bytes (159 words, 45 packets) at 54,125 retired/133 imports; actual VP96/FP48 bytes match original shader containers and six guest vertices/16 matrix constants captured. GET remains 0x1000 and accepted_publications=0 because execution is refused. No tiled-memory render or fake callback.
+- Integrated Linux Release and 596/596 portable Linux QA passed, including 30 new standalone cases; merged original CPU and two-frame graphics proofs and independently focused ASan/UBSan passed. Native Windows and automated CI validation are tracked separately.
+
 ## New in 0.55
 
 - First actual experimental headless flip from the unchanged public primitives homebrew: all14 actual draw scopes and the original flip-id0 FIFO command consumed (GET=PUT 0x1554), 1280x720 latched front, 182,663 lit pixels. The guest observes WAITING, explicit host latch copies the mapped display backing, a narrowly modeled virtual 300us wait completes, and the next actual guest query observes DONE after 22,681 retired/46 imports. Immediate-latch schedule also independently gives DONE. Front and surface carry sticky uncalibrated ideal-smooth mask 0x400, verified prefix10. 11 normal scenarios /210,311,145 byte/state/quality/status checks; focused ASan/UBSan 6 cases /127,365,510 checks passed. The actual guest then produces another PUT0x1ab8; bounded one-shot profile refuses the second publication at IO0x1554 method0x324, 22,813 retired/50 imports, preserving first front. No physical display timing or FPS. A separate static viewer displayed the SHA-verified latched image on Windows and closed normally; it is not a live emulator presentation.
 - Bounded detached worker reuse and separate additional guarded slots progressively admit four actual fresh IDs, preserve five original joinable zombies, and verify actual mutex ownership, wake, flags, reap and stale IDs. Owned direct checks 18,106 +19,843 +45,544 +39,785; original public event flag stops at 242,433 retired with 2,535/2,790 exact TTY bytes, two actual pending flag waits and one mutex waiter. Next actual joinable cancellation request refused. No fabricated exit.
 - Strict ADDX and explicit observed carry-LSB-only experimental policy with 34,208 vectors per profile; original ALU advances to 1,092 calls/65,478 exact bytes against both modern and historical PS3-derived public references, true 64 KiB cap refusal. Strict path remains 884 calls/52,166 exact bytes at reserved-input refusal. New explicit negative payload/sign-only canonical QNaN FESD models with 346,652 and 91,835 vectors; actual FPU 549 calls/32,391 exact bytes, natural negative signaling NaN refused. Historical and current references match; no physical FPSCR or universal reserved behavior claim.
 - Real static1 tiled pitch query, uncompressed tile metadata setup and bound-state registration: 196,650 +581 +140 direct checks. Unmodified ELF reaches 30,451 retired/84 imports; exact first local tile is bound, next actual compression enum9 remains refused. Context exists, FIFO still empty. No actual tiled memory interpretation or render claim.
-- Integrated Linux Release, 566/566 standalone Linux QA, merged actual headless and CPU/SPU/static1 original proofs, and independent targeted ASan/UBSan passed. Native Windows and automated CI validation tracked separately.
+- Integrated Linux Release, 566/566 standalone Linux QA, merged actual headless and CPU/SPU/static1 original proofs, and independent targeted ASan/UBSan passed. Native Windows QA 566/566, all seven original/owned diagnostics and both GitHub Actions passed at `7f54769`.
 
 ## New in 0.54
 
@@ -199,11 +207,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_055.py --qa --run-qa -j 3
-python3 -B tools/build_055.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_056.py --qa --run-qa -j 3
+python3 -B tools/build_056.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-055](docs/BUILD-055.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-056](docs/BUILD-056.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 
