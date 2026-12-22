@@ -73,8 +73,16 @@ struct RsxRasterState {
     std::array<std::optional<std::uint32_t>,8> viewport_transform{};
     std::uint64_t packets=0,writes=0;
 };
+struct RsxTransformState {
+    static constexpr std::size_t slots=544;
+    using Instruction=std::array<std::uint32_t,4>;
+    std::optional<std::uint32_t> load,start;
+    std::array<std::optional<Instruction>,slots> program{};
+    std::uint64_t packets=0,writes=0,uploaded_instructions=0;
+};
 struct RsxStateReject {
     std::uint32_t io,header,method,value,staged_packets,staged_writes;
+    std::uint32_t staged_transform_packets=0,staged_transform_writes=0;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -121,6 +129,7 @@ private:
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
     std::optional<RsxRasterState> rsx_raster_state_;
+    std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -225,6 +234,11 @@ public:
         if(!enable_flip_append())return false;
         rsx_raster_state_.emplace();return true;
     }
+    bool enable_rsx_transform_state() noexcept {
+        if(!enable_rsx_raster_state())return false;
+        rsx_transform_state_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}
     [[nodiscard]] const auto& rsx_raster_state() const noexcept {return rsx_raster_state_;}
     [[nodiscard]] const auto& rsx_state_reject() const noexcept {return rsx_state_reject_;}
     [[nodiscard]] const auto& flip_append() const noexcept {return flip_append_;}

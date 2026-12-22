@@ -161,6 +161,34 @@ constexpr std::uint32_t vmx_to_fixed(std::uint32_t x,unsigned scale,bool signed_
     if(value>limit){sat=true;return neg?static_cast<std::uint32_t>(0-limit):static_cast<std::uint32_t>(limit);}
     return static_cast<std::uint32_t>(neg?0-value:value);
 }
+// Estimate values are implementation-dependent except the explicitly specified ISA cases.
+constexpr bool vmx_estimate_exact(std::uint32_t x,unsigned xo,std::uint32_t& result) {
+    constexpr std::uint32_t inf=0x7f800000u;
+    const auto sign=x&0x80000000u, mag=x&0x7fffffffu;
+    if(mag>inf){result=x|0x00400000u;return true;}
+    if(xo==266){ // reciprocal
+        if(mag==0){result=sign|inf;return true;}
+        if(mag==inf){result=sign;return true;}
+    }else if(xo==330){ // reciprocal square root
+        if(mag==0){result=sign|inf;return true;}
+        if(sign){result=0x7fc00000u;return true;}
+        if(mag==inf){result=0;return true;}
+    }else if(xo==394){ // base 2 exponent: only documented exact special values
+        if(mag==0){result=0x3f800000u;return true;}
+        if(mag==inf){result=sign?0u:inf;return true;}
+    }else{ // log2: also exact for x=2^y, -149 <= y <= 127
+        if(mag==0){result=0xff800000u;return true;}
+        if(sign){result=0x7fc00000u;return true;}
+        if(mag==inf){result=inf;return true;}
+        const unsigned frac=mag&0x7fffffu, exp=mag>>23;
+        if((exp&&!frac)||(!exp&&std::has_single_bit(frac))){
+            const int y=exp?static_cast<int>(exp)-127:static_cast<int>(std::countr_zero(frac))-149;
+            result=static_cast<std::uint32_t>(fp_round_format(static_cast<std::uint64_t>(y<0?-y:y),0,y<0,binary32).bits);
+            return true;
+        }
+    }
+    return false;
+}
 constexpr FpRawResult fp_add(std::uint64_t a,std::uint64_t b,FpFormat fmt,bool subtract) {
     const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
     const auto orig_a=a&~sign,orig_b=b&~sign;
@@ -442,6 +470,17 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                             vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
                         }
                     }
+                } else if(vx==266||vx==330||vx==394||vx==458) {
+                    if(ra)return unsupported;
+                    // Transactional: if even one lane needs an unverified Cell estimate, leave all state untouched.
+                    Ppu::Vector out{};
+                    for(unsigned i=0;i<16;i+=4){
+                        const auto x=vmx_flush_input(vector_get(vr[rb],i,4),(vscr&0x10000u)!=0);
+                        std::uint32_t result;
+                        if(!vmx_estimate_exact(x,vx,result))return {Stop::model_limit,retired,cia,w};
+                        vector_put(out,i,4,result);
+                    }
+                    vr[rt]=out;
                 } else if(vx==522||vx==586||vx==650||vx==714||vx==778||vx==842||vx==906||vx==970) {
                     const bool round=vx<=714;
                     if(round&&ra)return unsupported;

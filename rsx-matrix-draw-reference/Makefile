@@ -27,3 +27,7 @@ test-published-points: test-published $(BUILD)/point-probe
 .PHONY: test-published-triangles
 test-published-triangles: test-published $(BUILD)/point-probe
 	python3 -B triangle_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-lines
+test-published-lines: test-published $(BUILD)/point-probe
+	python3 -B line_probe.py "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

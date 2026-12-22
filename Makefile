@@ -895,3 +895,44 @@ $(BUILD)/ppu_vmx_fp_032_tests: tests/ppu_vmx_fp_032_tests.cpp $(BUILD)/memory.o 
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
 
 test: test-raster-state
+
+
+.PHONY: test-transform-state
+test-transform-state: $(APP)
+	$(PYTHON) tools/make_transform_state_fixture.py $(BUILD)/transform-state.elf
+	$(APP) --lv2-cell-page-gcm-transform-state $(BUILD)/transform-state.elf > $(BUILD)/transform-state.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/transform-state.txt
+	grep -Fx 'rsx.transform_state packets=8 writes=25 uploaded_instructions=5 execution=0 frame=0' $(BUILD)/transform-state.txt
+	grep -Fx 'rsx.transform_load=7' $(BUILD)/transform-state.txt
+	grep -Fx 'rsx.transform_start=6' $(BUILD)/transform-state.txt
+	! $(APP) --lv2-cell-page-gcm-raster-state $(BUILD)/transform-state.elf > $(BUILD)/transform-disabled.txt
+	grep -q '^stop=model-limit ' $(BUILD)/transform-disabled.txt
+	@set -e; for mode in draw flip bad-load bad-start overflow partial over-method-range nonincrement truncated mixed-range; do \
+		$(PYTHON) tools/make_transform_state_fixture.py $(BUILD)/transform-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-transform-state $(BUILD)/transform-$$mode.elf > $(BUILD)/transform-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/transform-$$mode.txt; \
+		grep -Fx 'rsx.transform_state packets=8 writes=25 uploaded_instructions=5 execution=0 frame=0' $(BUILD)/transform-$$mode.txt; \
+		grep -Fx 'rsx.transform_load=7' $(BUILD)/transform-$$mode.txt; \
+		grep -Fx 'rsx.transform_start=6' $(BUILD)/transform-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_transform_state_fixture.py $(BUILD)/transform-missing-load.elf --mode missing-load
+	! $(APP) --lv2-cell-page-gcm-transform-state $(BUILD)/transform-missing-load.elf > $(BUILD)/transform-missing-load.txt
+	grep -q '^stop=model-limit ' $(BUILD)/transform-missing-load.txt
+	grep -Fx 'rsx.transform_state packets=0 writes=0 uploaded_instructions=0 execution=0 frame=0' $(BUILD)/transform-missing-load.txt
+	$(BUILD)/transform_state_tests $(BUILD)/transform-state.elf $(BUILD)/transform-draw.elf $(BUILD)/transform-flip.elf $(BUILD)/transform-bad-load.elf $(BUILD)/transform-bad-start.elf $(BUILD)/transform-overflow.elf $(BUILD)/transform-partial.elf $(BUILD)/transform-over-method-range.elf $(BUILD)/transform-nonincrement.elf $(BUILD)/transform-truncated.elf $(BUILD)/transform-mixed-range.elf $(BUILD)/transform-missing-load.elf
+$(BUILD)/transform_state_tests: tests/transform_state_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-transform-state: $(BUILD)/transform_state_tests
+
+.PHONY: test-public-transform-state
+test-public-transform-state: $(APP)
+	$(PYTHON) tests/optional/primitives_transform_state.py $(APP) "$(PRIMITIVES_ELF)"
+
+test: test-transform-state
+
+.PHONY: test-ppu-vmx-est-033
+test: test-ppu-vmx-est-033
+test-ppu-vmx-est-033: $(BUILD)/ppu_vmx_est_033_tests
+	$(BUILD)/ppu_vmx_est_033_tests
+$(BUILD)/ppu_vmx_est_033_tests: tests/ppu_vmx_est_033_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@

@@ -168,9 +168,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     // packet or invalid word rejects the entire published batch.
     auto next_get=ctx.fifo_get,next_ref=ctx.fifo_ref;
     auto staged=rsx_raster_state_;
-    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0;
+    auto transform=rsx_transform_state_;
+    std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes};
         return false;
     };
     const auto set_state=[&](std::uint32_t method,std::uint32_t value) {
@@ -216,6 +217,38 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // reserved bits, or truncated packets.
         if((*word&0xe0030003u) || !count || count>(published-next_get-4)/4)
             return reject(*word,method,0);
+        // Old VP upload command stream: explicit validated load/start slot
+        // then ordinary incrementing blocks of 4..32 words (complete 128-bit
+        // instructions). Store raw microcode only; no decoding or execution,
+        // no guessed program addresses, no masked/clipped overflow writes.
+        if(transform && (method==0x1e9c || method==0x1ea0 || method==0xb80)) {
+            if(method==0xb80) {
+                if(!transform->load || !count || count>32 || count%4 ||
+                   *transform->load>=RsxTransformState::slots ||
+                   count/4>RsxTransformState::slots-*transform->load)
+                    return reject(*word,method,count);
+                for(std::uint32_t i=0;i<count/4;++i) {
+                    RsxTransformState::Instruction inst{};
+                    for(std::uint32_t j=0;j<4;++j) {
+                        auto value=m.read_rsx_io_word(next_get+4+16*i+4*j);
+                        if(!value)return reject(*word,method,0);
+                        inst[j]=*value;
+                    }
+                    transform->program[*transform->load+i]=inst;
+                }
+                *transform->load+=count/4;
+                transform->uploaded_instructions+=count/4;
+            }else{
+                if(count>(method==0x1e9c?2u:1u))return reject(*word,method,count);
+                for(std::uint32_t i=0;i<count;++i) {
+                    const auto value=m.read_rsx_io_word(next_get+4+4*i);
+                    if(!value || *value>=RsxTransformState::slots)
+                        return reject(*word,method+4*i,value.value_or(0));
+                    (method+4*i==0x1e9c?transform->load:transform->start)=*value;
+                }
+            }
+            ++transform_packets;transform_writes+=count;next_get+=4+4*count;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -232,6 +265,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(staged) {
         staged->packets+=state_packets;staged->writes+=state_writes;
         rsx_raster_state_=*staged;
+    }
+    if(transform) {
+        transform->packets+=transform_packets;transform->writes+=transform_writes;
+        rsx_transform_state_=*transform;
     }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;

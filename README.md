@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.34 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.35 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -11,6 +11,14 @@
 - Experimental GCM/RSX context setup, mapped FIFO commands, display-buffer registration and callback tracking. Unsupported operations stop explicitly rather than reporting fake success.
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
+
+## New in 0.35
+
+- Optional transactional transform state: bounded vertex-program load/start and complete raw instruction uploads into a 544-slot model. The original public graphics homebrew stages two transform packets, 22 words and five vertex microinstructions, then reached unsupported attribute input-mask method `0x1ff0`. The entire transaction remained rejected; GET did not advance and no shader was executed by the FIFO consumer.
+- Two additional independently rendered authentic guest-input line scopes (LINES and LINE_STRIP), bringing the standalone Vulkan check to six of 14 draw scopes. Each isolated 1280×720 readback was independently validated and reproduced after recovery. These are not portions of a completed integrated framebuffer.
+- Four VMX estimate instructions support only ISA-guaranteed results; normal hardware-dependent estimates remain explicit transactional model-limit. A separate CPU test suite covers 32,772 states. The original VPU produced 8,093,799 of 11,757,642 reference bytes exactly after 1,581,125,203 guest instructions, then encountered an uncovered VREFP estimate. No fabricated approximation, reference output substitution or successful guest exit.
+
+Release 0.34 passed Linux and native Windows 117/117 QA and both GitHub workflows. 0.35 passed 132/132 Linux QA both before and after the environment reset; integrated Linux Release, targeted ASan/UBSan and all six isolated Vulkan diagnostics passed again. Native Windows 0.35 validation is pending. No commercial game has booted.
 
 ## New in 0.34
 
@@ -53,10 +61,10 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python -B tools/build_034.py --cxx zig --menu --qa --run-qa -j 3
+python -B tools/build_035.py --cxx zig --menu --qa --run-qa -j 3
 ```
 
-See [BUILD-034](docs/BUILD-034.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-035](docs/BUILD-035.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

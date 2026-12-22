@@ -111,7 +111,7 @@ int usage() {
               << "       cellseed --lv2-ramfs FILE [budget] (opt-in RAM output, no host filesystem)\n"
               << "       cellseed --lv2-cell-page-ramfs-summary FILE [budget] (counts only, no hex dump)\n"
               << "       cellseed --lv2-tty-large | --lv2-cell-page-ramfs-tty-large-summary FILE [budget] (opt-in 16 MiB TTY, bounded preview)\n"
-              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append | --lv2-cell-page-gcm-raster-state FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
+              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append | --lv2-cell-page-gcm-raster-state | --lv2-cell-page-gcm-transform-state FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
               << "       cellseed --lv2-cell-page-gcm-first-segment FILE [budget] (opt-in first GCM segment only; no rendering/IRQ)\n"
               << "       cellseed --lv2-rsx-mapped-fifo FILE [budget] (opt-in raw IO mapping and NOP/SET_REF; no graphics)\n"
               << "       cellseed --lv2-rsx-idle-context FILE [budget] (opt-in backed idle context; no GPU/interrupts)\n"
@@ -283,7 +283,8 @@ int main(int argc, char** argv) {
         const bool large_tty=large_tty_summary || command=="--lv2-tty-large";
         const bool summary=large_tty_summary || command=="--lv2-cell-page-ramfs-summary";
         const bool page_ramfs=command=="--lv2-cell-page-ramfs" || summary;
-        const bool rsx_raster_state=command=="--lv2-cell-page-gcm-raster-state";
+        const bool rsx_transform_state=command=="--lv2-cell-page-gcm-transform-state";
+        const bool rsx_raster_state=rsx_transform_state || command=="--lv2-cell-page-gcm-raster-state";
         const bool flip_append=rsx_raster_state || command=="--lv2-cell-page-gcm-flip-append";
         const bool flip_waiting=flip_append || command=="--lv2-cell-page-gcm-flip-waiting";
         const bool sysutil_pending=flip_waiting || command=="--lv2-cell-page-gcm-sysutil-poll";
@@ -315,7 +316,8 @@ int main(int argc, char** argv) {
             if (lv2) {
                 Lv2Process process(elf.tls);
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
-                if(rsx_raster_state && !process.enable_rsx_raster_state()) throw std::logic_error("RSX raster state profile unavailable");
+                if(rsx_transform_state && !process.enable_rsx_transform_state()) throw std::logic_error("RSX transform state profile unavailable");
+                if(rsx_raster_state && !rsx_transform_state && !process.enable_rsx_raster_state()) throw std::logic_error("RSX raster state profile unavailable");
                 if(flip_append && !rsx_raster_state && !process.enable_flip_append()) throw std::logic_error("flip append profile unavailable");
                 if(flip_waiting && !flip_append && !process.enable_flip_waiting()) throw std::logic_error("flip waiting profile unavailable");
                 if(sysutil_pending && !flip_waiting && !process.enable_sysutil_pending_queue()) throw std::logic_error("sysutil pending profile unavailable");
@@ -440,6 +442,15 @@ int main(int argc, char** argv) {
                             std::cout<<"rsx.raster_reject io=0x"<<std::hex<<reject->io<<" header=0x"<<reject->header
                                      <<" method=0x"<<reject->method<<" value=0x"<<reject->value<<std::dec
                                      <<" staged_packets="<<reject->staged_packets<<" staged_writes="<<reject->staged_writes<<" committed=0\n";
+                    }
+                    if(const auto& transform=process.rsx_transform_state();transform) {
+                        std::cout<<"rsx.transform_state packets="<<transform->packets<<" writes="<<transform->writes
+                                 <<" uploaded_instructions="<<transform->uploaded_instructions<<" execution=0 frame=0\n";
+                        if(transform->load)std::cout<<"rsx.transform_load="<<*transform->load<<"\n";
+                        if(transform->start)std::cout<<"rsx.transform_start="<<*transform->start<<"\n";
+                        if(const auto& reject=process.rsx_state_reject();reject)
+                            std::cout<<"rsx.transform_reject staged_packets="<<reject->staged_transform_packets
+                                     <<" staged_writes="<<reject->staged_transform_writes<<" committed=0\n";
                     }
                     const auto& hooks=process.exitspawn_descriptors();
                     for (unsigned i=0;i<2;++i) if (hooks[i])
