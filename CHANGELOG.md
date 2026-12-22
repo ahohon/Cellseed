@@ -4,7 +4,7 @@
 
 - Bounded shader parameter state, 468 raw vec4 constants and validated rollback.
 - Two additional real guest-input quad diagnostics, verified against an independent pinned public reference image; eight isolated scopes so far.
-- Integrated Linux Release, targeted ASan/UBSan and 147/147 standalone Linux QA passed. Windows x64 cross-build succeeded.
+- Integrated Linux Release, targeted ASan/UBSan and 147/147 standalone QA passed on Linux and native Windows. Both GitHub Actions workflows passed at release commit `920287b`.
 
 ## 0.35
 

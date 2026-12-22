@@ -16,7 +16,7 @@
 
 - Optional transactional shader-parameter state: bounded vertex input/output masks, requested timeout metadata and 468 raw vec4 constant slots. The original guest stages three parameter packets and 19 words and reaches unsupported vertex array format method `0x1740` at IO `0x1140`. GET remains unchanged, and no drawing or flip has completed. 6,260 transactional checks cover 13 cases and rollback.
 - Two additional actual-input stand-alone Vulkan scopes, QUAD_STRIP and QUADS, with the original guest attributes, shader inputs and matrices; the explicit index decomposition is corroborated by the pinned public reference image. Both 1280×720 readbacks pass independent coverage/color checks (1,843,200 bounded valid pixels and 52,952 strict-nearest interiors). Eight of 14 draw scopes have now been independently rendered in bounded diagnostics, not as one frame.
-- Integrated Linux Release, targeted ASan/UBSan, and all eight standalone Vulkan diagnostics passed. Standalone Linux QA passed 147/147, and Windows x64 cross-build succeeded. Native Windows 0.36 execution is pending.
+- Integrated Linux Release, targeted ASan/UBSan, and all eight standalone Vulkan diagnostics passed. Standalone Linux QA passed 147/147, and Windows x64 cross-build succeeded. Native Windows QA passed 147/147 and the original guest reproduced the expected rejection at method 0x1740. Linux and Windows UCRT64 GitHub Actions both passed at release commit `920287b`.
 
 ## New in 0.35
 
