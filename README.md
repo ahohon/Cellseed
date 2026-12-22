@@ -18,7 +18,7 @@
 - Ten isolated genuine homebrew draw scopes: new BACK polygon fill and polygon point experiments use actual guest vertices, attributes, shaders and state. Both readbacks pass independent coverage/color checks (1,843,200 bounded valid pixels); the pinned public reference independently corroborates the fan pivot and point placement. These are not a completed framebuffer.
 - Sixteen exact VMX formatting instructions (splat, integer pack, select and permute), 36,864 test states with 7,424 reserved encodings. An independently compiled raw PPC64 ELF using unchanged PSL1GHT vector-math half-float functions ran 22,792 guest instructions and checked 2,048/2,048 halfwords; it stopped at its syscall with r3=0, a self-check success marker rather than a GameOS process exit. Mutated oracle output was rejected.
 - Opt-in bounded private LV2 event flags (create, destroy, get, set, clear): state-only, no wait, IRQ, cross-process IPC or scheduling. The original public event-flag test advanced from 2,713 instructions/unsupported syscall82 to 25,053 instructions/unsupported syscall85, with 260 exact TTY bytes and verified create error paths.
-- Integrated Linux Release, targeted ASan/UBSan, 171/171 standalone Linux QA and all ten standalone Vulkan diagnostics passed. Windows x64 cross-build succeeded; native Windows 0.37 execution is pending.
+- Integrated Linux Release, targeted ASan/UBSan, 171/171 standalone Linux QA and all ten standalone Vulkan diagnostics passed. Windows x64 cross-build succeeded; native Windows QA also passed 171/171, and the original guest reproduced the expected rejection at method 0x8e4. A Windows MSYS2 test-path comparison issue was corrected without changing runtime behavior; GitHub workflow verification is pending.
 
 ## New in 0.36
 

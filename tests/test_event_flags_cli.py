@@ -1,5 +1,5 @@
 from pathlib import Path
-import subprocess,sys,tempfile,unittest
+import os,subprocess,sys,tempfile,unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from make_event_flags_fixture import image
 class EventFlagsCli(unittest.TestCase):
@@ -7,7 +7,7 @@ class EventFlagsCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'own.elf';data=image(fixture);path.write_bytes(data)
             r=subprocess.run([BIN,profile,str(path)],cwd=d,capture_output=True,text=True,timeout=10)
-            self.assertEqual(list(Path(d).iterdir()),[path]);self.assertEqual(path.read_bytes(),data);self.assertFalse(r.stderr);return r
+            self.assertEqual(os.listdir(d),['own.elf']);self.assertEqual(path.read_bytes(),data);self.assertFalse(r.stderr);return r
     def test_normal_lifecycle_and_create_errors(self):
         r=self.runelf('normal');self.assertEqual(r.returncode,0,r.stdout);self.assertIn('lv2.exit_status=0',r.stdout);self.assertIn('lv2.event_flags creates=1 destroys=1 gets=3 sets=1 clears=1 reaped=0 live=0',r.stdout)
         r=self.runelf('bad-create');self.assertEqual(r.returncode,0,r.stdout);self.assertIn('lv2.event_flags creates=0 destroys=0 gets=0 sets=0 clears=0 reaped=0 live=0',r.stdout)

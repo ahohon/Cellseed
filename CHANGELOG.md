@@ -6,7 +6,7 @@
 - Add two authentic guest-input polygon diagnostics, bringing the isolated scope count to ten of fourteen.
 - Add sixteen exact VMX formatting operations; original compiled PSL1GHT vector-math function passes embedded checks.
 - Add opt-in private LV2 event-flag state and independent guest prefix verification.
-- Integrated Linux Release, targeted ASan/UBSan and 171/171 standalone Linux QA passed; Windows x64 cross-build completed.
+- Integrated Linux Release, targeted ASan/UBSan and 171/171 standalone QA passed on Linux and native Windows. Corrected an MSYS2 path separator mismatch in the event-flag fixture isolation assertion; GitHub CI verification pending.
 
 ## 0.36
 
