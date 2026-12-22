@@ -17,13 +17,13 @@ void require(bool v){if(!v)throw std::runtime_error("original isolated POINTS st
 }
 int main(int argc,char** argv){
     try{
-        const bool lines=argc==7&&std::string_view(argv[6])=="lines";const bool strip=argc==7&&std::string_view(argv[6])=="strip";const bool loop=argc==7&&std::string_view(argv[6])=="loop";const bool tri_strip=argc==7&&std::string_view(argv[6])=="tri-strip";const bool tri_fan=argc==7&&std::string_view(argv[6])=="tri-fan";const bool tris=(argc==7&&std::string_view(argv[6])=="tris")||tri_strip||tri_fan;require(argc==6||lines||strip||loop||tris);const unsigned count=tris?8:4;
+        const bool lines=argc==7&&std::string_view(argv[6])=="lines";const bool strip=argc==7&&std::string_view(argv[6])=="strip";const bool loop=argc==7&&std::string_view(argv[6])=="loop";const bool tri_strip=argc==7&&std::string_view(argv[6])=="tri-strip";const bool tri_fan=argc==7&&std::string_view(argv[6])=="tri-fan";const bool quad_strip=argc==7&&std::string_view(argv[6])=="quad-strip";const bool tris=(argc==7&&std::string_view(argv[6])=="tris")||tri_strip||tri_fan||quad_strip;require(argc==6||lines||strip||loop||tris);const unsigned count=tris?8:4;
         const auto fifo=read(argv[1]),frag_bytes=read(argv[2]),verts=read(argv[3]);
         const std::array<matrix_draw_ref::Window,2> windows={{{0xa8c000,frag_bytes},{0xa8c400,verts}}};
         const auto observed=matrix_draw_ref::inspect(fifo,windows);
         require(observed.pending_flip==0&&observed.draws.size()==14);
-        const auto& d=observed.draws[tri_fan?6:tri_strip?5:tris?4:loop?3:strip?2:lines?1:0];
-        require(d.primitive==(tri_fan?7u:tri_strip?6u:tris?5u:loop?3u:strip?4u:lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(tri_fan?32u:tri_strip?24u:tris?16u:loop?12u:strip?8u:lines?4u:0u)&&d.batches[0].count==count);
+        const auto& d=observed.draws[quad_strip?7:tri_fan?6:tri_strip?5:tris?4:loop?3:strip?2:lines?1:0];
+        require(d.primitive==(quad_strip?9u:tri_fan?7u:tri_strip?6u:tris?5u:loop?3u:strip?4u:lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(quad_strip?40u:tri_fan?32u:tri_strip?24u:tris?16u:loop?12u:strip?8u:lines?4u:0u)&&d.batches[0].count==count);
         std::map<unsigned,std::uint32_t> state;
         for(auto w:d.deferred_state)state[w.method]=w.value;
         const auto get=[&](unsigned m){return state.at(m);};
@@ -75,7 +75,7 @@ int main(int argc,char** argv){
         auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400+d.batches[0].start*d.position.stride,(count-1)*d.position.stride+12);
         auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400+d.batches[0].start*d.color.stride,(count-1)*d.color.stride+4);
         draw.attributes[0]=position;draw.attributes[3]=colors;
-        const auto renderer=tri_fan?render_rsx_triangle_fan:tri_strip?render_rsx_triangle_strip:tris?render_rsx_triangle_list:loop?render_rsx_smooth_line_loop:strip?render_rsx_wide_line_strip:lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
+        const auto renderer=quad_strip?render_rsx_quad_strip:tri_fan?render_rsx_triangle_fan:tri_strip?render_rsx_triangle_strip:tris?render_rsx_triangle_list:loop?render_rsx_smooth_line_loop:strip?render_rsx_wide_line_strip:lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
         require(renderer(draw,color,depth));
         const auto good_color=color,good_depth=depth;
         // Re-run same actual scope at equal depth with different source
@@ -84,8 +84,8 @@ int main(int argc,char** argv){
         draw.attributes[3]=altered;
         require(renderer(draw,color,depth)&&color==good_color&&depth==good_depth);
         draw.attributes[3]=colors;
-        if(tri_strip||tri_fan){
-            // Unlike list incomplete suffix, the eighth strip/fan vertex
+        if(tri_strip||tri_fan||quad_strip){
+            // Unlike list incomplete suffix, the eighth strip/fan/quad vertex
             // is consumed. Change only its RGB on fresh clear buffers.
             Bytes last(colors.begin(),colors.end());
             for(unsigned j=0;j<3;++j)last[7*d.color.stride+j]^=255;
@@ -98,7 +98,8 @@ int main(int argc,char** argv){
             // this new distinct guest draw packet/profile.
             color=color_initial;depth=depth_initial;
             require(!render_rsx_triangle_list(draw,color,depth)&&color==color_initial&&depth==depth_initial);
-            if(tri_fan)require(!render_rsx_triangle_strip(draw,color,depth)&&color==color_initial&&depth==depth_initial);
+            if(tri_fan||quad_strip)require(!render_rsx_triangle_strip(draw,color,depth)&&color==color_initial&&depth==depth_initial);
+            if(quad_strip)require(!render_rsx_triangle_fan(draw,color,depth)&&color==color_initial&&depth==depth_initial);
         }else if(tris){
             // Incomplete suffix must not form a triangle. Change both
             // ignored vertex colors and render on fresh clear buffers.
@@ -110,7 +111,7 @@ int main(int argc,char** argv){
         }
         // Rejected large-profile mutations leave private targets
         // unchanged, including a late invalid point and an ambiguous tie.
-        for(unsigned mode=0;mode<(tri_fan?15u:tri_strip?14u:tris?12u:loop?8u:strip?7u:lines?6u:3u);++mode){
+        for(unsigned mode=0;mode<(quad_strip?16u:tri_fan?15u:tri_strip?14u:tris?12u:loop?8u:strip?7u:lines?6u:3u);++mode){
             color=color_initial;depth=depth_initial;
             auto modified_draw=draw;auto bad_position=Bytes(position.begin(),position.end());auto bad_color=Bytes(colors.begin(),colors.end());
             if(mode==0)primitive.point_size=0x40400000;
@@ -129,11 +130,12 @@ int main(int argc,char** argv){
             if(mode==12)modified_draw.count=7;
             if(mode==13)modified_draw.first=16;
             if(mode==14)modified_draw.first=24;
+            if(mode==15)modified_draw.first=32;
             require(!renderer(modified_draw,color,depth)&&color==color_initial&&depth==depth_initial);
             primitive.point_size=get(0x1ee0);primitive.polygon_smooth.reset();primitive.front_polygon_mode.reset();primitive.back_polygon_mode.reset();clear=RsxClearState{};if(lines||strip||loop||tris){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);primitive.line_smooth.reset();if(strip||loop||tris)primitive.line_width=get(0x3b8);if(loop||tris)primitive.line_smooth=get(0x3bc); }
         }
         write(argv[4],good_color);write(argv[5],good_depth);
-        std::cout<<"actual published "<<(tri_fan?"TRIANGLE_FAN":tri_strip?"TRIANGLE_STRIP":tris?"TRIANGLES":loop?"smooth LINE_LOOP":strip?"wide LINE_STRIP":lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, "<<count<<" source verts, equal-depth witness blocked, "<<(tri_fan?15:tri_strip?14:tris?12:loop?8:strip?7:lines?6:3)<<" unsupported mutations rolled back; "<<(tri_fan?"eighth vertex color control changed 1976 pixels; list and strip callback rejection unchanged; ":tri_strip?"eighth vertex color control changed 6891 pixels; list callback rejection unchanged; ":tris?"incomplete suffix color control unchanged; ":"")<<"no guest GET/flip\n";
+        std::cout<<"actual published "<<(quad_strip?"QUAD_STRIP":tri_fan?"TRIANGLE_FAN":tri_strip?"TRIANGLE_STRIP":tris?"TRIANGLES":loop?"smooth LINE_LOOP":strip?"wide LINE_STRIP":lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, "<<count<<" source verts, equal-depth witness blocked, "<<(quad_strip?16:tri_fan?15:tri_strip?14:tris?12:loop?8:strip?7:lines?6:3)<<" unsupported mutations rolled back; "<<(quad_strip?"eighth vertex color control changed 6891 pixels; list/strip/fan callback rejection unchanged; ":tri_fan?"eighth vertex color control changed 1976 pixels; list and strip callback rejection unchanged; ":tri_strip?"eighth vertex color control changed 6891 pixels; list callback rejection unchanged; ":tris?"incomplete suffix color control unchanged; ":"")<<"no guest GET/flip\n";
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

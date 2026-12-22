@@ -55,6 +55,10 @@ int main(int argc,char** argv)try{
     for(;;){
         if(retired>85)throw std::runtime_error("next natural stop changed");
         const auto opcode=static_cast<U>(spu.local.read(spu.pc,4));
+        if(retired==85){
+            if(spu.pc!=0x210||opcode!=0x59c08182)throw std::runtime_error("next natural boundary changed");
+            break;
+        }
         if((opcode>>21)==0x3b9){
             const auto rd=opcode&127u,ra=(opcode>>7)&127u;
             const auto prior=spu.gpr;auto want=prior;
@@ -78,23 +82,13 @@ int main(int argc,char** argv)try{
         }
         const auto follow=spu.step();
         if(follow.reason==Stop::running){++retired;continue;}
-        if(follow.reason!=Stop::unsupported||follow.retired||follow.pc!=0x210||
-           follow.opcode!=0x59c08182||retired!=85)
-            throw std::runtime_error("next natural stop changed");
-        break;
+        throw std::runtime_error("unexpected stop before historical boundary");
     }
     if(conversions!=2)throw std::runtime_error("missing natural FRDS operations");
-    // Genuine next DFM is infinity times zero, unsupported invalid case.
-    const auto blocked_regs=spu.gpr;const auto blocked_flags=spu.floating_status();
-    if(blocked_regs[3]!=input||blocked_regs[2]!=Spu::Quad{}||blocked_flags!=before_flags)
+    // Preserve the genuine old boundary without executing the DFM in later versions.
+    if(spu.gpr[3]!=input||spu.gpr[2]!=Spu::Quad{}||spu.floating_status()!=before_flags)
         throw std::runtime_error("pinned invalid DFM inputs changed");
-    for(unsigned k=0;k<memory.size();++k)memory[k]=static_cast<std::uint8_t>(spu.local.read(k,1));
-    const auto retry=spu.step();
-    if(retry.reason!=Stop::unsupported||retry.retired||spu.pc!=0x210||spu.gpr!=blocked_regs||spu.floating_status()!=blocked_flags)
-        throw std::runtime_error("DFM invalid input rejection not atomic");
-    for(unsigned k=0;k<memory.size();++k)if(spu.local.read(k,1)!=memory[k])
-        throw std::runtime_error("DFM rejection changed memory");
-    std::cout<<"stop=unsupported-instruction pc=0x210 opcode=0x59c08182 retired=85\n";
-    std::cout<<"DFM infinity*zero explicitly refused, full state unchanged\n";
+    std::cout<<"boundary pc=0x210 opcode=0x59c08182 retired=85\n";
+    std::cout<<"DFM infinity*zero observed at historical boundary, not executed\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

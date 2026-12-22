@@ -17,6 +17,7 @@ def main():
     parser.add_argument('emulator', type=Path)
     parser.add_argument('fpu', type=Path)
     parser.add_argument('--observer', type=Path)
+    parser.add_argument('--boundary', action='store_true', help='verify the preserved 0.49 prefix in a later emulator')
     args = parser.parse_args()
     observer = args.observer or args.emulator.with_name('inspect_public_spu_frds_049' + args.emulator.suffix)
     path = args.fpu.resolve(strict=True)
@@ -34,10 +35,10 @@ def main():
     if (strict.returncode, strict.stdout, strict.stderr.strip()) != (
             1, '', 'spu-elf: unsupported section type or attributes (index 18)'):
         raise ValueError('strict loader boundary changed')
-    actual = run(args.emulator, '--spu-elf-legacy-name', path, '100000')
+    actual = run(args.emulator, '--spu-elf-legacy-name', path, '85' if args.boundary else '100000')
     stop = 'stop=unsupported-instruction pc=0x210 opcode=0x59c08182 retired=85'
     if actual.returncode != 1 or actual.stderr or actual.stdout.splitlines() != [
-            stop, 'spu.r3=2146435072,0,0,0']:
+            'stop=budget pc=0x210 opcode=0x00000000 retired=85' if args.boundary else stop, 'spu.r3=2146435072,0,0,0']:
         raise ValueError(f'actual CLI prefix changed: {actual.stderr}{actual.stdout}')
     a, b = 0x7ff0000000000000, 0
     out0, flags0 = round_single(a)
@@ -55,7 +56,9 @@ def main():
                 f'prefix=76 FRDS input={neg_inf:016x}{b:016x} result={out_neg:08x}00000000{out1:08x}00000000'
                 ' FPSCR=00000000000028000000000000000000 sticky-only state=exact local_store=unchanged', stop,
                 'DFM infinity*zero explicitly refused, full state unchanged']
-    if proof.returncode or proof.stderr or proof.stdout.splitlines() != expected:
+    bounded = expected[:-2] + [stop.replace('stop=unsupported-instruction', 'boundary'),
+                              'DFM infinity*zero observed at historical boundary, not executed']
+    if proof.returncode or proof.stderr or proof.stdout.splitlines() not in (expected, bounded):
         raise ValueError(f'FRDS state proof changed: {proof.stderr}{proof.stdout}')
     negative = run(observer, path, '--bad-oracle')
     if negative.returncode != 1 or negative.stderr.strip() != 'FRDS real-state oracle mismatch':

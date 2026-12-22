@@ -75,11 +75,11 @@ struct HeadlessFlipState {
     std::array<std::uint8_t,64*64*4> front_pixels{};
     std::uint64_t submitted=0,completed=0;
 };
-// Separate host-only incremental puller: at most six fully validated
+// Separate host-only incremental puller: at most seven fully validated
 // draw scopes, each with its own atomic A/Z and GET/REF commit.
 struct RsxDrawPrefixState {
     std::uint32_t committed=0;
-    std::array<std::uint32_t,6> end{},mode{};
+    std::array<std::uint32_t,7> end{},mode{};
 };
 struct FlipAppendState {
     std::uint64_t commands=0;
@@ -172,8 +172,11 @@ struct PpuPairMutexStats {
 struct PpuPairFlagStats {
     std::uint64_t enqueued=0,set_woken=0,cancel_woken=0,timeouts=0,deadlocks=0;
 };
+struct PpuCreateProbe {
+    std::uint64_t caller,id_out,descriptor,argument,priority,stack_bytes,flags,name;
+};
 struct PpuThreadPairStats {
-    std::uint64_t main_retired=0,worker_retired=0,creates=0,joins=0,blocked_joins=0,exits=0,identities=0,nested_retired=0,last_context=0;
+    std::uint64_t main_retired=0,worker_retired=0,creates=0,joins=0,blocked_joins=0,exits=0,identities=0,nested_retired=0,sibling_retired=0,last_context=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -238,7 +241,7 @@ private:
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
-    RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr,prefix_loop_renderer_=nullptr,prefix_triangles_renderer_=nullptr,prefix_triangle_strip_renderer_=nullptr;
+    RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr,prefix_loop_renderer_=nullptr,prefix_triangles_renderer_=nullptr,prefix_triangle_strip_renderer_=nullptr,prefix_triangle_fan_renderer_=nullptr;
     std::optional<RsxDrawPrefixState> rsx_draw_prefix_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
@@ -283,9 +286,9 @@ private:
             std::uint64_t exit_value=0;
             std::uint32_t priority=0;
         };
-        std::array<ChildSlot,2> children{};
+        std::array<ChildSlot,3> children{};
         struct JoinWait {std::size_t target;std::uint64_t out,pc;};
-        std::array<std::optional<JoinWait>,3> joins{};
+        std::array<std::optional<JoinWait>,4> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
         bool initialized=false,event_queues=false,sync_services=false;
@@ -315,15 +318,16 @@ private:
         };
         // One wait belongs to exactly one context and can be completed only
         // by a real set/cancel/finite virtual deadline in the same process.
-        std::array<std::optional<FlagWait>,3> flag_waits{};
+        std::array<std::optional<FlagWait>,4> flag_waits{};
         PpuPairFlagStats flag_stats{};
         struct MutexWait {
             std::uint64_t control,queue_id,owner,pc,timeout;
             std::optional<std::uint64_t> deadline;
         };
-        std::array<std::optional<MutexWait>,3> mutex_waits{};
+        std::array<std::optional<MutexWait>,4> mutex_waits{};
         PpuPairMutexStats mutex_stats{};
         PpuThreadPairStats stats{};
+        std::optional<PpuCreateProbe> last_create,last_accepted;
     };
     std::optional<PpuThreadPair> thread_pair_;
     [[nodiscard]] Lv2Result run_thread_pair(Ppu&,Memory&,std::uint64_t);
@@ -362,8 +366,24 @@ public:
         if(!enable_thread_pair_sync())return false;
         thread_pair_->context_limit=3;return true;
     }
+    [[nodiscard]] bool enable_thread_sibling_sync() noexcept {
+        if(!enable_thread_nested_sync())return false;
+        thread_pair_->context_limit=4;return true;
+    }
     [[nodiscard]] bool thread_pair_nested_enabled() const noexcept {
-        return thread_pair_&&thread_pair_->context_limit==3;
+        return thread_pair_&&thread_pair_->context_limit>=3;
+    }
+    [[nodiscard]] bool thread_pair_sibling_enabled() const noexcept {
+        return thread_pair_&&thread_pair_->context_limit==4;
+    }
+    [[nodiscard]] bool thread_pair_sibling_live() const noexcept {
+        return thread_pair_&&thread_pair_->live(3);
+    }
+    [[nodiscard]] const PpuCreateProbe* last_pair_create_probe() const noexcept {
+        return thread_pair_&&thread_pair_->last_create?&*thread_pair_->last_create:nullptr;
+    }
+    [[nodiscard]] const PpuCreateProbe* last_pair_accepted_create() const noexcept {
+        return thread_pair_&&thread_pair_->last_accepted?&*thread_pair_->last_accepted:nullptr;
     }
     [[nodiscard]] bool thread_pair_nested_live() const noexcept {
         return thread_pair_&&thread_pair_->live(2);
@@ -375,13 +395,13 @@ public:
         return thread_pair_&&thread_pair_->sync_services?&thread_pair_->mutex_stats:nullptr;
     }
     [[nodiscard]] std::size_t thread_pair_mutex_waiters() const noexcept {
-        return thread_pair_?std::size_t{bool(thread_pair_->mutex_waits[0])}+std::size_t{bool(thread_pair_->mutex_waits[1])}+std::size_t{bool(thread_pair_->mutex_waits[2])}:0;
+        return thread_pair_?std::size_t{bool(thread_pair_->mutex_waits[0])}+std::size_t{bool(thread_pair_->mutex_waits[1])}+std::size_t{bool(thread_pair_->mutex_waits[2])}+std::size_t{bool(thread_pair_->mutex_waits[3])}:0;
     }
     [[nodiscard]] const PpuPairFlagStats* thread_pair_flag_stats() const noexcept {
         return thread_pair_&&thread_pair_->event_queues?&thread_pair_->flag_stats:nullptr;
     }
     [[nodiscard]] std::size_t thread_pair_flag_waiters() const noexcept {
-        return thread_pair_?std::size_t{bool(thread_pair_->flag_waits[0])}+std::size_t{bool(thread_pair_->flag_waits[1])}+std::size_t{bool(thread_pair_->flag_waits[2])}:0;
+        return thread_pair_?std::size_t{bool(thread_pair_->flag_waits[0])}+std::size_t{bool(thread_pair_->flag_waits[1])}+std::size_t{bool(thread_pair_->flag_waits[2])}+std::size_t{bool(thread_pair_->flag_waits[3])}:0;
     }
     [[nodiscard]] const PpuThreadPairStats* thread_pair_stats() const noexcept {
         return thread_pair_?&thread_pair_->stats:nullptr;
@@ -506,10 +526,10 @@ public:
     [[nodiscard]] bool latch_headless_flip(Memory&) noexcept;
     [[nodiscard]] const auto& headless_flip() const noexcept {return headless_flip_;}
     // Separate profile for independently validated original-sized POINTS,
-    // stippled LINES, optional wide LINE_STRIP, smooth LINE_LOOP, TRIANGLES and TRIANGLE_STRIP. No headless flip.
-    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines,RsxPointRenderer strip=nullptr,RsxPointRenderer loop=nullptr,RsxPointRenderer triangles=nullptr,RsxPointRenderer triangle_strip=nullptr) noexcept {
-        if(!points || !lines || (loop && !strip) || (triangles && !loop) || (triangle_strip && !triangles) || !enable_rsx_point_bridge(points))return false;
-        prefix_line_renderer_=lines;prefix_strip_renderer_=strip;prefix_loop_renderer_=loop;prefix_triangles_renderer_=triangles;prefix_triangle_strip_renderer_=triangle_strip;rsx_draw_prefix_.emplace();return true;
+    // stippled LINES, optional wide LINE_STRIP, smooth LINE_LOOP, TRIANGLES, TRIANGLE_STRIP and TRIANGLE_FAN. No headless flip.
+    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines,RsxPointRenderer strip=nullptr,RsxPointRenderer loop=nullptr,RsxPointRenderer triangles=nullptr,RsxPointRenderer triangle_strip=nullptr,RsxPointRenderer triangle_fan=nullptr) noexcept {
+        if(!points || !lines || (loop && !strip) || (triangles && !loop) || (triangle_strip && !triangles) || (triangle_fan && !triangle_strip) || !enable_rsx_point_bridge(points))return false;
+        prefix_line_renderer_=lines;prefix_strip_renderer_=strip;prefix_loop_renderer_=loop;prefix_triangles_renderer_=triangles;prefix_triangle_strip_renderer_=triangle_strip;prefix_triangle_fan_renderer_=triangle_fan;rsx_draw_prefix_.emplace();return true;
     }
     [[nodiscard]] const auto& rsx_draw_prefix() const noexcept {return rsx_draw_prefix_;}
     [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}

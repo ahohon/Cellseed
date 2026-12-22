@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.49 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.50 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.50
+
+- Seventh actual original TRIANGLE_FAN prefix commits: 78,283 cumulative lit pixels, GET 0x1368, PUT 0x1554, REF unchanged, 18,577 retired guest instructions and 43 import calls; 159,941,215 exact checks. The eighth QUAD_STRIP is not yet accepted. No full frame or flip.
+- Separate actual QUAD_STRIP reference: 32,256 unique lit pixels, exact full CPU/Vulkan RGBA and independent depth, 9,216 suppressed equal-depth conflicts. Alternative diagonal produces 32,237 mismatched RGBA pixels despite equal coverage.
+- New explicit bounded four-context PPU profile: main, master and two nested siblings with separate TLS/stack mappings, parent-indexed join and ownership. Fourteen owned ELF cases and 7,717 direct checks. Original public event-flag homebrew retains 1,881/2,790 exact TTY bytes, now 176,441 retired (main 175,326, master 1,001, first sibling 76, second 38), three actual creates; next sibling request is refused. No successful process exit.
+- Explicit host-owned outbound SPU mailbox (WRCH28, RCHCNT28, true pending word and host drain). Five lifecycle groups and 16,384 FIFO checks. Authentic explicit-host ALU observer reaches 184, pending real word 0x0003ccb0 drained explicitly, then unsupported DSYNC. Bounded DFM infinity-times-zero returns positive default QNaN and INV; 20,072 independent full-state vectors. Original FPU reaches 86, next FRDS QNaN unsupported. No fake host response or guest exit.
+- Integrated Linux Release, nine independent Vulkan/CPU reference targets, the seven-prefix original graphics and actual sibling PPU observers, 381/381 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer and native Windows QA are underway. No game frame or measured gameplay FPS.
+
 ## New in 0.49
 
 - Sixth actual original TRIANGLE_STRIP prefix commits: 49,523 cumulative lit pixels, GET 0x1340, PUT 0x1554, REF unchanged, 18,577 retired guest instructions and 43 import calls; 113,120,672 exact checks. The seventh TRIANGLE_FAN command is not yet accepted. No full frame or flip.
 - Separate actual TRIANGLE_FAN reference: 28,760 unique lit pixels, exact full CPU/Vulkan RGBA and independent depth, one degenerate triangle and 19,624 suppressed equal-depth overlaps.
 - New explicit bounded nested PPU thread profile: three genuine contexts and parent-specific join, isolated stack/TLS/guard, actual exit and reaping. 15 owned ELF cases and 6,310 direct checks. Original public event-flag homebrew retains 1,881/2,790 exact TTY bytes, now 176,327 retired (main 175,326, master 963, nested 38), two actual creates; the next sibling create is refused. No successful process exit.
 - Explicit host-owned bounded inbound SPU mailbox (RCHCNT/RDCH, true queue and wait/resume). Four lifecycle groups and 16,384 FIFO checks; strict provider-free CLI remains stopped after 163, separate explicit empty mailbox observer reaches 183 before unsupported WRCH28, with no host response/injected data. FRDS exact finite/zero/infinity narrowing with 23,582 independent vectors takes original FPU to 85 instructions before unsupported DFM infinity-times-zero.
-- Integrated Linux Release, eight independent Vulkan/CPU reference targets, the six-prefix original observer and actual nested PPU observer, 361/361 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer and native Windows QA are underway. No game frame or measured gameplay FPS.
+- Integrated Linux Release, eight independent Vulkan/CPU reference targets, the six-prefix original observer and actual nested PPU observer, 361/361 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; native Windows QA passed 361/361, six-prefix original proof and actual nested PPU proof both exit 0. Both GitHub Actions passed at `9ca6257`; integrated targeted ASan/UBSan passed. No game frame or measured gameplay FPS.
 
 ## New in 0.48
 

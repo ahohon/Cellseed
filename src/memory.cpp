@@ -122,8 +122,13 @@ bool Memory::map_main_stack() {
     minimum_data_address_=stack_guard;
     return true;
 }
+bool Memory::enable_third_worker_slot() noexcept {
+    if(worker_slot_limit_!=2)return false;
+    for(std::size_t i=0;i<worker_slots;++i)if(!worker_stack_[i].empty() || !worker_tls_[i].empty())return false;
+    worker_slot_limit_=worker_slots;return true;
+}
 bool Memory::map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot) {
-    if(slot>=worker_slots || main_stack_.empty() || !worker_stack_[slot].empty() || !worker_tls_[slot].empty() || !memsz || memsz>worker_tls_limit || image.size()>memsz)return false;
+    if(slot>=worker_slot_limit_ || main_stack_.empty() || !worker_stack_[slot].empty() || !worker_tls_[slot].empty() || !memsz || memsz>worker_tls_limit || image.size()>memsz)return false;
     try {
         std::vector<std::uint8_t> stack(worker_stack_bytes),tls(worker_tls_system+memsz);
         std::copy(image.begin(),image.end(),tls.begin()+worker_tls_system);
@@ -132,7 +137,7 @@ bool Memory::map_worker_thread(std::span<const std::uint8_t> image,std::size_t m
     } catch(const std::bad_alloc&) { return false; }
 }
 bool Memory::free_worker_thread(std::size_t slot) noexcept {
-    if(slot>=worker_slots || worker_stack_[slot].empty() || worker_tls_[slot].empty())return false;
+    if(slot>=worker_slot_limit_ || worker_stack_[slot].empty() || worker_tls_[slot].empty())return false;
     std::vector<std::uint8_t>().swap(worker_stack_[slot]);
     std::vector<std::uint8_t>().swap(worker_tls_[slot]);return true;
 }

@@ -439,23 +439,26 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
-                   *arg==std::array<std::uint32_t,6>{1u,2u,4u,3u,5u,6u}[rsx_draw_prefix_->committed]):*arg==1u)){
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_triangle_fan_renderer_?7u:prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
+                   *arg==std::array<std::uint32_t,7>{1u,2u,4u,3u,5u,6u,7u}[rsx_draw_prefix_->committed]):*arg==1u)){
                 draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
             }
             if(point_phase==PointPhase::begun && *word==0x00041814u){
                 point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
-                // Only the explicitly admitted original list/strip profiles
-                // may stage eight vertices, at start16/24 respectively.
+                // Only the explicitly admitted original list/strip/fan profiles
+                // may stage eight vertices, at start16/24/32 respectively.
                 // All earlier/owned profiles retain their original four cap.
                 const bool triangles_prefix=rsx_draw_prefix_ && prefix_triangles_renderer_ &&
                     rsx_draw_prefix_->committed==4 && draw_mode==5;
                 const bool triangle_strip_prefix=rsx_draw_prefix_ && prefix_triangle_strip_renderer_ &&
                     rsx_draw_prefix_->committed==5 && draw_mode==6;
+                const bool triangle_fan_prefix=rsx_draw_prefix_ && prefix_triangle_fan_renderer_ &&
+                    rsx_draw_prefix_->committed==6 && draw_mode==7;
                 if((triangles_prefix?(point_first!=16 || point_count!=8):
-                    triangle_strip_prefix?(point_first!=24 || point_count!=8):point_count>4) ||
+                    triangle_strip_prefix?(point_first!=24 || point_count!=8):
+                    triangle_fan_prefix?(point_first!=32 || point_count!=8):point_count>4) ||
                    point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
@@ -775,7 +778,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
             point_scopes==1 && point_ranges[0].count==(draw_mode>=5?8u:4u) &&
-            point_ranges[0].first==(draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
+            point_ranges[0].first==(draw_mode==7?32u:draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
@@ -867,7 +870,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
+                const auto renderer=draw_mode==7?prefix_triangle_fan_renderer_:draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
                     draw_mode==2?prefix_line_renderer_:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
@@ -1495,12 +1498,12 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     for(const auto& w:q.flag_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     for(const auto& w:q.mutex_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     if(!next){
-        if(q.flag_waits[0] || q.flag_waits[1] || q.flag_waits[2])++q.flag_stats.deadlocks;
-        if(q.mutex_waits[0] || q.mutex_waits[1] || q.mutex_waits[2])++q.mutex_stats.deadlocks;
+        if(q.flag_waits[0] || q.flag_waits[1] || q.flag_waits[2] || q.flag_waits[3])++q.flag_stats.deadlocks;
+        if(q.mutex_waits[0] || q.mutex_waits[1] || q.mutex_waits[2] || q.mutex_waits[3])++q.mutex_stats.deadlocks;
         return false;
     }
     if(*next<clock_us_)return false;
-    std::array<std::uint64_t,3> actual{};
+    std::array<std::uint64_t,4> actual{};
     // Validate every simultaneously due publication before changing clock,
     // a flag or either sleeping CPU. A refused state never partly completes.
     for(std::size_t i=0;i<q.flag_waits.size();++i){
@@ -1581,7 +1584,7 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         // With a third runnable producer, two waiters on one object would
         // require an unverified priority/publication order. Old two-CPU
         // deadline-only co-waits remain supported.
-        if(q.context_limit==3 && waiting)return Stop::model_limit;
+        if(q.context_limit>=3 && waiting)return Stop::model_limit;
         // Ambiguous simultaneous output alias is excluded explicitly rather
         // than inventing a memory ordering. Eight-byte outputs are aligned.
         for(const auto& pending:q.flag_waits)if(out && pending && out==pending->out)return Stop::model_limit;
@@ -1776,6 +1779,8 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
     if(!budget)return {{Stop::budget,0,main.pc,0}};
     if(!main_cpu_){
         main_cpu_=&main;main_memory_=&mem;
+        if(q.context_limit==4 && !mem.enable_third_worker_slot())
+            return *(terminal_=Lv2Result{{Stop::model_limit,0,main.pc,0}});
         const auto& t=*tls_;
         if(!mem.covers(t.va,t.filesz) || (t.filesz && mem.data_prefix(t.va,t.filesz,false)!=t.filesz) ||
            !mem.covers(CellTls::region,CellTls::end-CellTls::region) ||
@@ -1788,8 +1793,13 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
     std::uint64_t retired=0;
     // Join must publish to memory that survives its particular child's
     // reaping. A nested parent can use its own separate guarded stack.
-    const auto valid_join_out=[&](std::uint64_t a,std::size_t target){
-        return mem.valid_output(a,8) && !Memory::worker_address(a,target-1);
+    const auto valid_join_out=[&](std::uint64_t a,std::size_t target,std::size_t parent){
+        if(!mem.valid_output(a,8) || Memory::worker_address(a,target-1))return false;
+        // New sibling mode also excludes another child's private mapping,
+        // which may be reaped by the same parent independently of target.
+        if(q.context_limit==4)for(std::size_t slot=0;slot<Memory::worker_slots;++slot)
+            if(parent!=slot+1 && Memory::worker_address(a,slot))return false;
+        return true;
     };
     const auto complete_join=[&](std::size_t parent){
         if(!q.joins[parent])return false;
@@ -1797,7 +1807,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         auto& child=q.children[join.target-1];auto& caller=q.cpu(main,parent);
         if(child.state!=Child::exited || child.parent!=parent || !q.running(parent) ||
            caller.pc!=join.pc || caller.gpr[3]!=q.id(join.target) || caller.gpr[4]!=join.out ||
-           !valid_join_out(join.out,join.target) || !mem.free_worker_thread(join.target-1))return false;
+           !valid_join_out(join.out,join.target,parent) || !mem.free_worker_thread(join.target-1))return false;
         mem.write(join.out,8,child.exit_value);caller.gpr[3]=0;child.state=Child::reaped;
         q.joins[parent].reset();++q.stats.joins;return true;
     };
@@ -1821,7 +1831,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
         }
         auto trap=p.step(mem);retired+=trap.retired;
-        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:q.stats.nested_retired)+=trap.retired;
+        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:q.stats.sibling_retired)+=trap.retired;
         q.next_context=(current+1)%q.context_limit;trap.retired=retired;
         if(trap.reason==Stop::running)continue;
         if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});
@@ -1848,10 +1858,17 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             if(imp->library=="sysPrxForUser" && imp->nid==0x24a1ea07){
                 const auto out=p.gpr[3],desc=p.gpr[4],arg=p.gpr[5],prio=p.gpr[6],sz=p.gpr[7],flags=p.gpr[8],name=p.gpr[9];
                 const auto name_bytes=mem.data_prefix(name,64,false);
-                // One admitted child per allowed parent, never a peer spawn
-                // by main. The old pair profiles still have context_limit=2.
-                const auto target=current+1;
-                if(target>=q.context_limit || !tls_ready_ || q.children[target-1].state!=Child::absent || prio!=1500 ||
+                q.last_create=PpuCreateProbe{q.id(current),out,desc,arg,prio,sz,flags,name};
+                // Main can create only its master worker. The new profile
+                // admits one extra sibling created by that master, never
+                // a peer by main or deeper nesting by a descendant.
+                std::size_t target=q.context_limit;
+                if(!current && q.children[0].state==Child::absent)target=1;
+                else if(current==1 && q.context_limit>=3){
+                    for(std::size_t i=2;i<q.context_limit;++i)if(q.children[i-1].state==Child::absent){target=i;break;}
+                }
+                const auto wanted_priority=target==3?1501u:1500u;
+                if(target>=q.context_limit || !tls_ready_ || prio!=wanted_priority ||
                    sz!=Memory::worker_stack_bytes || flags!=1 || !mem.valid_output(out,8) ||
                    !desc || (desc&7) || mem.data_prefix(desc,8,false)!=8 || !name_bytes ||
                    !mem.nul_within(name,name_bytes))return fail(Stop::model_limit);
@@ -1863,7 +1880,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
                 child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
                 child.parent=current;child.priority=static_cast<std::uint32_t>(prio);
-                child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;++q.stats.creates;
+                child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;q.last_accepted=q.last_create;++q.stats.creates;
                 continue;
             }
             if(q.sync_services && (imp->kind()==PrxKind::clock || (!worker && (imp->kind()==PrxKind::on_exitspawn || imp->kind()==PrxKind::on_Exitspawn)))){
@@ -1902,23 +1919,30 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             auto& child=q.children[current-1];
             // A parent cannot exit while any admitted descendant is live or
             // an exited child has not been joined.
-            if(current+1<q.context_limit && q.live(current+1))return fail(Stop::model_limit,n);
+            for(std::size_t i=1;i<q.context_limit;++i)
+                if(q.live(i) && q.children[i-1].parent==current)return fail(Stop::model_limit,n);
             if(q.sync_services && !pair_mutex_lifecycle_safe(mem,current))return fail(Stop::model_limit,n);
             child.exit_value=p.gpr[3];child.state=Child::exited;++q.stats.exits;
-            if(q.joins[child.parent] && !complete_join(child.parent))return fail(Stop::model_limit,n);
+            // An exited sibling is not the target of an outstanding join
+            // on its brother. Keep it mapped/exited until the real parent
+            // later names its ID in a separate join.
+            if(q.joins[child.parent] && q.joins[child.parent]->target==current &&
+               !complete_join(child.parent))return fail(Stop::model_limit,n);
             continue;
         }
-        if(n==44 && (!worker || q.context_limit==3)){
-            const auto target=current+1;
-            if(target>=q.context_limit || p.gpr[3]!=q.id(target) || !q.live(target) ||
-               q.children[target-1].parent!=current || !valid_join_out(p.gpr[4],target))return fail(Stop::model_limit,n);
+        if(n==44 && (!worker || q.context_limit>=3)){
+            std::size_t target=q.context_limit;
+            for(std::size_t i=1;i<q.context_limit;++i)
+                if(p.gpr[3]==q.id(i) && q.live(i) && q.children[i-1].parent==current){target=i;break;}
+            if(target>=q.context_limit || !valid_join_out(p.gpr[4],target,current))return fail(Stop::model_limit,n);
             q.joins[current]=PpuThreadPair::JoinWait{target,p.gpr[4],p.pc};
             if(q.children[target-1].state==Child::runnable)++q.stats.blocked_joins;
             else if(!complete_join(current))return fail(Stop::model_limit,n);
             continue;
         }
         if(!worker && n==3){
-            if(q.children[0].state!=Child::reaped || (q.context_limit==3 && q.live(2)))return fail(Stop::model_limit,n);
+            if(q.children[0].state!=Child::reaped)return fail(Stop::model_limit,n);
+            for(std::size_t i=2;i<q.context_limit;++i)if(q.live(i))return fail(Stop::model_limit,n);
             if(q.sync_services){
                 if(!pair_mutex_lifecycle_safe(mem,0))return fail(Stop::model_limit,n);
                 q.mutex_stats.reaped+=mutex_count_;mutex_count_=0;mutexes_.fill({});

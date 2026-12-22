@@ -1,0 +1,59 @@
+// Actual pinned homebrew execution through the production sibling sync profile.
+// No injected guest registers beyond common loader/ABI startup.
+#include "cellseed/elf.hpp"
+#include "cellseed/lv2.hpp"
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+using namespace cellseed;
+int main(int argc,char**)try{
+    if(argc!=1)throw std::runtime_error("expected pinned ELF in working directory");
+    constexpr std::string_view filename="sys_event_flag.ppu.elf";
+    std::ifstream in("sys_event_flag.ppu.elf",std::ios::binary|std::ios::ate);
+    if(!in || in.tellg()!=93304)throw std::runtime_error("unexpected ELF size");
+    std::vector<std::uint8_t> data(93304);in.seekg(0);
+    if(!in.read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(data.size())))throw std::runtime_error("read");
+    Memory mem(32u<<20);auto elf=load_elf(data,mem,{.cell_thread=true});
+    if(!elf || !elf.tls)throw std::runtime_error("load");
+    Ppu cpu{};Lv2Process p(elf.tls);
+    if(!p.enable_thread_sibling_sync() || !p.imports().bind(data,mem,true).empty() || !mem.map_main_stack())throw std::runtime_error("profile");
+    cpu.pc=elf.entry;cpu.gpr[1]=Memory::initial_sp;cpu.gpr[2]=elf.toc;cpu.gpr[7]=CellTls::thread;
+    cpu.gpr[8]=elf.tls->va;cpu.gpr[9]=elf.tls->filesz;cpu.gpr[10]=elf.tls->memsz;cpu.gpr[11]=elf.environment;cpu.gpr[12]=0x100000;
+    const std::array<std::string_view,1> args{filename};if(!install_entry_arguments(cpu,mem,args,{}))throw std::runtime_error("argv");
+    const auto r=p.run(cpu,mem,5000000);
+    const auto st=*p.thread_pair_stats();const auto lock=*p.thread_pair_mutex_stats();const auto flags=*p.thread_pair_flag_stats();
+    if(r.cpu.reason!=Stop::model_limit || r.cpu.pc!=0x1ff0028 || r.cpu.detail!=0x24a1ea07 ||
+       r.cpu.retired!=176441 || st.main_retired!=175326 || st.worker_retired!=1001 || st.nested_retired!=76 || st.sibling_retired!=38 || st.last_context!=1 || st.creates!=3 ||
+       st.joins || st.blocked_joins!=1 || st.exits || st.identities!=169 || !p.thread_pair_worker_live() || !p.thread_pair_nested_live() || !p.thread_pair_sibling_live() || p.thread_pair_worker_waiting() ||
+       !p.thread_pair_main_waiting() || lock.creates!=10 || lock.locks!=35 || lock.unlocks!=35 ||
+       p.thread_pair_mutex_waiters() || p.thread_pair_flag_waiters() || flags.enqueued!=1 || flags.timeouts!=1 ||
+       p.event_flags().size()!=2 || p.clock_us()!=1 || p.import_calls()!=257)
+        throw std::runtime_error("unexpected original stop/state");
+    if(!mem.covers(Memory::worker_stack_begin,1) || !mem.covers(Memory::worker_tls_base,1) || !mem.covers(Memory::worker_stack_at(1),1) || !mem.covers(Memory::worker_tls_at(1),1) || !mem.covers(Memory::worker_stack_at(2),1) || !mem.covers(Memory::worker_tls_at(2),1))
+        throw std::runtime_error("worker maps absent");
+    std::cout<<"stop="<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"
+             <<std::setw(8)<<std::setfill('0')<<r.cpu.opcode<<std::dec<<" retired="<<r.cpu.retired<<'\n';
+    std::cout<<"prx.fault=sysPrxForUser:0x"<<std::hex<<r.cpu.detail<<std::dec<<'\n';
+    std::cout<<"pair main="<<st.main_retired<<" worker="<<st.worker_retired<<" creates="<<st.creates
+             <<" blocked_joins="<<st.blocked_joins<<" joins="<<st.joins<<" exits="<<st.exits<<" live_worker=1 nested="<<st.nested_retired<<" nested_live=1 sibling="<<st.sibling_retired<<" sibling_live=1 last_context="<<st.last_context<<'\n';
+    const auto* accepted=p.last_pair_accepted_create();const auto* refused=p.last_pair_create_probe();
+    if(!accepted || !refused || accepted->caller!=0x1000002 || refused->caller!=0x1000002 ||
+       accepted->argument!=1 || refused->argument!=2 || accepted->priority!=1501 || refused->priority!=1502 ||
+       accepted->stack_bytes!=4096 || refused->stack_bytes!=4096 || accepted->flags!=1 || refused->flags!=1 ||
+       accepted->id_out!=0xd0102f70 || accepted->descriptor!=0x20090 || accepted->name!=0x1bfe0 ||
+       accepted->id_out!=refused->id_out || accepted->descriptor!=refused->descriptor || accepted->name!=refused->name)
+        throw std::runtime_error("unexpected actual sibling request args");
+    const auto print_req=[](std::string_view label,const PpuCreateProbe& a){
+        std::cout<<label<<" caller=0x"<<std::hex<<a.caller<<" id_out=0x"<<a.id_out<<" descriptor=0x"<<a.descriptor
+                 <<" arg=0x"<<a.argument<<" name=0x"<<a.name<<std::dec<<" priority="<<a.priority
+                 <<" stack="<<a.stack_bytes<<" flags="<<a.flags<<'\n';
+    };
+    print_req("accepted_create",*accepted);print_req("refused_create",*refused);
+    constexpr char hex[]="0123456789abcdef";std::cout<<"tty_hex=";
+    for(auto byte:p.tty()){
+        if(byte.channel!=0)throw std::runtime_error("unexpected TTY channel");
+        std::cout<<hex[byte.value>>4]<<hex[byte.value&15];
+    }
+    std::cout<<'\n';return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

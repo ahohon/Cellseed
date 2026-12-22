@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.50
+
+- Seventh actual original TRIANGLE_FAN draw commits: 78,283 lit pixels, next QUAD_STRIP, no flip.
+- Separate actual QUAD_STRIP color/depth reference: 32,256 lit pixels, alternative diagonal mismatch verified.
+- Opt-in four real PPU contexts with two nested siblings. Original event-flag homebrew has actual three creates, 1,881/2,790 exact TTY bytes, explicit refusal of next create.
+- Explicit SPU outbound host mailbox and bounded DFM invalid infinity-times-zero. Original explicit-host ALU reaches 184, FPU 86, no completed guest execution.
+- Integrated Linux Release, nine Vulkan/CPU references, 381/381 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated sanitizer and native Windows QA underway.
+
 ## 0.49
 
 - Sixth original TRIANGLE_STRIP commits: 49,523 lit pixels, next TRIANGLE_FAN; no frame or flip.
 - Separate actual TRIANGLE_FAN reference: 28,760 lit pixels, exact color and depth.
 - Opt-in three real PPU contexts, nested joins/TLS/guards. Original event-flag homebrew executes two creates, same 1,881/2,790 exact TTY bytes, next sibling create explicitly refused.
 - Bounded host-owned SPU inbound mailbox and exact FRDS; original ALU explicit-host observer reaches 183, FPU reaches 85.
-- Integrated Linux Release, eight Vulkan/CPU references, 361/361 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated sanitizer and native Windows QA underway.
+- Integrated Linux Release, eight Vulkan/CPU references, 361/361 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; native Windows 361/361 and original proofs passed. Both GitHub Actions passed at `9ca6257`; integrated targeted ASan/UBSan passed.
 
 ## 0.48
 

@@ -202,10 +202,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             }
             if (decoded) break;
             switch (w >> 21) {
-            case 0x00f: { // rchcnt: only explicitly modeled inbound mailbox
-                if(rb||ra!=29||!channels||!channels->inbound_capacity_)
-                    return {Stop::unsupported,0,cia,w};
-                gpr[rt]={channels->inbound_count_,0,0,0};
+            case 0x00f: { // rchcnt: only explicitly modeled ordinary mailboxes
+                if(rb||!channels)return {Stop::unsupported,0,cia,w};
+                if(ra==29&&channels->inbound_capacity_)
+                    gpr[rt]={channels->inbound_count_,0,0,0};
+                else if(ra==28&&channels->outbound_capacity_)
+                    gpr[rt]={channels->outbound_capacity_-channels->outbound_count_,0,0,0};
+                else return {Stop::unsupported,0,cia,w};
                 break;
             }
             case 0x00d: // rdch RT,CA
@@ -223,7 +226,12 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                         gpr[rt] = {value, 0, 0, 0};
                     }
                 } else {
-                    if (!channels->write(ra, gpr[rt][0])) return {Stop::channel_fault, 0, cia, w, ra};
+                    if(ra==28&&channels->outbound_capacity_){
+                        // Queue admission consumes a slot; only explicit host
+                        // drain acknowledges the pending word and frees it.
+                        if(!channels->push_outbound(gpr[rt][0]))
+                            return {Stop::channel_wait,0,cia,w,ra};
+                    }else if (!channels->write(ra, gpr[rt][0])) return {Stop::channel_fault, 0, cia, w, ra};
                 }
                 break;
             }

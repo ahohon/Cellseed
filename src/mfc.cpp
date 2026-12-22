@@ -14,6 +14,30 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,InboundMailboxProfile profile)
     if(!inbound_capacity_||inbound_capacity_>max_inbound_capacity_)
         throw std::invalid_argument("inbound mailbox capacity must be 1..4");
 }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,OutboundMailboxProfile profile)
+    : ram_(ram),spu_(spu),outbound_capacity_(profile.capacity) {
+    if(!outbound_capacity_||outbound_capacity_>max_outbound_capacity_)
+        throw std::invalid_argument("outbound mailbox capacity must be 1..4");
+}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,InboundMailboxProfile inbound,OutboundMailboxProfile outbound)
+    : MfcChannels(ram,spu,inbound) {
+    if(!outbound.capacity||outbound.capacity>max_outbound_capacity_)
+        throw std::invalid_argument("outbound mailbox capacity must be 1..4");
+    outbound_capacity_=outbound.capacity;
+}
+bool MfcChannels::push_outbound(std::uint32_t value) noexcept {
+    if(!outbound_capacity_||outbound_count_==outbound_capacity_)return false;
+    outbound_[(outbound_head_+outbound_count_)%outbound_capacity_]=value;
+    ++outbound_count_;
+    return true;
+}
+std::optional<std::uint32_t> MfcChannels::host_read_outbound() noexcept {
+    if(!outbound_count_)return std::nullopt;
+    const auto value=outbound_[outbound_head_];
+    outbound_head_=(outbound_head_+1)%outbound_capacity_;
+    --outbound_count_;
+    return value;
+}
 InboundWriteStatus MfcChannels::host_write_inbound(std::uint32_t value) noexcept {
     if(!inbound_capacity_)return InboundWriteStatus::disabled;
     if(inbound_count_==inbound_capacity_)return InboundWriteStatus::full;

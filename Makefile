@@ -1402,3 +1402,38 @@ $(BUILD)/lv2_nested_thread_tests: tests/lv2_nested_thread_tests.cpp $(OBJ) | $(B
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
 test-lv2-nested-thread: $(APP) $(BUILD)/lv2_nested_thread_tests
 	$(PYTHON) -B tests/test_lv2_nested_thread.py $(APP) $(BUILD)/lv2_nested_thread_tests
+
+# Seventh original TRIANGLE_FAN prefix, independent exact raw RGBA reference.
+.PHONY: test-public-draw-prefix-seven
+test-public-draw-prefix-seven: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)"
+
+.PHONY: test-spu-outbound-mailbox-050
+test: test-spu-outbound-mailbox-050
+test-spu-outbound-mailbox-050: $(BUILD)/spu_outbound_mailbox_050
+	$(BUILD)/spu_outbound_mailbox_050
+$(BUILD)/spu_outbound_mailbox_050: tests/spu_outbound_mailbox_050.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_outbound_050: tools/inspect_public_spu_outbound_050.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-dfm-invalid-050
+test: test-spu-dfm-invalid-050
+test-spu-dfm-invalid-050: $(BUILD)/spu_dfm_048_driver
+	$(PYTHON) tests/test_spu_dfm_invalid_050.py $(BUILD)/spu_dfm_048_driver
+$(BUILD)/inspect_public_spu_dfm_invalid_050: tools/inspect_public_spu_dfm_invalid_050.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-public-sibling-sync
+$(BUILD)/inspect_public_sibling_sync: tools/inspect_public_sibling_sync.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-sibling-sync: $(APP) $(BUILD)/inspect_public_sibling_sync
+	$(PYTHON) -B tools/verify_public_sibling_sync.py $(APP) "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)" --observer $(BUILD)/inspect_public_sibling_sync
+
+.PHONY: test-lv2-sibling-thread
+test: test-lv2-sibling-thread
+$(BUILD)/lv2_sibling_thread_tests: tests/lv2_sibling_thread_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-sibling-thread: $(APP) $(BUILD)/lv2_sibling_thread_tests
+	$(PYTHON) -B tests/test_lv2_sibling_thread.py $(APP) $(BUILD)/lv2_sibling_thread_tests

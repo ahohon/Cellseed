@@ -17,6 +17,7 @@ struct MfcDiagnostic {
 // Explicit host-owned harness profile. Queue depth is a host-selected model
 // limit (1..4), not a claim about a physical console's implementation.
 struct InboundMailboxProfile { unsigned capacity; };
+struct OutboundMailboxProfile { unsigned capacity; };
 enum class InboundWriteStatus { accepted, disabled, full };
 struct MfcCounters {
     std::uint64_t gets = 0;
@@ -38,6 +39,10 @@ class MfcChannels {
     std::array<std::uint32_t,max_inbound_capacity_> inbound_{};
     unsigned inbound_capacity_=0, inbound_head_=0, inbound_count_=0;
     [[nodiscard]] std::optional<std::uint32_t> pop_inbound() noexcept;
+    static constexpr unsigned max_outbound_capacity_=4;
+    std::array<std::uint32_t,max_outbound_capacity_> outbound_{};
+    unsigned outbound_capacity_=0,outbound_head_=0,outbound_count_=0;
+    [[nodiscard]] bool push_outbound(std::uint32_t value) noexcept;
     bool issue(std::uint32_t word) noexcept;
     bool write(unsigned channel, std::uint32_t value) noexcept;
     bool read(unsigned channel, std::uint32_t& value) noexcept;
@@ -46,6 +51,8 @@ class MfcChannels {
 public:
     MfcChannels(Memory& ram, Spu& spu) : ram_(ram), spu_(spu) {}
     MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile profile);
+    MfcChannels(Memory& ram, Spu& spu, OutboundMailboxProfile profile);
+    MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile inbound, OutboundMailboxProfile outbound);
     // Single-threaded host lifecycle calls between run() slices. Explicit
     // writes only; no automatic producer or guest-visible fake response.
     [[nodiscard]] InboundWriteStatus host_write_inbound(std::uint32_t value) noexcept;
@@ -56,6 +63,17 @@ public:
     [[nodiscard]] std::optional<unsigned> inbound_capacity() const noexcept {
         if(!inbound_capacity_)return std::nullopt;
         return inbound_capacity_;
+    }
+    // A real host drain acknowledges a queued outbound word and frees its
+    // slot. Nullopt means disabled or empty; capacity distinguishes them.
+    [[nodiscard]] std::optional<std::uint32_t> host_read_outbound() noexcept;
+    [[nodiscard]] std::optional<unsigned> outbound_count() const noexcept {
+        if(!outbound_capacity_)return std::nullopt;
+        return outbound_count_;
+    }
+    [[nodiscard]] std::optional<unsigned> outbound_capacity() const noexcept {
+        if(!outbound_capacity_)return std::nullopt;
+        return outbound_capacity_;
     }
     MfcChannels(const MfcChannels&) = delete;
     MfcChannels& operator=(const MfcChannels&) = delete;

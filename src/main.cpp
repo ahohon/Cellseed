@@ -123,6 +123,7 @@ int usage() {
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
+              << "       cellseed --lv2-cell-page-thread-sibling-sync FILE [budget] (opt-in main, master and two nested siblings)\n"
               << "       cellseed --lv2-cell-page-thread-nested-sync FILE [budget] (opt-in main, worker and one nested child)\n"
               << "       cellseed --lv2-cell-page-thread-pair-sync FILE [budget] (opt-in two-context event flags and lwmutex)\n"
               << "       cellseed --lv2-cell-page-thread-pair-event-flags FILE [budget] (opt-in two private PPU event waiters; bounded virtual deadlines)\n"
@@ -312,7 +313,8 @@ int main(int argc, char** argv) {
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
         const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
-        const bool nested_sync=command=="--lv2-cell-page-thread-nested-sync";
+        const bool sibling_sync=command=="--lv2-cell-page-thread-sibling-sync";
+        const bool nested_sync=sibling_sync || command=="--lv2-cell-page-thread-nested-sync";
         const bool pair_sync=nested_sync || command=="--lv2-cell-page-thread-pair-sync";
         const bool pair_events=pair_sync || command=="--lv2-cell-page-thread-pair-event-flags";
         const bool thread_pair=pair_events || command=="--lv2-cell-page-thread-pair";
@@ -339,7 +341,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(thread_pair && !(nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
+                if(thread_pair && !(sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
                 if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
@@ -411,6 +413,16 @@ int main(int argc, char** argv) {
                     const auto* st=process.thread_pair_stats();
                     std::cout<<"lv2.nested retired="<<st->nested_retired<<" nested_live="<<process.thread_pair_nested_live()
                              <<" worker_waiting="<<process.thread_pair_worker_waiting()<<" last_context="<<st->last_context<<'\n';
+                }
+                if(process.thread_pair_sibling_enabled()){
+                    const auto* st=process.thread_pair_stats();
+                    std::cout<<"lv2.sibling retired="<<st->sibling_retired<<" sibling_live="<<process.thread_pair_sibling_live()<<'\n';
+                    if(const auto* accepted=process.last_pair_accepted_create())
+                        std::cout<<"lv2.accepted_create caller=0x"<<std::hex<<accepted->caller<<" arg=0x"<<accepted->argument<<std::dec
+                                 <<" priority="<<accepted->priority<<" stack="<<accepted->stack_bytes<<" flags="<<accepted->flags<<'\n';
+                    if(const auto* req=process.last_pair_create_probe())
+                        std::cout<<"lv2.create_request caller=0x"<<std::hex<<req->caller<<" arg=0x"<<req->argument<<std::dec
+                                 <<" priority="<<req->priority<<" stack="<<req->stack_bytes<<" flags="<<req->flags<<'\n';
                 }
                 if(const auto* st=process.thread_pair_mutex_stats()){
                     std::cout<<"lv2.pair_mutex creates="<<st->creates<<" locks="<<st->locks<<" unlocks="<<st->unlocks
