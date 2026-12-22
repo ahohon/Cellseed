@@ -258,7 +258,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             return false;
     }
     if(published==ctx.fifo_get)return true;
-    if(headless_flip_ && headless_flip_->pending)return false;
+    if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
     // Default transaction covers entire PUT batch. Explicit prefix
@@ -276,6 +276,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     std::uint32_t primitive_packets=0,primitive_writes=0,invalidations=0;
     enum class PointPhase { none,begun,batched,closed };
     std::optional<HeadlessFlipBuffer> queued_flip;
+    std::optional<RsxExperimentalHeadlessFrame> queued_experimental_flip;
     PointPhase point_phase=PointPhase::none;
     struct PointRange { std::uint32_t first,count; };
     std::array<PointRange,2> point_ranges{};
@@ -441,6 +442,46 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(!word)return reject(0,0,0);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
             return reject(*word,*word&0xffffu,0);
+        // Exact observed tail after all fourteen correctly ordered live
+        // draws, only in the separately installed experimental headless
+        // profile. The original guest first disables polygon stipple,
+        // then appends FLIP id0. Nothing skipped, no generic flip fallback.
+        if(experimental_prefix_flip_ && rsx_draw_prefix_ && rsx_draw_prefix_->committed==14){
+            auto& h=*experimental_prefix_flip_;
+            const auto arg=published-next_get>=8?m.read_rsx_io_word(next_get+4):std::nullopt;
+            if(ctx.fifo_get!=0x1544u || published!=0x1554u || !arg || h.pending || h.front || h.submitted ||
+               h.reserved_pixels.size()!=RsxExperimentalHeadlessFlipState::bytes || !h.front_pixels.empty())
+                return reject(*word,*word&0xffffu,arg.value_or(0));
+            if(next_get==0x1544u){
+                if(*word!=0x0004147cu || *arg!=0u || !primitive || primitive->polygon_stipple!=1u)
+                    return reject(*word,*word&0xffffu,*arg);
+                // The normal state parser below actually stages stipple=0.
+            }else if(next_get==0x154cu){
+                if(*word!=0x0004feacu || *arg!=0u || published-next_get!=8 || queued_experimental_flip ||
+                   point_phase!=PointPhase::none || point_scopes || !primitive || primitive->polygon_stipple!=0u ||
+                   !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+                   !flip_append_ || flip_append_->commands!=1 || !gcm_first_segment_ ||
+                   flip_append_->last_ea!=gcm_first_segment_->io+next_get || flip_append_->last_id!=*arg ||
+                   !display_setup_ || !display_setup_->buffers[*arg] || !surface || !surface->complete)
+                    return reject(*word,*word&0xffffu,*arg);
+                const auto& q=*rsx_draw_prefix_;
+                if(q.reference_mode!=RsxPrefixMode::experimental_ideal_smooth || q.verified_prefix_draws!=10 ||
+                   q.uncalibrated_draw_mask!=0x400u || q.surface_quality!=uncalibrated ||
+                   q.first_uncalibrated_ordinal!=10u || q.first_uncalibrated_begin_io!=0x1408u ||
+                   q.experimental_model!=RsxExperimentalModel::ideal_area_integral_smooth_polygon_v1)
+                    return reject(*word,0xfeac,*arg);
+                const auto& d=*display_setup_->buffers[*arg];
+                const auto base=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+                constexpr auto bytes=RsxExperimentalHeadlessFlipState::bytes;
+                if(d.offset!=0 || d.width!=RsxExperimentalHeadlessFlipState::width || d.height!=RsxExperimentalHeadlessFlipState::height ||
+                   d.pitch!=5120 || d.offset!=*surface->offset[0] || d.pitch!=*surface->pitch[0] ||
+                   d.width!=surface->width || d.height!=surface->height || surface->color_span!=bytes ||
+                   d.offset>=m.rsx_local_size() || bytes>m.rsx_local_size()-d.offset || m.data_prefix(base,bytes,false)!=bytes)
+                    return reject(*word,0xfeac,*arg);
+                queued_experimental_flip=RsxExperimentalHeadlessFrame{HeadlessFlipBuffer{*arg,d},q,published,published,next_ref,next_get};
+                next_get+=8;continue;
+            }else return reject(*word,*word&0xffffu,*arg);
+        }
         if(headless_flip_ && *word==0x0004feacu){
             if(published-next_get<8)return reject(*word,0xfeac,0);
             const auto arg=m.read_rsx_io_word(next_get+4);
@@ -782,7 +823,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
-    if(rsx_draw_prefix_ && point_phase!=PointPhase::closed)return reject(0,0x1808,0);
+    if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
     if(point_phase==PointPhase::closed){
         // Narrow owned POINTS interface. All source and attachment spans
         // privately staged, never pass Memory or a live guest pointer.
@@ -967,7 +1008,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         primitive->packets+=primitive_packets;primitive->writes+=primitive_writes;
         primitive->invalidations+=invalidations;rsx_primitive_state_=*primitive;
     }
-    if(rsx_draw_prefix_){
+    if(rsx_draw_prefix_ && point_phase==PointPhase::closed){
         // No allocation: this fixed record is committed only after all
         // private rendering/backing checks and guest A/Z, GET/REF/state.
         // A refusal above cannot touch ordinal or quality. Later exact
@@ -993,6 +1034,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(queued_flip){
         headless_flip_->pending=queued_flip;++headless_flip_->submitted;
     }
+    if(queued_experimental_flip){
+        experimental_prefix_flip_->pending=queued_experimental_flip;++experimental_prefix_flip_->submitted;
+    }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;
 }
@@ -1015,6 +1059,38 @@ bool Lv2Process::latch_headless_flip(Memory& m) noexcept {
             pixels[static_cast<std::size_t>(y)*d.width*4+x]=static_cast<std::uint8_t>(
                 m.read(base+static_cast<std::uint64_t>(y)*d.pitch+x,1));
     h.front_pixels=pixels;h.front=selected;h.pending.reset();++h.completed;
+    flip_waiting_->done=true;
+    return true;
+}
+bool Lv2Process::latch_experimental_prefix_flip(Memory& m) noexcept {
+    if(main_memory_!=&m || terminal_ || !experimental_prefix_flip_ || !experimental_prefix_flip_->pending ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || !rsx_draw_prefix_ || !display_setup_ ||
+       !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_context_ ||
+       !rsx_surface_state_->offset[0] || !rsx_surface_state_->pitch[0] ||
+       !m.covers(control,Memory::rsx_context_bytes) || !m.rsx_local_size())return false;
+    auto& h=*experimental_prefix_flip_;
+    const auto selected=*h.pending;
+    const auto& d=selected.selected.descriptor;
+    constexpr auto bytes=RsxExperimentalHeadlessFlipState::bytes;
+    if(h.front || h.submitted!=1 || h.completed || h.reserved_pixels.size()!=bytes || !h.front_pixels.empty() ||
+       selected.selected.id!=0 || !display_setup_->buffers[0] || *display_setup_->buffers[0]!=d ||
+       selected.quality!=*rsx_draw_prefix_ || selected.quality.surface_quality!=RsxDrawQuality::uncalibrated_ideal_smooth ||
+       selected.queue_io!=0x154cu || selected.guest_get!=0x1554u || selected.guest_put!=0x1554u ||
+       rsx_context_->fifo_get!=selected.guest_get || rsx_context_->fifo_ref!=selected.guest_ref ||
+       m.read(Memory::rsx_context_base+0x40,4)!=selected.guest_put ||
+       m.read(Memory::rsx_context_base+0x44,4)!=selected.guest_get ||
+       m.read(Memory::rsx_context_base+0x48,4)!=selected.guest_ref ||
+       d.offset!=0 || d.pitch!=5120 || d.width!=RsxExperimentalHeadlessFlipState::width || d.height!=RsxExperimentalHeadlessFlipState::height ||
+       *rsx_surface_state_->offset[0]!=d.offset || *rsx_surface_state_->pitch[0]!=d.pitch ||
+       rsx_surface_state_->width!=d.width || rsx_surface_state_->height!=d.height || rsx_surface_state_->color_span!=bytes)
+        return false;
+    const auto base=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+    if(d.offset>=m.rsx_local_size() || bytes>m.rsx_local_size()-d.offset || m.data_prefix(base,bytes,false)!=bytes)return false;
+    // Actual packed color scanout from backed committed guest memory, not
+    // reconstructed samples. All storage preallocated; after validation,
+    // copy completes before publishing front descriptor/quality and DONE.
+    for(std::size_t i=0;i<bytes;++i)h.reserved_pixels[i]=static_cast<std::uint8_t>(m.read(base+i,1));
+    h.front_pixels.swap(h.reserved_pixels);h.front=selected;h.pending.reset();++h.completed;
     flip_waiting_->done=true;
     return true;
 }
@@ -1046,7 +1122,7 @@ Stop Lv2Process::flip_waiting_import(std::uint32_t nid,Ppu& p,Memory& m) noexcep
     auto& flip=*flip_waiting_;
     if(nid==0xb2e761d4) {
         // Void export: reset marks waiting, not completion nor even submission.
-        if(headless_flip_ && headless_flip_->pending)return Stop::model_limit;
+        if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return Stop::model_limit;
         flip.status_known=true;flip.done=false;++flip.resets;return Stop::running;
     }
     if(nid==0x72a577ce){
@@ -1091,7 +1167,7 @@ Stop Lv2Process::display_setup_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
     if(main_cpu_!=&p || main_memory_!=&m || !display_setup_ ||
        !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
     auto& setup=*display_setup_;
-    if(headless_flip_ && headless_flip_->pending)return Stop::model_limit;
+    if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return Stop::model_limit;
     if(nid==0x4ae8d215) {
         const auto mode=static_cast<std::uint32_t>(p.gpr[3]);
         if(mode<1 || mode>3)return Stop::model_limit;
@@ -1179,6 +1255,71 @@ Stop Lv2Process::virtual_video_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
         ++video.config_queries;p.gpr[3]=0;return Stop::running;
     }
     return Stop::unhandled_import;
+}
+namespace {
+std::uint32_t tiled_pitch(std::uint32_t size) noexcept {
+    constexpr std::array<std::uint32_t,33> pitches{
+        0,512,768,1024,1280,1536,1792,2048,2560,3072,3328,3584,
+        4096,5120,6144,6656,7168,8192,10240,12288,13312,14336,
+        16384,20480,24576,26624,28672,32768,40960,49152,53248,57344,65536};
+    const auto it=std::lower_bound(pitches.begin(),pitches.end(),size);
+    return it==pitches.end()?0:*it;
+}
+}
+Stop Lv2Process::gcm_bind_tile_import(Ppu& p,Memory& m) noexcept {
+    // Primary ABI is error_code(u8); valid index sets the bound bit. There
+    // is no overlap validation in the primary implementation. This
+    // profile requires an already admitted descriptor, not a default tile.
+    if(!gcm_bind_tile_enabled_ || !gcm_tile_info_ || main_cpu_!=&p || main_memory_!=&m ||
+       !gcm_first_segment_ || !rsx_context_ || !m.has_rsx_context() || p.gpr[3]>UINT8_MAX)
+        return Stop::model_limit;
+    const auto index=p.gpr[3];
+    if(index>=gcm_tile_info_->slots.size()){
+        p.gpr[3]=signed_result(0x80210003);return Stop::running;
+    }
+    const auto& d=gcm_tile_info_->slots[index];
+    if(!d || std::uint64_t(d->offset)+d->size>m.rsx_local_size() ||
+       gcm_tile_info_->bind_requests==UINT64_MAX)return Stop::model_limit;
+    gcm_tile_info_->bound[index]=true;
+    ++gcm_tile_info_->bind_requests;
+    p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::gcm_tile_info_import(Ppu& p,Memory& m) noexcept {
+    // Primary ABI u8,u8,u32,u32,u32,u8,u16,u8; all eight arguments must
+    // be canonical for this profile. Firmware validation order is observable.
+    if(!gcm_tile_info_ || main_cpu_!=&p || main_memory_!=&m ||
+       !gcm_first_segment_ || !rsx_context_ || !m.has_rsx_context())return Stop::model_limit;
+    const auto index=p.gpr[3],location=p.gpr[4],offset=p.gpr[5],size=p.gpr[6],
+               pitch=p.gpr[7],comp=p.gpr[8],base=p.gpr[9],bank=p.gpr[10];
+    if(index>UINT8_MAX||location>UINT8_MAX||offset>UINT32_MAX||size>UINT32_MAX||
+       pitch>UINT32_MAX||comp>UINT8_MAX||base>UINT16_MAX||bank>UINT8_MAX)return Stop::model_limit;
+    if(index>=gcm_tile_info_->slots.size()||base>=2048||bank>=4){
+        p.gpr[3]=signed_result(0x80210003);return Stop::running;
+    }
+    if((offset&0xffff)||(size&0xffff)||(pitch&0xff)){
+        p.gpr[3]=signed_result(0x80210004);return Stop::running;
+    }
+    if(location>=2||(comp!=0&&(comp<7||comp>12))){
+        p.gpr[3]=signed_result(0x80210002);return Stop::running;
+    }
+    // Only backed local uncompressed, positive discrete pitch descriptors.
+    // Valid but unmodelled meanings are explicit stops, not fake success.
+    if(location!=0||comp!=0||size==0||pitch==0||tiled_pitch(static_cast<std::uint32_t>(pitch))!=pitch||
+       offset+size>m.rsx_local_size()||gcm_tile_info_->requests==UINT64_MAX)return Stop::model_limit;
+    gcm_tile_info_->slots[index]=GcmTileDescriptor{static_cast<std::uint8_t>(location),
+        static_cast<std::uint8_t>(comp),static_cast<std::uint8_t>(bank),static_cast<std::uint16_t>(base),
+        static_cast<std::uint32_t>(offset),static_cast<std::uint32_t>(size),static_cast<std::uint32_t>(pitch)};
+    ++gcm_tile_info_->requests;
+    p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::gcm_tiled_pitch_import(Ppu& p,Memory& m) noexcept {
+    // Primary ABI is u32(u32); this bounded profile admits only canonical u32
+    // arguments from the initialized main process. No tiled surface is bound.
+    if(!gcm_tiled_pitch_enabled_ || main_cpu_!=&p || main_memory_!=&m ||
+       !gcm_first_segment_ || !rsx_context_ || !m.has_rsx_context() ||
+       p.gpr[3]>UINT32_MAX)return Stop::model_limit;
+    p.gpr[3]=tiled_pitch(static_cast<std::uint32_t>(p.gpr[3]));
+    return Stop::running;
 }
 Stop Lv2Process::gcm_debug_output_import(Ppu& p,Memory& m) noexcept {
     // Primary ABI is void(s32). Do not invent a return code, do not consume
@@ -1559,7 +1700,7 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
         return false;
     }
     if(*next<clock_us_)return false;
-    std::array<std::uint64_t,7> actual{};
+    std::array<std::uint64_t,10> actual{};
     // Validate every simultaneously due publication before changing clock,
     // a flag or either sleeping CPU. A refused state never partly completes.
     for(std::size_t i=0;i<q.flag_waits.size();++i){
@@ -1627,7 +1768,7 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         if((mode&~15u)==32)return std::uint64_t{0};
         return pat;
     };
-    std::array<std::size_t,7> others{};
+    std::array<std::size_t,10> others{};
     std::size_t count_waiting=0;
     for(std::size_t i=0;i<q.context_limit;++i)
         if(i!=owner && q.flag_waits[i] && q.flag_waits[i]->id==id)
@@ -1699,7 +1840,7 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
             }
             f->pattern=staged_pattern;++event_flag_stats_.sets;return ret(0);
         }
-        // Insertion sort over the finite queue (at most six other PPUs).
+        // Insertion sort over the finite queue (at most nine other PPUs).
         const auto before=[&](std::size_t a,std::size_t b){
             if(f->protocol==2 && a && b && q.children[a-1].priority!=q.children[b-1].priority)
                 return q.children[a-1].priority<q.children[b-1].priority;
@@ -1710,8 +1851,8 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
             while(k && before(idx,others[k-1])){others[k]=others[k-1];--k;}
             others[k]=idx;
         }
-        std::array<std::uint64_t,7> snapshots{};
-        std::array<bool,7> wake{};
+        std::array<std::uint64_t,10> snapshots{};
+        std::array<bool,10> wake{};
         for(std::size_t j=0;j<count_waiting;++j){
             const auto idx=others[j];const auto& w=*q.flag_waits[idx];
             if(!satisfied(staged_pattern,w.mask,w.mode))continue;
@@ -1883,7 +2024,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
     if(!budget)return {{Stop::budget,0,main.pc,0}};
     if(!main_cpu_){
         main_cpu_=&main;main_memory_=&mem;
-        if((q.context_limit==4 && !mem.enable_third_worker_slot()) || (q.context_limit==5 && !mem.enable_fourth_worker_slot()) || (q.context_limit==6 && !mem.enable_fifth_worker_slot()) || (q.context_limit==7 && !mem.enable_sixth_worker_slot()))
+        if((q.context_limit==4 && !mem.enable_third_worker_slot()) || (q.context_limit==5 && !mem.enable_fourth_worker_slot()) || (q.context_limit==6 && !mem.enable_fifth_worker_slot()) || (q.context_limit==7 && !mem.enable_sixth_worker_slot()) || (q.context_limit==8 && !mem.enable_seventh_worker_slot()) || (q.context_limit==9 && !mem.enable_eighth_worker_slot()) || (q.context_limit==10 && !mem.enable_ninth_worker_slot()))
             return *(terminal_=Lv2Result{{Stop::model_limit,0,main.pc,0}});
         const auto& t=*tls_;
         if(!mem.covers(t.va,t.filesz) || (t.filesz && mem.data_prefix(t.va,t.filesz,false)!=t.filesz) ||
@@ -1913,14 +2054,15 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
     const auto orphan_zombie=[&](std::size_t target){
         if(!q.zombie_master_exit || target<2 || target>=q.context_limit)return false;
         const auto& child=q.children[target-1];
-        return child.parent==1 && child.state==Child::exited && child.tls_released &&
+        return child.parent==1 && child.creator_id==PpuThreadPair::original_id(1) && child.state==Child::exited && child.tls_released &&
                mem.covers(Memory::worker_stack_at(target-1),Memory::worker_stack_bytes) &&
                !mem.covers(Memory::worker_tls_at(target-1),1) &&
                !q.joins[target] && !q.flag_waits[target] && !q.mutex_waits[target] && !q.sleep_waits[target];
     };
     const auto join_authorized=[&](std::size_t target,std::size_t caller){
-        return q.children[target-1].parent==caller ||
-               (caller==0 && q.children[0].state==Child::reaped && orphan_zombie(target));
+        const auto& child=q.children[target-1];
+        return !child.detached && ((child.parent==caller && child.creator_id==q.id(caller)) ||
+               (caller==0 && q.master_reaped && orphan_zombie(target)));
     };
     const auto valid_saved_join=[&](std::size_t parent,std::size_t target){
         const auto& j=q.joins[parent];const auto& caller=q.cpu(main,parent);
@@ -1938,6 +2080,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
            (q.exit_wrapper && pending_private_output(join.target)) ||
            !(child.tls_released?mem.reap_worker_stack(join.target-1):mem.free_worker_thread(join.target-1)))return false;
         mem.write(join.out,8,child.exit_value);caller.gpr[3]=0;child.state=Child::reaped;
+        if(join.target==1 && child.tid==PpuThreadPair::original_id(1))q.master_reaped=true;
         if(parent!=child.parent)++q.zombie_stats.orphan_joins;
         q.joins[parent].reset();++q.stats.joins;return true;
     };
@@ -1961,7 +2104,8 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
         }
         auto trap=p.step(mem);retired+=trap.retired;
-        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:current==3?q.stats.sibling_retired:current==4?q.stats.third_sibling_retired:current==5?q.stats.fourth_sibling_retired:q.stats.fifth_sibling_retired)+=trap.retired;
+        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:current==3?q.stats.sibling_retired:current==4?q.stats.third_sibling_retired:current==5?q.stats.fourth_sibling_retired:current==6?q.stats.fifth_sibling_retired:current==7?q.stats.detached_second_retired:current==8?q.stats.detached_third_retired:q.stats.detached_fourth_retired)+=trap.retired;
+        if(worker && q.children[current-1].detached)q.reuse_stats.retired+=trap.retired;
         q.next_context=(current+1)%q.context_limit;trap.retired=retired;
         if(trap.reason==Stop::running)continue;
         if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});
@@ -1993,23 +2137,34 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 // admits one extra sibling created by that master, never
                 // a peer by main or deeper nesting by a descendant.
                 std::size_t target=q.context_limit;
+                bool reuse=false;
                 if(!current && q.children[0].state==Child::absent)target=1;
-                else if(current==1 && q.context_limit>=3){
-                    for(std::size_t i=2;i<q.context_limit;++i)if(q.children[i-1].state==Child::absent){target=i;break;}
+                else if(!current && q.detached_reuse && q.master_reaped &&
+                        q.reuse_stats.creates<PpuThreadPair::reuse_limit){
+                    if(q.children[0].state==Child::reaped)target=1;
+                    else for(std::size_t i=7;i<q.context_limit;++i)
+                        if(q.children[i-1].state==Child::absent || q.children[i-1].state==Child::reaped){target=i;break;}
+                    reuse=target<q.context_limit;
+                }else if(current==1 && q.context_limit>=3 && !q.children[0].detached && q.id(1)==PpuThreadPair::original_id(1)){
+                    // The detached extension is not an extra original sibling slot.
+                    for(std::size_t i=2;i<std::min<std::size_t>(q.context_limit,7);++i)
+                        if(q.children[i-1].state==Child::absent){target=i;break;}
                 }
-                const auto wanted_priority=1500u+static_cast<unsigned>(target>=2?target-2:0);
-                if(target>=q.context_limit || !tls_ready_ || prio!=wanted_priority ||
-                   sz!=Memory::worker_stack_bytes || flags!=1 || !mem.valid_output(out,8) ||
+                const auto wanted_priority=1500u+static_cast<unsigned>(!reuse && target>=2?target-2:0);
+                if(!target || target>=q.context_limit || target>q.children.size() || !tls_ready_ || prio!=wanted_priority ||
+                   sz!=Memory::worker_stack_bytes || flags!=(reuse?0u:1u) || !mem.valid_output(out,8) ||
                    !desc || (desc&7) || mem.data_prefix(desc,8,false)!=8 || !name_bytes ||
                    !mem.nul_within(name,name_bytes))return fail(Stop::model_limit);
                 const auto pc=mem.read(desc,4),toc=mem.read(desc+4,4);
                 if(!imports_.callback_target(pc) || (toc&3) || !q.initialized)return fail(Stop::model_limit);
                 if(!mem.map_worker_thread(std::span<const std::uint8_t>{q.tls_image.data(),tls_->filesz},tls_->memsz,target-1))
                     return fail(Stop::model_limit);
-                auto& child=q.children[target-1];child.cpu=Ppu{};child.cpu.pc=pc;
+                auto& child=q.children[target-1];child=PpuThreadPair::ChildSlot{};child.cpu.pc=pc;
                 child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
                 child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
-                child.parent=current;child.priority=static_cast<std::uint32_t>(prio);
+                child.parent=current;child.creator_id=q.id(current);child.priority=static_cast<std::uint32_t>(prio);
+                child.detached=reuse;child.tid=reuse?0x1000008ull+q.reuse_stats.creates:PpuThreadPair::original_id(target);
+                if(reuse){++q.reuse_stats.creates;q.reuse_stats.last_id=child.tid;q.reuse_stats.last_slot=target-1;}
                 child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;q.last_accepted=q.last_create;++q.stats.creates;
                 continue;
             }
@@ -2023,7 +2178,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 auto& child=q.children[current-1];
                 bool leaves_zombies=false;
                 for(std::size_t i=1;i<q.context_limit;++i){
-                    if(!q.live(i) || q.children[i-1].parent!=current)continue;
+                    if(!q.live(i) || q.children[i-1].parent!=current || q.children[i-1].creator_id!=q.id(current))continue;
                     // In this opt-in subset only a master whose children
                     // have already exited through the TLS-release wrapper
                     // may leave their actual joinable zombie stacks/IDs.
@@ -2036,13 +2191,16 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                    !pair_mutex_lifecycle_safe(mem,current) || pending_private_output(current))
                     return fail(Stop::model_limit);
                 const bool joining=q.joins[child.parent] && q.joins[child.parent]->target==current;
-                if(joining && !valid_saved_join(child.parent,current))return fail(Stop::model_limit);
+                if(joining && (child.detached || !valid_saved_join(child.parent,current)))return fail(Stop::model_limit);
                 // All potentially failing guest state checks precede the
                 // TLS release, exit state, and optional join publication.
                 if(!mem.release_worker_tls(current-1))return fail(Stop::model_limit);
                 child.tls_released=true;child.exit_value=p.gpr[3];child.state=Child::exited;
                 ++q.stats.exits;++xs.completed;if(leaves_zombies)++q.zombie_stats.master_exits;
-                if(joining && !complete_join(child.parent))return fail(Stop::model_limit);
+                if(child.detached){
+                    if(!mem.reap_worker_stack(current-1))return fail(Stop::model_limit);
+                    child.state=Child::reaped;++q.reuse_stats.reaped;q.reuse_stats.last_reaped_id=child.tid;q.reuse_stats.last_reaped_slot=current-1;
+                }else if(joining && !complete_join(child.parent))return fail(Stop::model_limit);
                 continue;
             }
             if(q.sync_services && (imp->kind()==PrxKind::clock || (!worker && (imp->kind()==PrxKind::on_exitspawn || imp->kind()==PrxKind::on_Exitspawn)))){
@@ -2092,6 +2250,10 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         }
         if(worker && n==41){
             auto& child=q.children[current-1];
+            // The new detached subset requires the actual user wrapper so
+            // that its TLS is released before stack teardown; raw is not
+            // silently treated as that wrapper.
+            if(child.detached)return fail(Stop::model_limit,n);
             // A parent cannot exit while any admitted descendant is live or
             // an exited child has not been joined.
             for(std::size_t i=1;i<q.context_limit;++i)
@@ -2154,7 +2316,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     if (blocked_) {
         // A zero-instruction poll may still complete a wait. Never let a
         // different CPU or address space consume the pending event result.
-        if(pending_flag_wait_ && (main_cpu_!=&ppu || main_memory_!=&memory))
+        if((pending_flag_wait_ || experimental_flip_sleep_pc_) && (main_cpu_!=&ppu || main_memory_!=&memory))
             return {{Stop::model_limit,0,ppu.pc,0}};
         if (clock_us_ < wake_us_) {
             auto result = *blocked_;
@@ -2174,6 +2336,20 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(pending.out)memory.write(pending.out,8,flag->pattern);
             ppu.gpr[3]=signed_result(0x8001000b); // CELL_ETIMEDOUT
             ++event_flag_stats_.timeouts;pending_flag_wait_.reset();
+        }else if(experimental_flip_sleep_pc_){
+            // Exactly the observed guest flip-poll usleep, with explicit
+            // virtual wake on this process only. Neither waking nor time
+            // advancement signals a flip; actual latch has already done so.
+            if(ppu.pc!=*experimental_flip_sleep_pc_ || ppu.gpr[3]!=300u || !experimental_prefix_flip_ ||
+               !experimental_prefix_flip_->front || experimental_prefix_flip_->virtual_sleep_requests!=1 ||
+               experimental_prefix_flip_->virtual_sleep_completions || !flip_waiting_ || !flip_waiting_->done ||
+               !rsx_draw_prefix_ || experimental_prefix_flip_->front->quality!=*rsx_draw_prefix_ ||
+               !memory.covers(control,Memory::rsx_context_bytes) || !memory.rsx_local_size()){
+                auto result=*blocked_;result.cpu.reason=Stop::model_limit;result.cpu.retired=0;
+                terminal_=result;experimental_flip_sleep_pc_.reset();blocked_.reset();return result;
+            }
+            ppu.gpr[3]=0;++experimental_prefix_flip_->virtual_sleep_completions;
+            experimental_flip_sleep_pc_.reset();
         }else ppu.gpr[3] = 0;
         blocked_.reset();
     }
@@ -2211,7 +2387,13 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=gcm_debug_output_ && imp->gcm_debug_output()
+            const auto outcome=gcm_bind_tile_enabled_ && imp->gcm_bind_tile()
+                ?gcm_bind_tile_import(ppu,memory)
+                :gcm_tile_info_ && imp->gcm_tile_info()
+                ?gcm_tile_info_import(ppu,memory)
+                :gcm_tiled_pitch_enabled_ && imp->gcm_tiled_pitch()
+                ?gcm_tiled_pitch_import(ppu,memory)
+                :gcm_debug_output_ && imp->gcm_debug_output()
                 ?gcm_debug_output_import(ppu,memory)
                 :flip_append_ && imp->flip_append()
                 ?flip_append_import(ppu,memory)
@@ -2259,7 +2441,19 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 return *terminal_;
             }
             if (!arg) { ppu.gpr[3] = 0; break; }
-            if(rsx_context_){trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;}
+            if(rsx_context_){
+                // Preserve the historical RSX timer guard except for the
+                // explicitly enabled one-shot experimental headless profile
+                // and exact observed polling syscall after a real latch.
+                // PSL1GHT sysUsleep(300) is syscall141, argument in us.
+                if(number!=141 || arg!=300 || !experimental_prefix_flip_ || !experimental_prefix_flip_->front ||
+                   experimental_prefix_flip_->completed!=1 || experimental_prefix_flip_->virtual_sleep_requests ||
+                   !flip_waiting_ || !flip_waiting_->done || flip_waiting_->waiting_queries!=1 || flip_waiting_->completed_queries ||
+                   !rsx_draw_prefix_ || experimental_prefix_flip_->front->quality!=*rsx_draw_prefix_ || experimental_flip_sleep_pc_){
+                    trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+                }
+                experimental_flip_sleep_pc_=ppu.pc;++experimental_prefix_flip_->virtual_sleep_requests;
+            }
             wake_us_ = clock_us_ + arg * scale;
             trap.reason = Stop::timer_wait;
             blocked_ = Lv2Result{trap, number};

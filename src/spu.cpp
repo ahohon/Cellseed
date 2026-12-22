@@ -262,6 +262,21 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x0c0: // a
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] + gpr[rb][i];
                 break;
+            case 0x340: { // addx: RA + RB + old RT low carry bit, word-wise
+                const auto carry=gpr[rt];
+                // ISA v1.2 p66 reserves the other 31 input bits of each
+                // carry word. Default refuses them atomically. Explicit
+                // experimental compatibility choice uses the specified
+                // LSB formula for the observed public reference cases.
+                Quad out{};
+                const bool low_bit=addx_carry_profile_==SpuAddxCarryProfile::low_bit_only_experimental;
+                for(unsigned i=0;i<4;++i){
+                    if(!low_bit&&carry[i]>1u)return {Stop::unsupported,0,cia,w};
+                    out[i]=gpr[ra][i]+gpr[rb][i]+(carry[i]&1u);
+                }
+                gpr[rt]=out;
+                break;
+            }
             case 0x0c8: // ah: eight independent 16-bit sums; no inter-halfword carry
                 for (unsigned i = 0; i != 4; ++i) {
                     const auto a = gpr[ra][i], b = gpr[rb][i];
@@ -396,14 +411,22 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                     // Ignore the right source words, even arbitrary raw bits.
                     const auto raw=gpr[ra][2*i];
                     auto value=spu_fp::extend_single(raw);
-                    const bool experimental=fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan;
+                    const bool negative_canonical=fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan_and_negative_quiet;
+                    const bool negative_payload=negative_canonical||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan_and_negative_quiet_payload;
+                    const bool experimental=negative_payload||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_nan;
                     if(!value&&(experimental||fesd_nan_profile_==SpuFesdNanProfile::canonicalize_positive_quiet_nan)&&
-                       spu_fp::is_positive_noncanonical_quiet_nan(raw)){
+                       (spu_fp::is_positive_noncanonical_quiet_nan(raw)||
+                        (negative_payload&&spu_fp::is_negative_noncanonical_quiet_nan(raw)))){
                         value=0x7ff8'0000'0000'0000ull;
                         status[i+1]|=0x0200u; // sticky nonpropagated NaN, ISA §9.3
                     }else if(!value&&experimental&&spu_fp::is_positive_signaling_nan(raw)){
                         value=0x7ff8'0000'0000'0000ull;
                         status[i+1]|=0x0600u; // INV and nonpropagated NAN, ISA §§9.2–9.3
+                    }else if(!value&&negative_canonical&&raw==0xffc00000u){
+                        // This explicit model selects the positive canonical
+                        // NaN sign. IBM/IEEE treat NaN sign as uninterpreted;
+                        // quiet state and zero diagnostic payload preserved.
+                        value=0x7ff8'0000'0000'0000ull;
                     }
                     if(!value)return {Stop::unsupported,0,cia,w};
                     out[2*i]=static_cast<std::uint32_t>(*value>>32);

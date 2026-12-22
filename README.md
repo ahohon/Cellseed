@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.54 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.55 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.55
+
+- First actual experimental headless flip from the unchanged public primitives homebrew: all14 actual draw scopes and the original flip-id0 FIFO command consumed (GET=PUT 0x1554), 1280x720 latched front, 182,663 lit pixels. The guest observes WAITING, explicit host latch copies the mapped display backing, a narrowly modeled virtual 300us wait completes, and the next actual guest query observes DONE after 22,681 retired/46 imports. Immediate-latch schedule also independently gives DONE. Front and surface carry sticky uncalibrated ideal-smooth mask 0x400, verified prefix10. 11 normal scenarios /210,311,145 byte/state/quality/status checks; focused ASan/UBSan 6 cases /127,365,510 checks passed. The actual guest then produces another PUT0x1ab8; bounded one-shot profile refuses the second publication at IO0x1554 method0x324, 22,813 retired/50 imports, preserving first front. No physical display timing or FPS. A separate static viewer displayed the SHA-verified latched image on Windows and closed normally; it is not a live emulator presentation.
+- Bounded detached worker reuse and separate additional guarded slots progressively admit four actual fresh IDs, preserve five original joinable zombies, and verify actual mutex ownership, wake, flags, reap and stale IDs. Owned direct checks 18,106 +19,843 +45,544 +39,785; original public event flag stops at 242,433 retired with 2,535/2,790 exact TTY bytes, two actual pending flag waits and one mutex waiter. Next actual joinable cancellation request refused. No fabricated exit.
+- Strict ADDX and explicit observed carry-LSB-only experimental policy with 34,208 vectors per profile; original ALU advances to 1,092 calls/65,478 exact bytes against both modern and historical PS3-derived public references, true 64 KiB cap refusal. Strict path remains 884 calls/52,166 exact bytes at reserved-input refusal. New explicit negative payload/sign-only canonical QNaN FESD models with 346,652 and 91,835 vectors; actual FPU 549 calls/32,391 exact bytes, natural negative signaling NaN refused. Historical and current references match; no physical FPSCR or universal reserved behavior claim.
+- Real static1 tiled pitch query, uncompressed tile metadata setup and bound-state registration: 196,650 +581 +140 direct checks. Unmodified ELF reaches 30,451 retired/84 imports; exact first local tile is bound, next actual compression enum9 remains refused. Context exists, FIFO still empty. No actual tiled memory interpretation or render claim.
+- Integrated Linux Release, 566/566 standalone Linux QA, merged actual headless and CPU/SPU/static1 original proofs, and independent targeted ASan/UBSan passed. Native Windows and automated CI validation tracked separately.
+
 ## New in 0.54
 
 - Exact-only original graphics still stops at the tenth BACK FILL polygon (156,155 lit pixels). Separate explicit experimental ideal-smooth policy consumes all 14 original draw scopes in order, 182,663 cumulative lit pixels, GET 0x1544 and PUT 0x1554; next real flip method 0xfeac refused; 246,551,895 exact byte/quality model checks. Quality tracking records ten verified host-reference draws, uncalibrated smooth scope ordinal 10 (mask 0x400), and sticky surface taint through later exact callbacks. Independent ideal rational-model pixels match the implementation, but physical public smooth reference differs (3,840/9,404 exact RGB in the 720x480 witness). No complete frame or flip, and no physical PS3 fidelity claim.
 - Explicit callback-free thread-exit wrapper releases guest TLS and permits real child exits. New zombie-preserving master exit profile keeps five original joinable zombies, releases only real joined master resources; 11 wrapper modes /9,464 checks and 10 zombie modes /14,288 checks. The unchanged public event flag homebrew reaches 241,811 instructions, 2,535/2,790 exact TTY bytes, actual master join and five retained child zombies; next detached create refused. No fabricated join or process exit.
 - Explicit architecture-permitted FESD default-QNaN policies (positive payload then positive signaling) preserve strict default, 164,510 and 246,173 independent full-state vectors. New explicitly attached 64 KiB bounded printf sink retains default 8 KiB. Actual ALU reaches 882 calls /52,038 exact bytes before unsupported ADDX; FPU 460 calls /27,140 exact bytes before unsupported negative QNaN; no guest completion or physical FPSCR measurement.
 - Actual unmodified static1 graphics-homebrew opt-in process parameter/64 KiB NX stack profile identifies the true 18 MiB allocation blocker. Explicit bounded 32 MiB user arena resolves it with 22,133 tests, preserving ordinary 4 MiB limit. Actual GCM initialization succeeds, explicit GCM debug level and video queries are processed (77 owned checks); current natural stop tiled pitch query at 4,069 retired /27 imports, real context exists, FIFO remains empty.
-- Full original exact-only normal suite: 336,666,834 A/Z/quality checks across 39 runs. Experimental normal suite: 246,551,895 checks across 16 runs; focused ASan/UBSan 6 cases/95,220,765 checks passed. Integrated Linux Release, 492/492 Linux QA, merged CPU and reference proofs and independent targeted ASan/UBSan passed. Native Windows and automated CI validation tracked separately.
+- Full original exact-only normal suite: 336,666,834 A/Z/quality checks across 39 runs. Experimental normal suite: 246,551,895 checks across 16 runs; focused ASan/UBSan 6 cases/95,220,765 checks passed. Integrated Linux Release, 492/492 Linux QA, merged CPU and reference proofs and independent targeted ASan/UBSan passed. Native Windows QA 492/492, all seven diagnostics and both GitHub Actions passed at `744aa61`.
 
 ## New in 0.53
 
@@ -191,11 +199,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_054.py --qa --run-qa -j 3
-python3 -B tools/build_054.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_055.py --qa --run-qa -j 3
+python3 -B tools/build_055.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-054](docs/BUILD-054.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-055](docs/BUILD-055.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

@@ -1639,7 +1639,7 @@ $(BUILD)/primitives_experimental_prefix: tests/optional/primitives_experimental_
 .PHONY: test-public-experimental-ideal-smooth-prefix
 test-public-experimental-ideal-smooth-prefix: $(BUILD)/primitives_experimental_prefix
 	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34","77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5","01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f","82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc","57563a6addd0ac937e903b6af6cd3f4ff2bd150d7f6fdf5b4fd9d630035d72e6","2cff5f745892e4ccae2e2fafc04811ae22c5c22a7fee5ff6ff0d4763d02b6d80","f2a5133e3ef3f3cf1725f5a84fbda2b413765b24cce0c35a043fa5f4d0c53abf","c2e93314366ff453a87f7668ff11da51607912abe7223f8b1154430a6dd02079","360ca052bc9d5d97a94d138e44d55ecdc5690237cd2aefe14a092c1298e97f21"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)"
-	$(BUILD)/primitives_experimental_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)" $(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset)
+	$(BUILD)/primitives_experimental_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" "$(IDEAL_SMOOTH_RGBA)" "$(IDEAL_SMOOTH_DEPTH)" "$(POLYGON_POINT_RGBA)" "$(POLYGON_LINE_RGBA)" "$(POLYGON_STIPPLE_RGBA)" $(if $(filter 1,$(PREFIX_EXPERIMENTAL_HEADLESS)),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--headless-flip-subset,--headless-flip),$(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset))
 
 
 $(BUILD)/inspect_public_spu_printf_sink_058: tools/inspect_public_spu_printf_sink_058.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
@@ -1660,3 +1660,134 @@ test: test-gcm-debug-output
 .PHONY: test-public-static1-debug-output
 test-public-static1-debug-output: test-gcm-debug-output test-public-static1-large-arena
 	$(PYTHON) tests/optional/static1_debug_output.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+
+
+.PHONY: test-public-detached-reuse test-lv2-detached-reuse
+test: test-lv2-detached-reuse
+$(BUILD)/inspect_public_detached_reuse: tools/inspect_public_detached_reuse.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-detached-reuse: $(APP) $(BUILD)/inspect_public_detached_reuse
+	$(PYTHON) -B tools/verify_public_detached_reuse.py $(APP) $(BUILD)/inspect_public_detached_reuse "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_detached_reuse_tests: tests/lv2_detached_reuse_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-detached-reuse: $(APP) $(BUILD)/lv2_detached_reuse_tests
+	$(PYTHON) -B tests/test_lv2_detached_reuse.py $(APP) $(BUILD)/lv2_detached_reuse_tests
+
+
+.PHONY: test-public-detached-pair test-lv2-detached-pair
+test: test-lv2-detached-pair
+$(BUILD)/inspect_public_detached_pair: tools/inspect_public_detached_pair.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-detached-pair: $(APP) $(BUILD)/inspect_public_detached_pair
+	$(PYTHON) -B tools/verify_public_detached_pair.py $(APP) $(BUILD)/inspect_public_detached_pair "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_detached_pair_tests: tests/lv2_detached_pair_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-detached-pair: $(APP) $(BUILD)/lv2_detached_pair_tests
+	$(PYTHON) -B tests/test_lv2_detached_pair.py $(APP) $(BUILD)/lv2_detached_pair_tests
+
+
+$(BUILD)/inspect_public_spu_addx_059: tools/inspect_public_spu_addx_059.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-addx-059
+test: test-spu-addx-059
+test-spu-addx-059: $(BUILD)/spu_addx_059
+	$(BUILD)/spu_addx_059
+$(BUILD)/spu_addx_059: tests/spu_addx_059.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_public_spu_addx_carry_060: tools/inspect_public_spu_addx_carry_060.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-addx-carry-060
+test: test-spu-addx-carry-060
+test-spu-addx-carry-060: $(BUILD)/spu_addx_carry_060
+	$(BUILD)/spu_addx_carry_060
+$(BUILD)/spu_addx_carry_060: tests/spu_addx_carry_060.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-gcm-tiled-pitch
+$(BUILD)/gcm_tiled_pitch_tests: tests/gcm_tiled_pitch_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-tiled-pitch: $(BUILD)/gcm_tiled_pitch_tests
+	$(PYTHON) tests/gcm_tiled_pitch.py $(BUILD)/gcm_tiled_pitch_tests
+test: test-gcm-tiled-pitch
+.PHONY: test-public-static1-tiled-pitch
+test-public-static1-tiled-pitch: test-gcm-tiled-pitch test-public-static1-debug-output
+	$(PYTHON) tests/optional/static1_tiled_pitch.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+
+
+.PHONY: test-public-detached-trio test-lv2-detached-trio
+test: test-lv2-detached-trio
+$(BUILD)/inspect_public_detached_trio: tools/inspect_public_detached_trio.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-detached-trio: $(APP) $(BUILD)/inspect_public_detached_trio
+	$(PYTHON) -B tools/verify_public_detached_trio.py $(APP) $(BUILD)/inspect_public_detached_trio "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_detached_trio_tests: tests/lv2_detached_trio_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-detached-trio: $(APP) $(BUILD)/lv2_detached_trio_tests
+	$(PYTHON) -B tests/test_lv2_detached_trio.py $(APP) $(BUILD)/lv2_detached_trio_tests
+
+
+.PHONY: test-public-detached-quartet test-lv2-detached-quartet
+test: test-lv2-detached-quartet
+$(BUILD)/inspect_public_detached_quartet: tools/inspect_public_detached_quartet.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-detached-quartet: $(APP) $(BUILD)/inspect_public_detached_quartet
+	$(PYTHON) -B tools/verify_public_detached_quartet.py $(APP) $(BUILD)/inspect_public_detached_quartet "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)"
+$(BUILD)/lv2_detached_quartet_tests: tests/lv2_detached_quartet_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-detached-quartet: $(APP) $(BUILD)/lv2_detached_quartet_tests
+	$(PYTHON) -B tests/test_lv2_detached_quartet.py $(APP) $(BUILD)/lv2_detached_quartet_tests
+
+
+$(BUILD)/inspect_public_spu_fesd_negative_qnan_061: tools/inspect_public_spu_fesd_negative_qnan_061.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fesd-negative-qnan-061
+test: test-spu-fesd-negative-qnan-061
+test-spu-fesd-negative-qnan-061: $(BUILD)/spu_fesd_negative_qnan_061_driver
+	$(PYTHON) tests/test_spu_fesd_negative_qnan_061.py $(BUILD)/spu_fesd_negative_qnan_061_driver
+$(BUILD)/spu_fesd_negative_qnan_061_driver: tests/spu_fesd_negative_qnan_061_driver.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_public_spu_fesd_negative_canonical_062: tools/inspect_public_spu_fesd_negative_canonical_062.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fesd-negative-canonical-062
+test: test-spu-fesd-negative-canonical-062
+test-spu-fesd-negative-canonical-062: $(BUILD)/spu_fesd_negative_canonical_062_driver
+	$(PYTHON) tests/test_spu_fesd_negative_canonical_062.py $(BUILD)/spu_fesd_negative_canonical_062_driver
+$(BUILD)/spu_fesd_negative_canonical_062_driver: tests/spu_fesd_negative_canonical_062_driver.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-gcm-tile-info
+$(BUILD)/gcm_tile_info_tests: tests/gcm_tile_info_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-tile-info: $(BUILD)/gcm_tile_info_tests
+	$(PYTHON) tests/gcm_tile_info.py $(BUILD)/gcm_tile_info_tests
+test: test-gcm-tile-info
+.PHONY: test-public-static1-tile-info
+test-public-static1-tile-info: test-gcm-tile-info test-public-static1-tiled-pitch
+	$(PYTHON) tests/optional/static1_tile_info.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+
+
+.PHONY: test-gcm-bind-tile
+$(BUILD)/gcm_bind_tile_tests: tests/gcm_bind_tile_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-bind-tile: $(BUILD)/gcm_bind_tile_tests
+	$(PYTHON) tests/gcm_bind_tile.py $(BUILD)/gcm_bind_tile_tests
+test: test-gcm-bind-tile
+.PHONY: test-public-static1-bind-tile
+test-public-static1-bind-tile: test-gcm-bind-tile test-public-static1-tile-info
+	$(PYTHON) tests/optional/static1_bind_tile.py $(BUILD)/static1_guest_trace "$(STATIC1_ELF)"
+
+
+# Explicit original experiment headless flip, never the default exact or CLI path.
+.PHONY: test-public-experimental-headless-flip
+test-public-experimental-headless-flip: PREFIX_EXPERIMENTAL_HEADLESS=1
+test-public-experimental-headless-flip: test-public-experimental-ideal-smooth-prefix

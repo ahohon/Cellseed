@@ -187,10 +187,191 @@ void run(const std::vector<std::uint8_t>& b,const Case& c){
              <<" method=0x"<<reject.method<<" value=0x"<<reject.value<<" mask=0x"<<proc.rsx_draw_prefix()->uncalibrated_draw_mask<<std::dec
              <<" verified_host_prefix="<<proc.rsx_draw_prefix()->verified_prefix_draws<<" surface="<<(seen>10?"UNCALIBRATED_IDEAL_MODEL":"VERIFIED_HOST_REFERENCE")<<" no flip/frame\n";
 }
+// Separate opt-in experimental headless test. It exercises the original
+// guest's actual published flip and real status queries; no forced PC,
+// dummy front buffer, synthetic guest syscall or physical timing.
+enum class FlipAction { immediate, waiting_timer, queue_only, missing_backing, wrong_timer, continue_after_done };
+struct FlipCase {
+    const char* name;
+    FlipAction action=FlipAction::immediate;
+    Change edit{};
+    bool bad_descriptor=false;
+    std::uint32_t reject_io=0,reject_method=0,reject_value=0;
+};
+void verify_headless_front(const RsxExperimentalHeadlessFlipState& h,const Memory& m,const RsxDrawPrefixState& q){
+    CHECK(!h.pending && h.front && h.submitted==1 && h.completed==1 && h.reserved_pixels.empty());
+    CHECK(h.front_pixels.size()==words*4 && h.front->selected.id==0 && h.front->quality==q);
+    CHECK(h.front->guest_put==0x1554 && h.front->guest_get==0x1554 && h.front->guest_ref==UINT32_MAX && h.front->queue_io==0x154c);
+    const auto& d=h.front->selected.descriptor;
+    CHECK(d.offset==0 && d.pitch==5120 && d.width==1280 && d.height==720);
+    CHECK(exact_memory(m,14)==182663);
+    for(std::size_t i=0;i<oracle.size();++i){
+        const auto k=4*i;
+        const auto word=(std::uint32_t(h.front_pixels[k])<<24)|(std::uint32_t(h.front_pixels[k+1])<<16)|(std::uint32_t(h.front_pixels[k+2])<<8)|h.front_pixels[k+3];
+        CHECK(word==oracle[i].color && word==m.read(0xc0000000u+k,4));
+    }
+}
+void run_headless(const std::vector<std::uint8_t>& b,const FlipCase& c){
+    Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e && e.tls);
+    Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[7]=CellTls::thread;
+    p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;
+    Lv2Process proc(e.tls);CHECK(proc.enable_rsx_experimental_headless_prefix(exact_callbacks,
+        {experimental_callbacks[0],experimental_callbacks[1],experimental_callbacks[2],experimental_callbacks[3]}));
+    const auto& h=*proc.experimental_prefix_flip();
+    CHECK(!h.pending && !h.front && h.submitted==0 && h.completed==0 && h.front_pixels.empty() && h.reserved_pixels.size()==words*4);
+    CHECK(!proc.latch_experimental_prefix_flip(m) && !proc.latch_headless_flip(m));
+    CHECK(proc.imports().bind(b,m,true).empty());CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;p.gpr[12]=0x100000;
+    const std::array<std::string_view,1> args{"primitives.ppu.elf"};CHECK(install_entry_arguments(p,m,args,{}));
+    U total=0;Lv2Result r{};bool queued=false,latched=false,waited=false,done_observed=false,edit_site=false,descriptor_changed=false,timer_changed=false,backing_removed=false;
+    unsigned seen=0;Memory foreign(1u<<25);Ppu foreign_cpu;
+    while(total<100000){
+        if(c.bad_descriptor && !descriptor_changed)if(const auto* imp=proc.imports().at_trap(p.pc);
+            imp && imp->library=="cellGcmSys" && imp->nid==0xa53d12ae && p.gpr[3]==0){
+            // Negative observer-only edit to the real registration argument;
+            // still valid descriptor, but not the original drawn surface.
+            CHECK(p.gpr[4]==0 && p.gpr[5]==5120 && p.gpr[6]==1280 && p.gpr[7]==720);
+            p.gpr[6]=1279;descriptor_changed=true;
+        }
+        if(p.pc==0x13dc0 && proc.gcm_first_segment() && m.read(0x60100040,4)==0x1000){
+            CHECK(!edit_site && m.read(0x60100044,4)==0x1000);edit_site=true;
+            if(c.edit.at){CHECK(m.read(c.edit.at,4)==c.edit.before);m.write(c.edit.at,4,c.edit.after);}
+        }
+        if(c.action==FlipAction::wrong_timer && latched && p.pc==0x1fad4 && !timer_changed){
+            // Deliberate observer-side argument corruption, not guest code.
+            CHECK(p.gpr[11]==141 && p.gpr[3]==300);p.gpr[3]=301;timer_changed=true;
+        }
+        r=proc.run(p,m,1);total+=r.cpu.retired;
+        if(proc.rsx_draw_prefix()->committed>seen){
+            seen=proc.rsx_draw_prefix()->committed;CHECK(seen<=14);
+            check_quality(*proc.rsx_draw_prefix(),seen,true);CHECK(exact_memory(m,seen)==lit_counts[seen-1]);
+            CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100048,4)==UINT32_MAX);
+            // The final draw and distinct queued-flip transaction can be
+            // observed after the same CPU step; GET accounts for both.
+            CHECK(m.read(0x60100044,4)==(h.pending?0x1554u:ends[seen-1]));
+        }
+        if(h.pending&&!queued){
+            queued=true;CHECK(!c.reject_io && seen==14 && total==18581 && proc.import_calls()==43);
+            CHECK(!h.front && h.front_pixels.empty() && h.submitted==1 && h.completed==0 && !proc.flip_waiting()->done);
+            CHECK(proc.flip_waiting()->status_known && proc.flip_waiting()->resets==1 && !proc.flip_waiting()->waiting_queries);
+            CHECK(h.pending->selected.id==0 && h.pending->quality==*proc.rsx_draw_prefix());
+            CHECK(h.pending->guest_put==0x1554 && h.pending->guest_get==0x1554 && h.pending->guest_ref==UINT32_MAX && h.pending->queue_io==0x154c);
+            CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100044,4)==0x1554 && m.read(0x60100048,4)==UINT32_MAX);
+            CHECK(proc.rsx_fifo_stats().publishes==15 && proc.rsx_point_bridge()->committed_draws==14);
+            CHECK(proc.rsx_primitive_state()->polygon_stipple==0u); // real preceding disable committed
+            CHECK(exact_memory(m,14)==182663);
+            CHECK(!proc.latch_experimental_prefix_flip(foreign) && !proc.latch_headless_flip(m) && !proc.advance_to(1));
+            CHECK(!h.front && h.pending && !proc.flip_waiting()->done);
+            std::cout<<c.name<<" actual queue retired="<<total<<" GET=PUT=0x1554 WAITING, uncalibrated mask0x400, front absent\n";
+            if(c.action==FlipAction::missing_backing){
+                // Remove only test-instance context backing *after* verified
+                // queue. Color/depth still mapped; latch must refuse before
+                // reading invalid control memory or publishing any front.
+                CHECK(m.free_rsx_context());backing_removed=true;
+                const auto before=*h.pending;
+                CHECK(!proc.latch_experimental_prefix_flip(m) && h.pending && h.pending->quality==before.quality && h.pending->guest_get==before.guest_get);
+                CHECK(!h.front && h.front_pixels.empty() && h.completed==0 && !proc.flip_waiting()->done);
+                CHECK(exact_memory(m,14)==182663);break;
+            }
+        }
+        if(queued&&!latched && (c.action==FlipAction::immediate || proc.flip_waiting()->waiting_queries==1)){
+            CHECK(h.pending&&!h.front&&!proc.flip_waiting()->done);
+            if(c.action!=FlipAction::immediate){
+                CHECK(total==22639 && proc.import_calls()==45 && p.gpr[3]==1 && proc.flip_waiting()->waiting_queries==1);
+                std::cout<<c.name<<" actual guest WAITING r3=1 retired="<<total<<"\n";
+            }
+            if(c.action==FlipAction::queue_only)break;
+            CHECK(proc.latch_experimental_prefix_flip(m));latched=true;
+            CHECK(proc.flip_waiting()->done && !proc.latch_experimental_prefix_flip(m));
+            verify_headless_front(h,m,*proc.rsx_draw_prefix());
+            std::cout<<c.name<<" actual color headless latch retired="<<total<<"; no physical present or timing\n";
+        }
+        if(r.cpu.reason==Stop::timer_wait){
+            CHECK((c.action==FlipAction::waiting_timer || c.action==FlipAction::continue_after_done) && latched && !waited && total==22661 && proc.import_calls()==45);
+            CHECK(r.syscall==141 && p.gpr[3]==300 && proc.wake_us()==300u && proc.clock_us()==0);
+            CHECK(h.virtual_sleep_requests==1 && h.virtual_sleep_completions==0);
+            CHECK(!proc.advance_to(301));CHECK(proc.advance_to(299));
+            const auto early=proc.run(p,m,1);CHECK(early.cpu.reason==Stop::timer_wait && early.cpu.retired==0 && p.gpr[3]==300);
+            const auto other=proc.run(foreign_cpu,foreign,0);CHECK(other.cpu.reason==Stop::model_limit && other.cpu.retired==0);
+            CHECK(proc.wake_us()==300u && h.virtual_sleep_completions==0);
+            CHECK(proc.advance_to(300));waited=true;
+            std::cout<<c.name<<" actual syscall141 wait300us, early virtual poll blocked, explicit virtual clock advanced to300\n";
+            continue;
+        }
+        if(latched && proc.flip_waiting()->completed_queries==1 && !done_observed){
+            done_observed=true;
+            CHECK(p.gpr[3]==0 && total==(waited?22681u:22639u) && proc.import_calls()==(waited?46u:45u));
+            CHECK(proc.clock_us()==(waited?300u:0u) && h.virtual_sleep_requests==static_cast<unsigned>(waited) && h.virtual_sleep_completions==static_cast<unsigned>(waited));
+            CHECK(!proc.wake_us() && !proc.advance_to(proc.clock_us()+1));
+            verify_headless_front(h,m,*proc.rsx_draw_prefix());
+            std::cout<<c.name<<" actual guest DONE r3=0 retired="<<total<<" imports="<<proc.import_calls()<<"; test checkpoint, not guest exit\n";
+            if(c.action!=FlipAction::continue_after_done)break;
+        }
+        if(r.cpu.reason!=Stop::budget)break;
+    }
+    CHECK(edit_site && seen==14);
+    check_quality(*proc.rsx_draw_prefix(),14,true);
+    if(c.reject_io){
+        CHECK(!queued && !latched && !done_observed && r.cpu.reason==Stop::model_limit && proc.rsx_state_reject());
+        CHECK(total==18581 && proc.import_calls()==43 && proc.rsx_state_reject()->io==c.reject_io && proc.rsx_state_reject()->method==c.reject_method && proc.rsx_state_reject()->value==c.reject_value);
+        CHECK(proc.rsx_primitive_state()->polygon_stipple==1u); // failed tail retains prior state
+        CHECK(m.read(0x60100044,4)==0x1544 && m.read(0x60100040,4)==0x1554 && m.read(0x60100048,4)==UINT32_MAX);
+        CHECK(h.submitted==0 && h.completed==0 && !h.pending && !h.front && h.front_pixels.empty() && !proc.flip_waiting()->done);
+        CHECK(exact_memory(m,14)==182663 && !proc.latch_experimental_prefix_flip(m));
+        if(c.bad_descriptor)CHECK(descriptor_changed && proc.display_setup()->buffers[0]->width==1279);
+    }else if(c.action==FlipAction::queue_only || c.action==FlipAction::missing_backing){
+        CHECK(queued && !latched && !done_observed && h.pending && !h.front && h.front_pixels.empty() && !proc.flip_waiting()->done);
+        CHECK(h.completed==0 && h.virtual_sleep_requests==0 && h.virtual_sleep_completions==0);
+        CHECK((c.action==FlipAction::missing_backing)==backing_removed);
+    }else if(c.action==FlipAction::wrong_timer){
+        CHECK(queued && latched && timer_changed && !done_observed && !waited && r.cpu.reason==Stop::model_limit && r.syscall==141 && total==22661);
+        CHECK(h.virtual_sleep_requests==0 && h.virtual_sleep_completions==0 && proc.clock_us()==0 && !proc.wake_us());
+        verify_headless_front(h,m,*proc.rsx_draw_prefix());
+    }else if(c.action==FlipAction::continue_after_done){
+        // Guest genuinely continues into next publication after observing
+        // first completed flip. The one-shot experimental diagnostic must
+        // preserve its actual front when refusing the second publication.
+        CHECK(queued && latched && waited && done_observed && r.cpu.reason==Stop::model_limit && total==22813 && proc.import_calls()==50);
+        CHECK(proc.rsx_fifo_stats().publishes==15 && proc.rsx_state_reject() && proc.rsx_state_reject()->io==0x1554 && proc.rsx_state_reject()->method==0x324 && proc.rsx_state_reject()->value==0x01010101);
+        CHECK(m.read(0x60100040,4)==0x1ab8 && m.read(0x60100044,4)==0x1554 && m.read(0x60100048,4)==UINT32_MAX);
+        CHECK(proc.flip_waiting()->resets==2 && !proc.flip_waiting()->done && proc.flip_waiting()->completed_queries==1 && proc.flip_append()->commands==2);
+        verify_headless_front(h,m,*proc.rsx_draw_prefix());
+        std::cout<<c.name<<" next natural publication refused retired="<<total<<" imports="<<proc.import_calls()<<" PUT=0x1ab8 GET=0x1554 reject_io=0x"<<std::hex<<proc.rsx_state_reject()->io<<" method=0x"<<proc.rsx_state_reject()->method<<" value=0x"<<proc.rsx_state_reject()->value<<std::dec<<" first front preserved; actual next reset WAITING\n";
+    }else{
+        CHECK(queued && latched && done_observed && (waited==(c.action==FlipAction::waiting_timer)));
+        CHECK(proc.flip_waiting()->waiting_queries==static_cast<unsigned>(waited) && proc.flip_waiting()->completed_queries==1 && h.completed==1);
+        CHECK(!proc.latch_experimental_prefix_flip(m));
+    }
+    CHECK(proc.rsx_point_bridge()->committed_draws==14 && proc.rsx_point_bridge()->renderer_calls==14);
+    CHECK(!proc.headless_flip());
+    std::cout<<c.name<<" final committed_draws=14 verified_prefix=10 mask=0x400 surface=UNCALIBRATED_IDEAL_MODEL queued="<<queued<<" latched="<<latched<<" guest_done="<<done_observed<<"; no physical present/IRQ/FPS\n";
+}
+void run_headless_suite(const std::vector<std::uint8_t>& b,bool subset){
+    {Lv2Process proc;auto missing=exact_callbacks;missing[8]=nullptr;
+        CHECK(!proc.enable_rsx_experimental_headless_prefix(missing,{experimental_callbacks[0],experimental_callbacks[1],experimental_callbacks[2],experimental_callbacks[3]}));
+        CHECK(!proc.enable_rsx_experimental_headless_prefix(exact_callbacks,{experimental_callbacks[0],experimental_callbacks[1],nullptr,experimental_callbacks[3]}));
+        CHECK(!proc.rsx_draw_prefix() && !proc.experimental_prefix_flip());}
+    if(subset)std::cout<<"Focused experimental headless ASan subset: immediate and waiting+timer DONE, wrong id, missing backing, wrong timer argument, natural second-publication refusal; other negative controls normal-only.\n";
+    run_headless(b,{"immediate-host-latch",FlipAction::immediate});
+    run_headless(b,{"guest-WAITING-latch-timer-DONE",FlipAction::waiting_timer});
+    run_headless(b,{"wrong-id-existing-buffer",FlipAction::immediate,{0x30101550,0,1},false,0x154c,0xfeac,1});
+    run_headless(b,{"missing-control-backing",FlipAction::missing_backing});
+    run_headless(b,{"wrong-poll-timer-arg",FlipAction::wrong_timer});
+    run_headless(b,{"natural-second-publication",FlipAction::continue_after_done});
+    if(!subset){
+        run_headless(b,{"queue-only-guest-WAITING",FlipAction::queue_only});
+        run_headless(b,{"invalid-id",FlipAction::immediate,{0x30101550,0,8},false,0x154c,0xfeac,8});
+        run_headless(b,{"malformed-flip-header",FlipAction::immediate,{0x3010154c,0x0004feac,0x0008feac},false,0x154c,0xfeac,0});
+        run_headless(b,{"wrong-stipple-disable",FlipAction::immediate,{0x30101548,0,1},false,0x1544,0x147c,1});
+        run_headless(b,{"wrong-display-descriptor",FlipAction::immediate,{},true,0x154c,0xfeac,0});
+    }
+    std::cout<<"experimental headless actual A/Z/front/quality/status checks="<<checks<<"; no physical present/IRQ/FPS\n";
+}
 int main(int argc,char** argv){
-    const bool subset=argc==16 && std::string_view(argv[15])=="--sanitizer-subset";
-    if(subset)--argc;
+    const auto flag=argc==16?std::string_view(argv[15]):std::string_view{};
+    const bool subset=flag=="--sanitizer-subset",headless=flag=="--headless-flip"||flag=="--headless-flip-subset";
+    if(subset||headless)--argc;
     CHECK(argc==15);const auto b=read_file(argv[1]);CHECK(b.size()==196632);prepare_oracle(argv);
+    if(headless){run_headless_suite(b,flag=="--headless-flip-subset");return 0;}
     constexpr RsxExperimentalPolygonCallbacks smooth_only{render_rsx_polygon_smooth_experimental};
     {Lv2Process proc;auto missing=exact_callbacks;missing[8]=nullptr;
         CHECK(!proc.enable_rsx_experimental_smooth_prefix(missing,smooth_only));

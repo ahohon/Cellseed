@@ -8,7 +8,7 @@ from verify_public_spu_printf_event_053 import PIN
 
 ZERO='00000000,00000000,00000000,00000000'
 STOP={
-    'alu':(882,117355,0,0,'6e8','6800c202',ZERO,ZERO,ZERO),
+    'alu':(882,117228,0,0,'16d98','0',ZERO,ZERO,ZERO),
     'fpu':(460,61305,200,28,'408','77000107',
            'ffffffff,ffffffff,ff800000,ff800000',
            '0000047c,00000000,00000000,00000000',
@@ -42,8 +42,9 @@ def main():
     if run(a.observer,1).stdout!=f'{meta} output_hex={first.hex()}\n':raise ValueError('extended first call changed')
     completed,retired,special,signaling,pc,opcode,left,right,dest=STOP[a.mode]
     prefix=b''.join(lines[:completed])
-    meta=f'completed={completed} retired={retired} bytes={len(prefix)} special={special} signaling={signaling} pc=0x{pc} boundary=unsupported-instruction blocked_opcode=0x{opcode} blocker_input={left} blocker_rhs={right} blocker_dest={dest}'
-    r=run(a.observer,1111).stdout
+    boundary='call-limit' if a.mode=='alu' else 'unsupported-instruction'
+    meta=f'completed={completed} retired={retired} bytes={len(prefix)} special={special} signaling={signaling} pc=0x{pc} boundary={boundary} blocked_opcode=0x{opcode} blocker_input={left} blocker_rhs={right} blocker_dest={dest}'
+    r=run(a.observer,882 if a.mode=='alu' else 1111).stdout
     if r!=f'{meta} output_hex={prefix.hex()}\n':
         raise ValueError('actual prefix or natural instruction stop differs')
     wrong=bytes([prefix[0]^1])+prefix[1:]
@@ -52,5 +53,5 @@ def main():
         bad=run(a.observer,invalid,1)
         if bad.stdout or bad.stderr.strip()!='call count outside 1..1111':raise ValueError('invalid bound accepted')
     print(f'{meta}; exact {len(prefix)}/{len(prefix)} actual bytes; +{len(prefix)-138*59} bytes; full-state and atomic retry checks')
-    print('one-call unchanged; invalid bounds and negative oracle rejected; no guest exit, no output beyond genuine unsupported instruction')
+    print('one-call unchanged; invalid bounds and negative oracle rejected; no guest exit; ALU historical prefix is deliberate caller limit after 0.59 ADDX, FPU genuine unsupported stop')
 if __name__=='__main__':main()

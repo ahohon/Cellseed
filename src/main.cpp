@@ -123,6 +123,10 @@ int usage() {
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
+              << "       cellseed --lv2-cell-page-thread-detached-quartet FILE [budget] (opt-in four concurrent detached slots)\n"
+              << "       cellseed --lv2-cell-page-thread-detached-trio FILE [budget] (opt-in three concurrent detached slots)\n"
+              << "       cellseed --lv2-cell-page-thread-detached-pair FILE [budget] (opt-in two concurrent detached slots)\n"
+              << "       cellseed --lv2-cell-page-thread-detached-reuse FILE [budget] (opt-in one detached slot after master join)\n"
               << "       cellseed --lv2-cell-page-thread-fifth-sibling-zombies FILE [budget] (opt-in exited-child zombie lifetime)\n"
               << "       cellseed --lv2-cell-page-thread-fifth-sibling-exit FILE [budget] (opt-in callback-free guest thread exit wrapper)\n"
               << "       cellseed --lv2-cell-page-thread-fifth-sibling-sync FILE [budget] (opt-in main, master and five nested siblings)\n"
@@ -318,7 +322,11 @@ int main(int argc, char** argv) {
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
         const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
-        const bool zombie_master_exit=command=="--lv2-cell-page-thread-fifth-sibling-zombies";
+        const bool detached_quartet=command=="--lv2-cell-page-thread-detached-quartet";
+        const bool detached_trio=detached_quartet || command=="--lv2-cell-page-thread-detached-trio";
+        const bool detached_pair=detached_trio || command=="--lv2-cell-page-thread-detached-pair";
+        const bool detached_reuse=detached_pair || command=="--lv2-cell-page-thread-detached-reuse";
+        const bool zombie_master_exit=detached_reuse || command=="--lv2-cell-page-thread-fifth-sibling-zombies";
         const bool exit_wrapper=zombie_master_exit || command=="--lv2-cell-page-thread-fifth-sibling-exit";
         const bool fifth_sibling_sync=exit_wrapper || command=="--lv2-cell-page-thread-fifth-sibling-sync";
         const bool fourth_sibling_sync=fifth_sibling_sync || command=="--lv2-cell-page-thread-fourth-sibling-sync";
@@ -351,7 +359,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(thread_pair && !(zombie_master_exit?process.enable_thread_fifth_sibling_zombies():exit_wrapper?process.enable_thread_fifth_sibling_exit():fifth_sibling_sync?process.enable_thread_fifth_sibling_sync():fourth_sibling_sync?process.enable_thread_fourth_sibling_sync():third_sibling_sync?process.enable_thread_third_sibling_sync():sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
+                if(thread_pair && !(detached_quartet?process.enable_thread_detached_quartet():detached_trio?process.enable_thread_detached_trio():detached_pair?process.enable_thread_detached_pair():detached_reuse?process.enable_thread_detached_reuse():zombie_master_exit?process.enable_thread_fifth_sibling_zombies():exit_wrapper?process.enable_thread_fifth_sibling_exit():fifth_sibling_sync?process.enable_thread_fifth_sibling_sync():fourth_sibling_sync?process.enable_thread_fourth_sibling_sync():third_sibling_sync?process.enable_thread_third_sibling_sync():sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
                 if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
@@ -445,6 +453,28 @@ int main(int argc, char** argv) {
                 if(process.thread_pair_fifth_sibling_enabled()){
                     const auto* st=process.thread_pair_stats();
                     std::cout<<"lv2.fifth_sibling retired="<<st->fifth_sibling_retired<<" fifth_sibling_live="<<process.thread_pair_fifth_sibling_live()<<'\n';
+                }
+                if(process.thread_pair_detached_quartet_enabled()){
+                    std::cout<<"lv2.detached_quartet active="<<process.thread_pair_detached_count()
+                             <<" fourth_live="<<process.thread_pair_detached_fourth_live()
+                             <<" fourth_retired="<<process.thread_pair_stats()->detached_fourth_retired<<'\n';
+                }
+                if(process.thread_pair_detached_trio_enabled()){
+                    std::cout<<"lv2.detached_trio active="<<process.thread_pair_detached_count()
+                             <<" third_live="<<process.thread_pair_detached_third_live()
+                             <<" third_retired="<<process.thread_pair_stats()->detached_third_retired<<'\n';
+                }
+                if(process.thread_pair_detached_pair_enabled()){
+                    const auto* st=process.thread_pair_reuse_stats();
+                    std::cout<<"lv2.detached_pair active="<<process.thread_pair_detached_count()
+                             <<" second_live="<<process.thread_pair_detached_second_live()
+                             <<" second_retired="<<process.thread_pair_stats()->detached_second_retired
+                             <<" last_slot="<<st->last_slot<<" last_reaped_slot="<<st->last_reaped_slot<<'\n';
+                }
+                if(const auto* st=process.thread_pair_reuse_stats()){
+                    std::cout<<"lv2.detached creates="<<st->creates<<" reaped="<<st->reaped<<" retired="<<st->retired
+                             <<" live="<<process.thread_pair_detached_live()<<" last_id=0x"<<std::hex<<st->last_id
+                             <<" last_reaped_id=0x"<<st->last_reaped_id<<std::dec<<'\n';
                 }
                 if(const auto* st=process.thread_pair_zombie_stats()){
                     std::cout<<"lv2.zombies master_exits="<<st->master_exits<<" pending="<<process.thread_pair_orphan_zombies()

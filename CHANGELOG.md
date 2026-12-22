@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.55
+
+- First actual experimental headless flip: original primitives14 → flip id0 → WAITING/explicit host latch/virtual 300us wait → actual DONE at 22,681 retired. 1280x720 latched front, 182,663 lit pixels, quality taint0x400; 210,311,145 normal checks, focused ASan/UBSan127,365,510 checks, next publication refused. Static viewer on Windows verified raw hash and closed normally; no live present or FPS.
+- Four detached worker slots and bounded fresh-ID reuse; 18,106+19,843+45,544+39,785 checks. Actual public event flag 242,433 retired, exact2,535/2,790 bytes, real waiters, next joinable request.
+- Strict/experimental ADDX, actual ALU 1,092 calls/65,478 bytes against modern/historical refs. Explicit negative payload/sign-only QNaN FESD, actual FPU549/32,391 bytes, true next negative signaling refusal.
+- Actual static1 tiled pitch, uncompressed tile descriptor/bind; 196,650+581+140 checks, next compression9, original 30,451 retired/84 imports, FIFO empty.
+- Integrated Linux Release, 566/566 Linux QA, merged headless and CPU/SPU/static1 original proofs and targeted ASan/UBSan passed; native Windows and CI tracked separately.
+
 ## 0.54
 
 - Explicit experimental ideal-smooth route commits all14 original draws with sticky quality taint; 182,663 lit pixels, 246,551,895 model checks, actual flip refusal. Exact-only route preserves ten draws. No physical PS3 or full frame claim.
 - Actual PPU thread exit / zombie-preserving master join, 9,464+14,288 checks; original 241,811 retired, 2,535/2,790 bytes exact, next detached create refused.
 - Explicit positive quiet/signaling FESD experimental policies, full-state 164,510/246,173 vectors; opt-in 64 KiB printf sink. Actual ALU/FPU 52,038/27,140 bytes exact.
 - Opt-in process parameters, bounded 32 MiB arena and GCM debug state enable real static1 GCM initialization. Next tiled pitch query, FIFO empty.
-- Exact-only normal 39 runs/336,666,834; experimental normal16/246,551,895; focused sanitizer6/95,220,765 passed. Integrated Linux Release, 492/492 Linux QA, merged CPU/reference proofs and independent targeted ASan/UBSan passed; native Windows and CI tracked separately.
+- Exact-only normal 39 runs/336,666,834; experimental normal16/246,551,895; focused sanitizer6/95,220,765 passed. Integrated Linux Release, 492/492 Linux QA, merged CPU/reference proofs and independent targeted ASan/UBSan passed; native Windows QA 492/492, all seven diagnostics and both GitHub Actions passed at `744aa61`.
 
 ## 0.53
 

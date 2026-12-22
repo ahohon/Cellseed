@@ -45,7 +45,7 @@ class Memory {
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> heap_, main_stack_;
-    std::array<std::vector<std::uint8_t>,6> worker_stack_,worker_tls_;
+    std::array<std::vector<std::uint8_t>,9> worker_stack_,worker_tls_;
     std::size_t worker_slot_limit_=2;
     [[nodiscard]] bool covers_worker(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> rsx_device_, rsx_local_, rsx_context_;
@@ -68,7 +68,7 @@ public:
     static constexpr std::uint32_t worker_tls_base=worker_stack_end+stack_guard, worker_tls_system=0x30;
     static constexpr std::uint32_t worker_tls_data=worker_tls_base+worker_tls_system, worker_tls_tp=worker_tls_data+0x7000;
     static constexpr std::uint32_t worker_tls_limit=0x1000;
-    static constexpr std::size_t worker_slots=6;
+    static constexpr std::size_t worker_slots=9;
     static constexpr std::uint32_t worker_slot_stride=0x10000;
     [[nodiscard]] static constexpr std::uint32_t worker_stack_at(std::size_t slot) noexcept {
         return worker_stack_begin+static_cast<std::uint32_t>(slot)*worker_slot_stride;
@@ -83,6 +83,9 @@ public:
     [[nodiscard]] bool enable_fourth_worker_slot() noexcept;
     [[nodiscard]] bool enable_fifth_worker_slot() noexcept;
     [[nodiscard]] bool enable_sixth_worker_slot() noexcept;
+    [[nodiscard]] bool enable_seventh_worker_slot() noexcept;
+    [[nodiscard]] bool enable_eighth_worker_slot() noexcept;
+    [[nodiscard]] bool enable_ninth_worker_slot() noexcept;
     [[nodiscard]] bool map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot=0);
     [[nodiscard]] bool free_worker_thread(std::size_t slot=0) noexcept;
     [[nodiscard]] bool release_worker_tls(std::size_t slot) noexcept;
@@ -170,19 +173,30 @@ class MfcChannels;
 // Default preserves the strict proven FESD subset. Explicit opt-in
 // selects the SPU ISA-permitted nonpropagation/default QNaN policy
 // for positive noncanonical quiet NaNs only; a separately selected
-// experimental profile also handles positive signaling NaNs.
-enum class SpuFesdNanProfile { strict, canonicalize_positive_quiet_nan, canonicalize_positive_nan };
+// experimental profile also handles positive signaling NaNs, and a
+// separate extensions handle negative noncanonical quiet payloads
+// and then sign-only canonical quiet input.
+enum class SpuFesdNanProfile {
+    strict, canonicalize_positive_quiet_nan, canonicalize_positive_nan,
+    canonicalize_positive_nan_and_negative_quiet_payload,
+    canonicalize_positive_nan_and_negative_quiet
+};
+// Default refuses reserved upper old-RT carry bits. Experimental
+// compatibility profile uses only the architecturally described LSB.
+enum class SpuAddxCarryProfile { strict_reserved, low_bit_only_experimental };
 
 class Spu {
     // Standalone default environment: nearest-even in both slices, clear sticky flags.
     std::array<std::uint32_t,4> fpscr_{};
     SpuFesdNanProfile fesd_nan_profile_=SpuFesdNanProfile::strict;
+    SpuAddxCarryProfile addx_carry_profile_=SpuAddxCarryProfile::strict_reserved;
     friend class MfcChannels;
     [[nodiscard]] Result step_with_channels(MfcChannels* channels);
     [[nodiscard]] Result run_with_channels(std::uint64_t budget, MfcChannels* channels);
 public:
     Spu()=default;
     explicit Spu(SpuFesdNanProfile profile) : fesd_nan_profile_(profile) {}
+    explicit Spu(SpuAddxCarryProfile profile) : addx_carry_profile_(profile) {}
     static constexpr std::uint32_t local_size = 256 * 1024;
     using Quad = std::array<std::uint32_t, 4>; // lane 0 is preferred word
     [[nodiscard]] const Quad& floating_status() const noexcept { return fpscr_; }

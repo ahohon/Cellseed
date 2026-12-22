@@ -47,10 +47,13 @@ void capture(const Memory& m,const Lv2Process& proc){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==2||((argc==3||argc==4)&&std::string_view(argv[2])=="--large-arena"&&
-                (argc==3||std::string_view(argv[3])=="--debug-output")),
-                "usage: static1_guest_trace PINNED-ELF [--large-arena [--debug-output]]");
-        const bool large=argc>=3,debug=argc==4;
+        require(argc==2||((argc>=3&&argc<=7)&&std::string_view(argv[2])=="--large-arena"&&
+                (argc==3||std::string_view(argv[3])=="--debug-output")&&
+                (argc<5||std::string_view(argv[4])=="--tiled-pitch")&&
+                (argc<6||std::string_view(argv[5])=="--tile-info")&&
+                (argc<7||std::string_view(argv[6])=="--bind-tile")),
+                "usage: static1_guest_trace PINNED-ELF [--large-arena [--debug-output [--tiled-pitch [--tile-info [--bind-tile]]]]]");
+        const bool large=argc>=3,debug=argc>=4,pitch=argc>=5,tile=argc>=6,bind=argc==7;
         const auto b=read(argv[1]);
         Memory m(1u<<25);auto e=load_elf(b,m,{false,true,true});
         require(bool(e),e.error.c_str());require(e.tls.has_value()&&e.process_parameters.has_value(),"missing actual TLS/process record");
@@ -58,7 +61,7 @@ int main(int argc,char** argv){
         const auto& params=*e.process_parameters;
         Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[7]=CellTls::thread;
         p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;
-        Lv2Process proc(e.tls);require(debug?proc.enable_gcm_debug_output():proc.enable_flip_append(),"capture-only profile unavailable");
+        Lv2Process proc(e.tls);require(bind?proc.enable_gcm_bind_tile():tile?proc.enable_gcm_tile_info():pitch?proc.enable_gcm_tiled_pitch():debug?proc.enable_gcm_debug_output():proc.enable_flip_append(),"capture-only profile unavailable");
         const auto error=proc.imports().bind(b,m,true);require(error.empty(),error.c_str());
         require(m.map_main_stack(params.primary_stacksize),"explicit primary stack unavailable");
         p.gpr[1]=Memory::initial_sp;p.gpr[12]=params.malloc_pagesize;
@@ -86,6 +89,11 @@ int main(int argc,char** argv){
                 std::cout<<" pc=0x"<<p.pc<<" r3=0x"<<p.gpr[3]<<" r4=0x"<<p.gpr[4]<<" r5=0x"<<p.gpr[5]<<" r6=0x"<<p.gpr[6]
                     <<std::dec<<" after="<<retired<<"\n";
             }
+            if(tile&&imp&&imp->gcm_tile_info()){
+                std::cout<<"GCM_TILE_ARGS"<<std::hex;
+                for(unsigned i=3;i<=10;++i)std::cout<<" r"<<std::dec<<i<<"=0x"<<std::hex<<p.gpr[i];
+                std::cout<<std::dec<<'\n';
+            }
             const auto syscall_number=syscall?p.gpr[11]:0;
             const auto output_address=syscall_number==348?p.gpr[5]:0;
             r=proc.run(p,m,1);retired+=r.cpu.retired;
@@ -103,6 +111,11 @@ int main(int argc,char** argv){
             <<" retired="<<retired<<" imports="<<proc.import_calls()<<" tty="<<proc.tty().size()<<"\n";
         const auto size=m.user_memory_size();
         std::cout<<"USER_ARENA total="<<size.total<<" available="<<size.available<<"\n";
+        if(tile&&blocked&&blocked->library=="cellGcmSys"&&blocked->nid==0xbd100dbc){
+            std::cout<<"GCM_TILE_ARGS"<<std::hex;
+            for(unsigned i=3;i<=10;++i)std::cout<<" r"<<std::dec<<i<<"=0x"<<std::hex<<p.gpr[i];
+            std::cout<<std::dec<<'\n';
+        }
         if(blocked)std::cout<<"BLOCKED_IMPORT "<<blocked->library<<":0x"<<std::hex<<blocked->nid<<std::dec<<"\n";
         std::cout<<"TTY_HEX "<<std::hex<<std::setfill('0');
         for(const auto item:proc.tty())std::cout<<std::setw(2)<<unsigned(item.channel)<<std::setw(2)<<unsigned(item.value);
@@ -110,6 +123,15 @@ int main(int argc,char** argv){
         if(const auto& state=proc.gcm_debug_output())
             std::cout<<"GCM_DEBUG wire="<<unsigned(state->wire_level)<<" named_level="<<unsigned(state->wire_level)-1
                 <<" requests="<<state->requests<<" (metadata only)\n";
+        if(const auto& state=proc.gcm_tile_info()){
+            std::cout<<"GCM_TILE requests="<<state->requests<<(bind?" (descriptor metadata only)":" (unbound metadata only)")<<"\n";
+            if(bind)std::cout<<"GCM_BIND_TILE requests="<<state->bind_requests<<" (bound-bit metadata only)\n";
+            for(unsigned i=0;i<state->slots.size();++i)if(const auto& t=state->slots[i]){
+                std::cout<<"GCM_TILE index="<<i<<" location="<<unsigned(t->location)<<" offset=0x"<<std::hex<<t->offset
+                    <<" size=0x"<<t->size<<" pitch=0x"<<t->pitch<<std::dec<<" comp="<<unsigned(t->comp)
+                    <<" base="<<t->base<<" bank="<<unsigned(t->bank)<<(state->bound[i]?" bound":" unbound")<<"\n";
+            }
+        }
         capture(m,proc);
         std::cout<<"No renderer invoked; no frame claim.\n";
         return 0;
