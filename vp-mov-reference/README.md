@@ -1,5 +1,7 @@
 # RSX VP: проверяемый поднабор векторного MOV
 
+0.63 adds a separate complete [original static1 VP+FP pair offscreen reference](../docs/RSX-STATIC1-PAIR-063.md), with authored exact matrix/input geometry and distinct COL0/TEX0 observations.
+
 Ниже описан первоначальный режим MOV. Добавленный арифметический режим
 включается отдельно: [MOV/MUL, временный R0 и проверка точности](MUL.md).
 Ещё один явный профиль добавляет [векторный ADD и маску POSITION.xy](ADD.md).

@@ -1,0 +1,63 @@
+#pragma once
+#include "cellseed/mfc.hpp"
+#include <array>
+#include <optional>
+#include <span>
+#include <string_view>
+
+namespace cellseed {
+// Explicit caller-owned queue binding. No global process/guest service,
+// no implicit producer, no arbitrary PPU/host file access.
+struct OwnedSpuPrintfAttachment {
+    std::uint32_t thread_id=0,queue_id=0;
+    unsigned port=0;
+};
+struct OwnedSpuPrintfEvent {
+    std::uint64_t source=0,data_1=0,data_2=0,data_3=0;
+    std::uint32_t queue_id=0;
+    bool operator==(const OwnedSpuPrintfEvent&) const = default;
+};
+enum class SpuPrintfEventStatus {
+    captured, accepted, dispatched, bad_attachment, busy, no_event, wrong_phase,
+    mailbox_state, bad_port, bad_ls_span, unsupported_format,
+    no_capacity, record_changed
+};
+[[nodiscard]] std::string_view name(SpuPrintfEventStatus status) noexcept;
+
+// A deliberately bounded, opt-in host caller service for one owned thread,
+// one queue slot and the public SPU printf port 1 convention. Three explicit
+// host actions: capture/drain validated ordinary word before DSYNC,
+// accept/enqueue secure-send event (status0), then dispatch at the
+// second RDCH wait (actual produced byte count). No automatic guest
+// execution or host format-string evaluation.
+class SpuPrintfEventHost {
+    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,sink_limit_=8192;
+    Spu& spu_;
+    MfcChannels& channels_;
+    OwnedSpuPrintfAttachment attachment_;
+    std::optional<OwnedSpuPrintfEvent> pending_;
+    bool captured_=false;
+    std::uint32_t argument_=0,format_=0,wait_pc_=0;
+    unsigned format_size_=0,stage_size_=0,output_size_=0;
+    std::array<std::uint8_t,argument_bytes_> argument_snapshot_{};
+    std::array<std::uint8_t,format_limit_> format_snapshot_{};
+    std::array<std::uint8_t,stage_limit_> stage_{};
+    std::array<std::uint8_t,sink_limit_> output_{};
+    [[nodiscard]] bool attachment_fields_valid() const noexcept;
+    [[nodiscard]] bool attachment_valid() const noexcept;
+    [[nodiscard]] bool record_unchanged() const noexcept;
+public:
+    SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment) noexcept;
+    ~SpuPrintfEventHost();
+    SpuPrintfEventHost(const SpuPrintfEventHost&)=delete;
+    SpuPrintfEventHost& operator=(const SpuPrintfEventHost&)=delete;
+    [[nodiscard]] bool attached() const noexcept {return attachment_valid();}
+    [[nodiscard]] SpuPrintfEventStatus capture_arguments() noexcept;
+    [[nodiscard]] SpuPrintfEventStatus accept_event() noexcept;
+    [[nodiscard]] SpuPrintfEventStatus dispatch_event() noexcept;
+    [[nodiscard]] const std::optional<OwnedSpuPrintfEvent>& pending_event() const noexcept {return pending_;}
+    [[nodiscard]] std::span<const std::uint8_t> output() const noexcept {
+        return {output_.data(),output_size_};
+    }
+};
+} // namespace cellseed

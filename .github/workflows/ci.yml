@@ -16,3 +16,4 @@ jobs:
       - run: make -C raster-seed -j2 test
       - run: make -C rsx-draw-seed -j2 test test-guest
       - run: make test-reference-workload
+      - run: make -C vp-mov-reference -j2 test-static-pair

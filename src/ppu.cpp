@@ -958,10 +958,10 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                     if (update) gpr[ra] = ea;
                     break;
                 }
-                if (xo == 21u || xo == 23u || xo == 149u) { // ldx, lwzx or stdx (no update); Rc reserved
+                if (xo == 21u || xo == 23u || xo == 149u || xo == 151u) { // ldx, lwzx, stdx, stwx (no update); Rc reserved
                     if (rc) return unsupported;
                     const auto ea = base + gpr[rb];
-                    if (xo == 149u) mem.write(ea, 8, gpr[rt]);
+                    if (xo == 149u || xo == 151u) mem.write(ea, xo == 151u ? 4u : 8u, gpr[rt]);
                     else gpr[rt] = mem.read(ea, xo == 23u ? 4u : 8u);
                     break;
                 }

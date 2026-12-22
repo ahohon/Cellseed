@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.52 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.53 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,6 +12,14 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.53
+
+- Tenth actual original BACK FILL POLYGON prefix commits, 156,155 cumulative lit pixels, GET 0x13e8, PUT 0x1554, REF unchanged, 18,579 guest instructions and 43 imports; 336,660,168 exact checks in the merged build. Exact-only mode stops at the original SMOOTH POLYGON; no flip or frame.
+- Seven bounded real PPU contexts, multiwait and virtual sleep; 19 owned modes and 25,725 direct checks. STWX adds 393,216 full-state vectors (131,072 accepted and 262,144 rejected) and 144 QEMU differential states. The older 176,739-instruction seven-context observation is preserved as an explicit retirement-budget replay. The real original advances to 181,981 retired, 1,917/2,790 exact TTY bytes (+36), three real event wakeups and next unhandled thread-exit import. No fake process exit.
+- Explicit owned SPU printf event service validates actual port1 secure event and local-store records, bounded formatting and response, never consumes reference text. Original ALU/FPU each first produce 59 exact bytes. Sequential observer: ALU 138 complete calls / 8,142 exact bytes and atomic sink-cap refusal at 18,508 retired; FPU 18 calls / 1,062 exact bytes, natural unsupported FESD at 2,601 retired. No complete guest test, actual PPE runtime or game.
+- General fragment reference: exact-grid DP3, 80/80 CPU/Vulkan pixels, 65,536 swizzles and 16,384 signed grid values. First entire unchanged public static1 48-byte FP microcode executes in the bounded offscreen reference: 16/16 original-shaped pixels, 64/64 total across variants. CPU/Vulkan exact within proven binary16 domain. Public physical PNG center-model mismatch 32/512 retained. Separate unchanged static1 VP (96 bytes) and FP (48 bytes) pair: 180/180 CPU VP words, 80/80 paired CPU/Vulkan pixels and 48/48 COL0 diagnostic. Authored bounded offscreen geometry/state, no full guest ELF frame.
+- Integrated Linux Release, 460/460 standalone Linux QA, ten primitive CPU/Vulkan references, the full ten-prefix original graphics proof, actual PPU/SPU observers and complete static1 paired shader reference passed; Independent targeted ASan/UBSan passed, including graphics focused subset 16 runs / 151,439,174 checks (full controls in normal Release). Windows native and CI validation tracked separately.
+
 ## New in 0.52
 
 - Ninth actual original QUADS prefix commits: 131,275 cumulative lit pixels, GET 0x13b8, PUT 0x1554, REF unchanged, 18,578 guest instructions and 43 imports; 266,006,064 exact checks. The next POLYGON is explicitly refused. No full frame or flip.
@@ -19,7 +27,7 @@
 - Opt-in sixth real PPU context and bounded FIFO/priority event multiwait. Sixteen owned modes, 18,438 direct checks, atomic set/cancel refusals. Original public event-flag homebrew: 176,612 retired, five actual creates, two same-object waiters and one pending sleep; 1,881/2,790 exact TTY bytes retained. Next sibling request refused, no guest exit.
 - Bounded FESD: 34,838 independent full-state vectors, original strict FPU reaches 254. Explicit interrupt mailbox WRCH30 supports queue, M status/mask and W1C with explicit host drain, 5/5 lifecycle groups and 16,384 oracle operations. Authentic host-attached ALU/FPU observers reach 186/277 retired and actually wait on RDCH29 with no response, delivery, guest output or exit.
 - Separate D8R8G8B8 reference, 131,072 raw packed words, 96 samples and 48 guest TEX/MOV shader pixels exact in independent CPU/Vulkan tests, including dummy-byte invariance. Bounded texture support is not live general RSX support.
-- Integrated Linux Release, 430/430 standalone Linux QA, ten original primitive CPU/Vulkan references, the full nine-prefix original observer, and actual PPU/SPU original observers passed. Independent targeted ASan/UBSan for each new subsystem passed (graphics subset: 14 runs, 124,386,106 checks; full controls in normal Release). Windows native and CI validation tracked separately. No commercial game launch or FPS.
+- Integrated Linux Release, 430/430 standalone Linux QA, ten original primitive CPU/Vulkan references, the full nine-prefix original observer, and actual PPU/SPU original observers passed. Independent targeted ASan/UBSan for each new subsystem passed (graphics subset: 14 runs, 124,386,106 checks; full controls in normal Release). Native Windows QA 430/430, all three original diagnostics and both GitHub Actions passed at `cf12bbf`. No commercial game launch or FPS.
 
 ## New in 0.51
 
@@ -28,7 +36,7 @@
 - Explicit bounded fifth PPU context and finite virtual sleep. Twenty owned modes, 27,803 direct checks. Original public event-flag homebrew retains 1,881/2,790 exact TTY bytes, 176,528 retired instructions, four actual creates, one genuine pending timer. Next sibling request refused; no guest exit.
 - Explicit bounded SPU DSYNC with actual mailbox drain; original ALU reaches 185 retired, next WRCH30. Canonical positive QNaN FRDS narrowing with 10,198 independent vectors; authentic FPU reaches 225, next FESD.
 - Separate experimental RGB565 and D1R5G5B5 texture/fragment references: all 65,536 packed codes per format, 48 sample checks and 48 guest TEX/MOV reference pixels each, CPU/Vulkan exact; packed arithmetic remains refused. These are isolated reference tests, not live general RSX support.
-- Integrated Linux Release, original eight-prefix and fifth-context proofs, focused CPU and Vulkan texture targets passed. Native Windows QA 408/408, both original observers and both GitHub Actions passed at `5dabd25`. No commercial game launch or FPS.
+- Integrated Linux Release, original eight-prefix and fifth-context proofs, focused CPU and Vulkan texture targets passed. Native Windows QA 408/408, both original observers and both GitHub Actions passed at `5dabd25`. Integrated targeted ASan/UBSan passed (graphics subset). No commercial game launch or FPS.
 
 ## New in 0.50
 
@@ -175,10 +183,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python -B tools/build_041.py --cxx zig --menu --qa --run-qa -j 3
+python3 -B tools/build_053.py --qa --run-qa -j 3
+python3 -B tools/build_053.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-041](docs/BUILD-041.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-053](docs/BUILD-053.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

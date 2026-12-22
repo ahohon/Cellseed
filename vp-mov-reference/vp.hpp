@@ -49,5 +49,8 @@ public:
     // Separate 112-byte push ABI: prior positions/secondary inputs + 4 vec4 constants.
     // Input slots 0 and 3, outputs POSITION/COL0 only.
     std::string fixture_matrix_color_glsl(unsigned first_constant) const;
+    // Separate 124-byte authored reference: input0 POSITION, input1 Q8 COL0,
+    // input2 TEX0; output0/1/7; direct matrix rows only.
+    std::string fixture_matrix_tex_color_glsl(unsigned first_constant) const;
 };
 }

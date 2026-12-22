@@ -1,5 +1,19 @@
 # RSX fragment programs with MOV, TEX, and bounded MUL chains
 
+## Cellseed 0.62: exact-half literal MOV
+
+The full unmodified 48-byte public static1 fragment microcode can be run
+in the bounded offscreen reference: two H MOVs and an inline float32
+constant slot, only already exact normal binary16/+0 reads.
+See [complete FP provenance, verification and PNG mismatch](../docs/RSX-FP-EXACT-HALF-CONSTANT-062.md).
+
+## Cellseed 0.61: exact-grid DP3
+
+A bounded MOV→DP3 profile handles canonical full-float R0 dot3, including
+partial masks and liveness. Exact 1/256-grid arithmetic only. An actual pinned
+public static4 microcode instruction is independently extracted and replayed
+in isolation; [proof and precision boundary](../docs/RSX-FP-DP3-061.md).
+
 ## Cellseed 0.60: bounded D8R8G8B8 TEX/MOV
 
 Adds the no-alpha D8RGB888 byte-routing profile, ignoring the dummy byte.

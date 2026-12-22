@@ -19,6 +19,7 @@ struct TextureFixture {
     std::span<const raster_seed::Rgba8> texels; // canonical row-major RGBA8
     std::array<std::array<std::int32_t,2>,3> uv_q8;
     std::span<const std::uint32_t> vertex_constants{}; // optional raw 4x float4 matrix
+    std::span<const std::uint32_t> vertex_color_words{}; // optional 3 packed Q8 source RGBA words, separately bound
 };
 Frame render_textured_triangle(const Triangle& draw, const TextureFixture& texture, bool require_cpu,
                               const char* texture_vert, const char* texture_frag);

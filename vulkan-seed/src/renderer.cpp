@@ -363,7 +363,7 @@ struct Context {
     void setup_pipeline(const char* vfile, const char* ffile) {
         shader(vfile,vert);
         shader(ffile,frag);
-        const auto constant_bytes=texture?texture->vertex_constants.size_bytes():0;
+        const auto constant_bytes=texture?texture->vertex_constants.size_bytes()+texture->vertex_color_words.size_bytes():0;
         const VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT,0,
             static_cast<std::uint32_t>(sizeof(FixturePush)+constant_bytes)};
         auto pl = info<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
@@ -489,6 +489,10 @@ struct Context {
             if(texture&&!texture->vertex_constants.empty())
                 vkCmdPushConstants(command,layout,VK_SHADER_STAGE_VERTEX_BIT,sizeof(fixture),
                     static_cast<std::uint32_t>(texture->vertex_constants.size_bytes()),texture->vertex_constants.data());
+            if(texture&&!texture->vertex_color_words.empty())
+                vkCmdPushConstants(command,layout,VK_SHADER_STAGE_VERTEX_BIT,
+                    static_cast<std::uint32_t>(sizeof(fixture)+texture->vertex_constants.size_bytes()),
+                    static_cast<std::uint32_t>(texture->vertex_color_words.size_bytes()),texture->vertex_color_words.data());
             vkCmdDraw(command,3,1,0,0);
             ++draw_index;
         }
@@ -552,6 +556,8 @@ static vulkan_seed::Frame render_impl(std::span<const vulkan_seed::Triangle> dra
         throw std::invalid_argument("invalid single-draw textured fixture");
     if(texture&&!texture->vertex_constants.empty()&&(texture->vertex_constants.size()!=16||pair))
         throw std::invalid_argument("vertex constant fixture requires exactly four float4 rows and a single draw");
+    if(texture&&!texture->vertex_color_words.empty()&&(texture->vertex_color_words.size()!=3||texture->vertex_constants.size()!=16||pair))
+        throw std::invalid_argument("vertex color fixture requires three packed Q8 words and four float4 rows");
     if (texture) for (auto uv:texture->uv_q8) for (auto s:uv) if(s< -4096 || s>4096)
         throw std::invalid_argument("texture coordinate outside signed fixture Q8 range");
     if (pair) for(const auto& combined:*pair) {

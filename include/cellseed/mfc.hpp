@@ -33,10 +33,13 @@ struct MfcCounters {
 };
 [[nodiscard]] std::string_view name(MfcFault reason);
 
+class SpuPrintfEventHost;
+
 // A narrowly scoped synchronous channel model bound to one SPU and guest RAM.
 // Keep this object alive across instruction-budget slices; it owns the latches.
 class MfcChannels {
     friend class Spu;
+    friend class SpuPrintfEventHost;
     Memory& ram_;
     Spu& spu_;
     std::optional<std::uint32_t> lsa_, eah_, eal_, size_, tag_, status_;
@@ -55,6 +58,7 @@ class MfcChannels {
     std::array<std::uint32_t,max_interrupt_capacity_> interrupt_outbound_{};
     unsigned interrupt_capacity_=0,interrupt_head_=0,interrupt_count_=0;
     Class2MailboxState class2_m_{};
+    const SpuPrintfEventHost* printf_event_owner_=nullptr; // explicit caller attachment
     void refresh_class2_m() noexcept;
     [[nodiscard]] bool push_interrupt_outbound(std::uint32_t value) noexcept;
     // This bounded MFC profile performs every accepted DMA/command
@@ -90,6 +94,11 @@ public:
     // A real host drain acknowledges a queued outbound word and frees its
     // slot. Nullopt means disabled or empty; capacity distinguishes them.
     [[nodiscard]] std::optional<std::uint32_t> host_read_outbound() noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> host_peek_outbound() const noexcept {
+        if(!outbound_count_)return std::nullopt;
+        return outbound_[outbound_head_];
+    }
+    [[nodiscard]] bool owns_spu(const Spu& spu) const noexcept { return &spu_==&spu; }
     [[nodiscard]] std::optional<unsigned> outbound_count() const noexcept {
         if(!outbound_capacity_)return std::nullopt;
         return outbound_count_;
@@ -101,6 +110,10 @@ public:
     // Explicit privileged host operations, serialized between run slices.
     // Read/drain acknowledges data but does not clear the Class-2 M status.
     [[nodiscard]] std::optional<std::uint32_t> host_read_interrupt_outbound() noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> host_peek_interrupt_outbound() const noexcept {
+        if(!interrupt_count_)return std::nullopt;
+        return interrupt_outbound_[interrupt_head_];
+    }
     [[nodiscard]] std::optional<unsigned> interrupt_outbound_count() const noexcept {
         if(!interrupt_capacity_)return std::nullopt;
         return interrupt_count_;

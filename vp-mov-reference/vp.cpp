@@ -262,4 +262,48 @@ void main(){
     return s+"    gl_Position=vec4(out0.x,-out0.y,out0.zw); varying0=out1;\n}\n";
 }
 
+std::string Program::fixture_matrix_tex_color_glsl(unsigned first) const {
+    // Separate narrowly shaped six-instruction static1 pair fixture;
+    // no change to the original matrix-color or texture profiles.
+    if(first>464 || moves_.size()!=6)throw std::invalid_argument("expected six-instruction matrix TEX0/COL0 shape");
+    std::string s=R"(#version 450
+layout(push_constant) uniform HostInput { vec4 p01; vec4 p2a0; vec4 a12; vec4 c[4]; uint colors[3]; } f;
+layout(location=0) out vec4 varying0;
+layout(location=1) out vec4 varying1;
+void main(){
+    vec2 p=gl_VertexIndex==0?f.p01.xy:(gl_VertexIndex==1?f.p01.zw:f.p2a0.xy);
+    vec2 a=gl_VertexIndex==0?f.p2a0.zw:(gl_VertexIndex==1?f.a12.xy:f.a12.zw);
+    uint packedColor=f.colors[gl_VertexIndex];
+    vec4 in0=vec4(p,0,1),in1=vec4(packedColor&255u,(packedColor>>8)&255u,(packedColor>>16)&255u,packedColor>>24)/256.0,in2=vec4(a,0,1);
+    vec4 out0,out1,out7;
+)";
+    constexpr std::array<unsigned,4> ident{0,1,2,3};
+    constexpr char lanes[]="xyzw";
+    unsigned pos=0;bool color=false,tex=false;
+    const auto direct=[&](const Operand& o){return !o.temp&&!o.negative&&o.read_lane==ident;};
+    for(const auto&m:moves_){
+        const auto lhs=m.left();
+        if(m.dst_temp||!direct(lhs))throw std::invalid_argument("unsupported pair destination/source modifier");
+        if(!m.binary()){
+            if(lhs.constant || m.lane_mask!=15)throw std::invalid_argument("pair requires full direct attribute MOV");
+            if(m.dst==1&&lhs.reg==1&&!color){s+="    out1=in1;\n";color=true;}
+            else if(m.dst==7&&lhs.reg==2&&!tex){s+="    out7=in2;\n";tex=true;}
+            else throw std::invalid_argument("pair attribute MOV outside COL0/TEX0");
+            continue;
+        }
+        if(!m.dot4||m.dst!=0||!direct(m.rhs)||lhs.constant==m.rhs.constant||
+           !m.lane_mask||(m.lane_mask&(m.lane_mask-1))||(pos&m.lane_mask))
+            throw std::invalid_argument("pair requires one unique direct POSITION DP4 per lane");
+        const auto j=static_cast<unsigned>(std::countr_zero(m.lane_mask));
+        const auto& c=lhs.constant?lhs:m.rhs;
+        const auto& input=lhs.constant?m.rhs:lhs;
+        if(input.reg!=0||c.reg!=first+j)throw std::invalid_argument("pair DP4 constant row/input mismatch");
+        const auto row="f.c["+std::to_string(j)+"]";
+        s+="    out0."+std::string(1,lanes[j])+"=dot("+(lhs.constant?row:"in0")+","+(lhs.constant?"in0":row)+");\n";
+        pos|=m.lane_mask;
+    }
+    if(!color || !tex || pos!=15)throw std::invalid_argument("undefined pair POSITION/COL0/TEX0");
+    return s+"    gl_Position=vec4(out0.x,-out0.y,out0.zw); varying0=out7; varying1=out1;\n}\n";
+}
+
 }

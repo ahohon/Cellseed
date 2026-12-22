@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.53
+
+- Tenth actual original BACK FILL POLYGON: 156,155 lit pixels, 336,660,168 integrated exact checks, exact-mode next smooth polygon refusal, no flip.
+- Seven PPU contexts and STWX; 25,725 scheduler checks, 393,216 complete instruction states and 144 QEMU comparisons. Actual original 181,981 retired, 1,917/2,790 TTY bytes exact, next thread-exit import.
+- Bounded owned SPU printf event service; original ALU 138 calls /8,142 bytes, FPU 18 calls /1,062 bytes exact, no complete guest execution.
+- DP3 and full untouched public static1 FP shader in bounded independent CPU/Vulkan reference. 80/80 DP3 and 64/64 half-constant tests. Physical-reference mismatch retained. Complete untouched public static1 VP+FP pair in bounded offscreen reference: 180/180 CPU VP words, 80/80 paired pixels, 48/48 COL0 diagnostic.
+- Integrated Linux Release, 460/460 standalone Linux QA, ten original primitive CPU/Vulkan references, full ten-prefix original graphics, actual PPU/SPU observers and paired shader reference passed; Independent targeted ASan/UBSan passed, including graphics focused subset 16 runs / 151,439,174 checks (full controls in normal Release). Windows native and CI validation tracked separately.
+
 ## 0.52
 
 - Ninth original QUADS commits: 131,275 lit pixels, next POLYGON; no flip.
@@ -7,7 +15,7 @@
 - Opt-in sixth PPU context and ordered multiwait; 18,438 checks. Original event-flag TTY 1,881/2,790 exact, five actual creates, two pending flag waiters and a pending sleep.
 - FESD independent 34,838 vectors; explicit interrupt mailbox 16,384 checks. Original strict FPU reaches 254; host-only ALU/FPU 186/277 at actual RDCH29 waits, no fabricated response.
 - Separate D8R8G8B8 CPU/Vulkan texture and TEX/MOV reference with 131,072 raw words and 48 shader pixels exact.
-- Integrated Linux Release, 430/430 standalone Linux QA, ten original primitive CPU/Vulkan references, full nine-prefix original graphics and original PPU/SPU observers passed. Independent ASan/UBSan passed (graphics subset 14 runs / 124,386,106 checks, full normal controls). Windows native and CI validation tracked separately.
+- Integrated Linux Release, 430/430 standalone Linux QA, ten original primitive CPU/Vulkan references, full nine-prefix original graphics and original PPU/SPU observers passed. Independent ASan/UBSan passed (graphics subset 14 runs / 124,386,106 checks, full normal controls). Native Windows QA 430/430, all three original diagnostics and both GitHub Actions passed at `cf12bbf`.
 
 ## 0.51
 
@@ -16,7 +24,7 @@
 - Opt-in fifth real PPU context and bounded virtual sleep; 27,803 checks. Original event-flag TTY 1,881/2,790 exact, four creates and one pending timer, next create refused.
 - SPU DSYNC with explicit host drain and bounded canonical QNaN FRDS; authentic ALU 185 and FPU 225 retired, neither completes.
 - Separate RGB565 and D1R5G5B5 CPU/Vulkan texture and TEX/MOV references; 65,536 codes and 48 shader pixels per format exact.
-- Integrated Linux Release and focused CPU/Vulkan texture tests passed. Native Windows QA 408/408, both original observers and both GitHub Actions passed at `5dabd25`.
+- Integrated Linux Release and focused CPU/Vulkan texture tests passed. Native Windows QA 408/408, both original observers and both GitHub Actions passed at `5dabd25`. Integrated targeted ASan/UBSan passed (graphics subset).
 
 ## 0.50
 

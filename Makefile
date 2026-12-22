@@ -1513,3 +1513,53 @@ $(BUILD)/inspect_public_spu_interrupt_052: tools/inspect_public_spu_interrupt_05
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
 $(BUILD)/inspect_public_spu_fpu_host_052: tools/inspect_public_spu_fpu_host_052.cpp $(OBJ) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-public-fifth-sibling-sync test-lv2-fifth-sibling
+test: test-lv2-fifth-sibling
+$(BUILD)/inspect_public_fifth_sibling_sync: tools/inspect_public_fifth_sibling_sync.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-fifth-sibling-sync: $(APP) $(BUILD)/inspect_public_fifth_sibling_sync
+	$(PYTHON) -B tools/verify_public_fifth_sibling_sync.py $(APP) "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)" --observer $(BUILD)/inspect_public_fifth_sibling_sync
+$(BUILD)/lv2_fifth_sibling_tests: tests/lv2_fifth_sibling_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-fifth-sibling: $(APP) $(BUILD)/lv2_fifth_sibling_tests
+	$(PYTHON) -B tests/test_lv2_fifth_sibling.py $(APP) $(BUILD)/lv2_fifth_sibling_tests
+
+
+.PHONY: test-spu-printf-event-053
+test: test-spu-printf-event-053
+test-spu-printf-event-053: $(BUILD)/spu_printf_event_053
+	$(BUILD)/spu_printf_event_053
+$(BUILD)/spu_printf_event_053: tests/spu_printf_event_053.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_spu_printf_event_053: tools/inspect_public_spu_printf_event_053.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_public_spu_printf_events_054: tools/inspect_public_spu_printf_events_054.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-ppu-stwx-055
+test: test-ppu-stwx-055
+test-ppu-stwx-055: $(BUILD)/ppu_stwx_055
+	$(BUILD)/ppu_stwx_055
+$(BUILD)/ppu_stwx_055: tests/ppu_stwx_055.cpp $(BUILD)/ppu.o $(BUILD)/memory.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/ppu.o $(BUILD)/memory.o $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/ppu_stwx_qemu_055: tests/ppu_stwx_qemu_055.cpp $(BUILD)/ppu.o $(BUILD)/memory.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/ppu.o $(BUILD)/memory.o $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_stwx_055: tools/inspect_public_stwx_055.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+# Tenth original BACK FILL POLYGON prefix; smooth polygon intentionally refused.
+# Full default includes all earlier controls. Set PREFIX_SANITIZER_SUBSET=1
+# for explicitly reported narrower sanitizer suite (not full coverage).
+.PHONY: test-public-draw-prefix-ten
+test-public-draw-prefix-ten: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34","77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5","01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f","82690a5c32ad7277c512588be44fa86a6dc69b99cb1889707515da2538be28dc"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" "$(POLYGON_FILL_RGBA)" $(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset)

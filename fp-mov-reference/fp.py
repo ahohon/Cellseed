@@ -1,4 +1,4 @@
-"""Bounded full-float MOV, MUL, ADD and texture-unit-zero TEX programs."""
+"""Bounded full-float MOV, MUL, ADD, exact-grid DP3, exact-half literal MOV and texture-unit-zero TEX programs."""
 from dataclasses import dataclass
 import math
 from struct import pack, unpack
@@ -66,6 +66,36 @@ def _terminal_binary(raw):
             y & ~(255 << 9) != 0 or z != 0x0001c800):
         raise Unsupported("expected terminal MUL or ADD R0, R0.swizzle, R0.swizzle")
     return w>>24, _swizzle(x), _swizzle(y)
+
+
+@dataclass(frozen=True)
+class Dot3Instruction:
+    lhs: tuple
+    rhs: tuple
+    write_mask: int
+
+    def execute(self, register):
+        if len(register)!=4:
+            raise Unsupported("incomplete DP3 register")
+        def grid(lane):
+            value=register[lane]
+            if value is None or not math.isfinite(value) or abs(value)>2 or value*256!=int(value*256):
+                raise Unsupported("DP3 requires defined finite exact 1/256-grid lanes in [-2,2]")
+            return int(value*256)
+        # Products and every possible intermediate sum are exact binary32
+        # on this domain (absolute numerator <= 3*512^2, <2^20).
+        dot=sum(grid(a)*grid(b) for a,b in zip(self.lhs[:3],self.rhs[:3]))/65536
+        return tuple(dot if self.write_mask&(1<<i) else value for i,value in enumerate(register))
+
+
+def decode_dp3_instruction(raw, *, end):
+    """Decode canonical unconditional full-R0 DP3, including nonterminal original instructions."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~(15<<9) != (0x05000000 | int(end)) or not mask or
+            x & ~(255<<9) != 0x1c9c0000 or y & ~(255<<9) != 0 or z!=0x0001c800):
+        raise Unsupported("expected canonical full-float DP3 R0 mask, R0.swizzle, R0.swizzle")
+    return Dot3Instruction(_swizzle(x),_swizzle(y),mask)
 
 
 def _input_mov(raw, end):
@@ -137,13 +167,121 @@ class AddProgram(BinaryProgram):
         return _add(register,self.lhs,self.rhs)
 
 
+@dataclass(frozen=True)
+class Dot3Program(Program):
+    defined_mask: int
+    operation: Dot3Instruction
+
+    def evaluate(self,varying):
+        if len(varying)!=4:raise Unsupported("incomplete varying")
+        register=tuple(varying[s] if self.defined_mask&(1<<i) else None
+                       for i,s in enumerate(self.lanes))
+        return self.operation.execute(register)
+
+    def glsl(self):
+        active=tuple(i for i in range(4) if self.defined_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        src=_swizzle_glsl(tuple(self.lanes[i] for i in active))
+        if self.defined_mask==15:
+            first=f"vec4 r0={self.source}.{src};"
+        else:
+            first=f"vec4 r0;r0.{dst}={self.source}.{src};"
+        operation=self.operation
+        lhs=_swizzle_glsl(operation.lhs[:3]);rhs=_swizzle_glsl(operation.rhs[:3])
+        active=tuple(i for i in range(4) if operation.write_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        result="d" if len(active)==1 else f"vec{len(active)}(d)"
+        return ("#version 450\nlayout(location=0) in vec4 "+self.source+";\n"
+                "layout(location=0) out vec4 target;\n"
+                f"void main(){{{first}float d=dot(r0.{lhs},r0.{rhs});r0.{dst}={result};target=r0;}}\n")
+
+
+def _exact_half(value):
+    """Finite exact binary16 normal or +0 only: no half rounding is inferred."""
+    try:
+        if not math.isfinite(value) or (value==0 and math.copysign(1,value)<0):
+            raise Unsupported("half MOV outside exact finite normal/+0 domain")
+        if value!=0 and abs(value)<2**-14:
+            raise Unsupported("half MOV subnormal outside proven domain")
+        rounded=unpack(">e",pack(">e",value))[0]
+    except (OverflowError,TypeError) as error:
+        raise Unsupported("half MOV outside exact finite normal/+0 domain") from error
+    if rounded!=value:
+        raise Unsupported("half MOV requires already exactly representable binary16")
+    return value
+
+
+@dataclass(frozen=True)
+class HalfConstantProgram(Program):
+    defined_mask: int
+    constant_mask: int
+    constant_lanes: tuple
+    literal: tuple
+
+    def evaluate(self,varying):
+        if len(varying)!=4:raise Unsupported("incomplete varying")
+        register=tuple(_exact_half(varying[s]) if self.defined_mask&(1<<i) else None
+                       for i,s in enumerate(self.lanes))
+        return tuple(self.literal[self.constant_lanes[i]] if self.constant_mask&(1<<i) else v
+                     for i,v in enumerate(register))
+
+    def glsl(self):
+        written=tuple(i for i in range(4) if self.defined_mask&(1<<i))
+        dst=_swizzle_glsl(written)
+        src=_swizzle_glsl(tuple(self.lanes[i] for i in written))
+        constant=tuple(i for i in range(4) if self.constant_mask&(1<<i))
+        cdst=_swizzle_glsl(constant)
+        values=tuple(repr(float(self.literal[self.constant_lanes[i]])) for i in constant)
+        result=values[0] if len(values)==1 else f"vec{len(values)}("+",".join(values)+")"
+        # Full host floats are exact for the validated binary16 values.
+        # This is not a general emulation of H precision or rounding.
+        return ("#version 450\nlayout(location=0) in vec4 "+self.source+";\n"
+                "layout(location=0) out vec4 target;\n"
+                f"void main(){{vec4 r0;r0.{dst}={self.source}.{src};r0.{cdst}={result};target=r0;}}\n")
+
+
+def decode_half_constant(raw):
+    """Two canonical unconditional H MOVs into full R0, with embedded constant."""
+    if len(raw)!=48:
+        raise Unsupported("half literal program requires two instructions and one complete constant slot")
+    w,x,y,z=_instruction(raw[:16])
+    mask=(w>>9)&15
+    if (w & ~(15<<9)!=0x01408000 or not 1<=mask<15 or
+            x & ~(255<<9)!=0x1c9c0001 or y!=0x0001c800 or z!=0x3fe1c800):
+        raise Unsupported("expected partial H MOV full R0 from TEX0")
+    lanes=_swizzle(x)
+    w,x,y,z=_instruction(raw[16:32])
+    constant_mask=(w>>9)&15
+    if (w & ~(15<<9)!=0x01400001 or not constant_mask or mask|constant_mask!=15 or
+            x & ~(255<<9)!=0x1c9c0002 or y!=0x0001c800 or z!=0x0001c800):
+        raise Unsupported("expected terminal H MOV full R0 from inline constant with defined output")
+    constant_lanes=_swizzle(x)
+    # Constant words are halfword-swapped float32, not four half floats.
+    literal=tuple(unpack(">f",pack(">I",bits))[0] for bits in _instruction(raw[32:48]))
+    for i in range(4):
+        if constant_mask&(1<<i):
+            _exact_half(literal[constant_lanes[i]])
+    return HalfConstantProgram("tex0",lanes,mask,constant_mask,constant_lanes,literal)
+
+
 def _decode_bound_input(local, offset):
     first = local[offset:offset+16]
     w, _, _, _ = _instruction(first)
     if w & 1:
         return decode(first)
+    if (w>>24)&63==1 and (w>>22)&3==1:
+        return decode_half_constant(local[offset:offset+48])
     initial, mask = _input_mov(first, False)
-    opcode, lhs, rhs = _terminal_binary(local[offset+16:offset+32])
+    second=local[offset+16:offset+32]
+    word,_,_,_=_instruction(second)
+    if (word>>24)&63==5:
+        op=decode_dp3_instruction(second,end=True)
+        if any(not (mask&(1<<lane)) for lane in op.lhs[:3]+op.rhs[:3]):
+            raise Unsupported("DP3 reads a lane not written by input MOV")
+        if (mask|op.write_mask)!=15:
+            raise Unsupported("DP3 leaves an undefined output lane")
+        return Dot3Program(initial.source,initial.lanes,mask,op)
+    opcode, lhs, rhs = _terminal_binary(second)
     if any(not (mask & (1<<lane)) for lane in lhs+rhs):
         raise Unsupported("binary instruction reads a lane not written by input MOV")
     cls=MultiplyProgram if opcode==2 else AddProgram
@@ -274,7 +412,7 @@ def bind(fifo, local):
         return _texture(state, local, offset)
     p=_decode_bound_input(local, offset)
     # In this pinned compiler's canonical loader output flag bit 0 means no .zw used.
-    mask = p.defined_mask if isinstance(p,BinaryProgram) else 15
+    mask = p.defined_mask if isinstance(p,(BinaryProgram,Dot3Program,HalfConstantProgram)) else 15
     selected = tuple(p.lanes[i] for i in range(4) if mask & (1<<i))
     want=(0x00040b40,int(max(selected)<2)) if p.source=="tex0" else ()
     if words[2:-2]!=want: raise Unsupported("TEX0 coord control absent, contradictory or unsupported")

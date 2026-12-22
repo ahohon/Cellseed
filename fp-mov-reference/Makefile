@@ -21,6 +21,8 @@ test:
 	python3 -B test_rgb565.py
 	python3 -B test_d1rgb555.py
 	python3 -B test_d8rgb888.py
+	python3 -B test_dp3.py
+	python3 -B test_half_constant.py
 $(BUILD)/worker: $(SRC) $(HDR) $(TEX_HDR)
 	mkdir -p "$(BUILD)"
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Wall -Wextra -Wpedantic -Werror $(INCLUDES) $(SRC) $(LDFLAGS) $(VULKAN_LIBS) -o "$@"
@@ -34,5 +36,7 @@ test-vulkan: test $(BUILD)/worker
 	python3 -B test_rgb565.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
 	python3 -B test_d1rgb555.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
 	python3 -B test_d8rgb888.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
+	python3 -B test_dp3.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
+	python3 -B test_half_constant.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
 test-oracle:
 	python3 -B oracle.py "$(RSX_CGC)"

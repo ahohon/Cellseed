@@ -439,8 +439,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_quads_renderer_?9u:prefix_quad_strip_renderer_?8u:prefix_triangle_fan_renderer_?7u:prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
-                   *arg==std::array<std::uint32_t,9>{1u,2u,4u,3u,5u,6u,7u,9u,8u}[rsx_draw_prefix_->committed]):*arg==1u)){
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_polygon_fill_renderer_?10u:prefix_quads_renderer_?9u:prefix_quad_strip_renderer_?8u:prefix_triangle_fan_renderer_?7u:prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
+                   *arg==std::array<std::uint32_t,10>{1u,2u,4u,3u,5u,6u,7u,9u,8u,10u}[rsx_draw_prefix_->committed]):*arg==1u)){
                 draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
@@ -449,6 +449,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
                 // Only the explicitly admitted original triangle and quad
                 // profiles may stage eight vertices, at start16/24/32/40/48.
+                // The exact tenth BACK FILL polygon stages start78/count6.
                 // All earlier/owned profiles retain their original four cap.
                 const bool triangles_prefix=rsx_draw_prefix_ && prefix_triangles_renderer_ &&
                     rsx_draw_prefix_->committed==4 && draw_mode==5;
@@ -460,11 +461,14 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                     rsx_draw_prefix_->committed==7 && draw_mode==9;
                 const bool quads_prefix=rsx_draw_prefix_ && prefix_quads_renderer_ &&
                     rsx_draw_prefix_->committed==8 && draw_mode==8;
+                const bool polygon_fill_prefix=rsx_draw_prefix_ && prefix_polygon_fill_renderer_ &&
+                    rsx_draw_prefix_->committed==9 && draw_mode==10;
                 if((triangles_prefix?(point_first!=16 || point_count!=8):
                     triangle_strip_prefix?(point_first!=24 || point_count!=8):
                     triangle_fan_prefix?(point_first!=32 || point_count!=8):
                     quad_strip_prefix?(point_first!=40 || point_count!=8):
-                    quads_prefix?(point_first!=48 || point_count!=8):point_count>4) ||
+                    quads_prefix?(point_first!=48 || point_count!=8):
+                    polygon_fill_prefix?(point_first!=78 || point_count!=6):point_count>4) ||
                    point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
@@ -783,8 +787,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             surface->pitch[0]==5120 && surface->pitch[4]==5120 &&
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
-            point_scopes==1 && point_ranges[0].count==(draw_mode>=5?8u:4u) &&
-            point_ranges[0].first==(draw_mode==8?48u:draw_mode==9?40u:draw_mode==7?32u:draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
+            point_scopes==1 && point_ranges[0].count==(draw_mode==10?6u:draw_mode>=5?8u:4u) &&
+            point_ranges[0].first==(draw_mode==10?78u:draw_mode==8?48u:draw_mode==9?40u:draw_mode==7?32u:draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
@@ -876,7 +880,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==8?prefix_quads_renderer_:draw_mode==9?prefix_quad_strip_renderer_:draw_mode==7?prefix_triangle_fan_renderer_:draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
+                const auto renderer=draw_mode==10?prefix_polygon_fill_renderer_:draw_mode==8?prefix_quads_renderer_:draw_mode==9?prefix_quad_strip_renderer_:draw_mode==7?prefix_triangle_fan_renderer_:draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
                     draw_mode==2?prefix_line_renderer_:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
@@ -1505,12 +1509,12 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     for(const auto& w:q.mutex_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     for(const auto& w:q.sleep_waits)if(w && (!next || w->deadline<*next))next=w->deadline;
     if(!next){
-        if(q.flag_waits[0] || q.flag_waits[1] || q.flag_waits[2] || q.flag_waits[3] || q.flag_waits[4] || q.flag_waits[5])++q.flag_stats.deadlocks;
-        if(q.mutex_waits[0] || q.mutex_waits[1] || q.mutex_waits[2] || q.mutex_waits[3] || q.mutex_waits[4] || q.mutex_waits[5])++q.mutex_stats.deadlocks;
+        if(thread_pair_flag_waiters())++q.flag_stats.deadlocks;
+        if(thread_pair_mutex_waiters())++q.mutex_stats.deadlocks;
         return false;
     }
     if(*next<clock_us_)return false;
-    std::array<std::uint64_t,6> actual{};
+    std::array<std::uint64_t,7> actual{};
     // Validate every simultaneously due publication before changing clock,
     // a flag or either sleeping CPU. A refused state never partly completes.
     for(std::size_t i=0;i<q.flag_waits.size();++i){
@@ -1578,7 +1582,7 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         if((mode&~15u)==32)return std::uint64_t{0};
         return pat;
     };
-    std::array<std::size_t,6> others{};
+    std::array<std::size_t,7> others{};
     std::size_t count_waiting=0;
     for(std::size_t i=0;i<q.context_limit;++i)
         if(i!=owner && q.flag_waits[i] && q.flag_waits[i]->id==id)
@@ -1602,8 +1606,8 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         }
         if(n==86){++event_flag_stats_.trywait_busy;return error(busy);}
         if(f->type==0x10000 && waiting)return error(perm);
-        // Keep the earlier profile admission boundaries. Only this six-
-        // context profile permits an ordered multi-wait publication.
+        // Keep earlier admission boundaries. Only the six- and seven-
+        // context profiles permit ordered multi-wait publication.
         // Old two-CPU deadline-only co-waits remain supported.
         if(q.context_limit>=3 && q.context_limit<6 && waiting)return Stop::model_limit;
         // Ambiguous simultaneous output alias is excluded explicitly rather
@@ -1650,7 +1654,7 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
             }
             f->pattern=staged_pattern;++event_flag_stats_.sets;return ret(0);
         }
-        // Insertion sort over the finite queue (at most five other PPUs).
+        // Insertion sort over the finite queue (at most six other PPUs).
         const auto before=[&](std::size_t a,std::size_t b){
             if(f->protocol==2 && a && b && q.children[a-1].priority!=q.children[b-1].priority)
                 return q.children[a-1].priority<q.children[b-1].priority;
@@ -1661,8 +1665,8 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
             while(k && before(idx,others[k-1])){others[k]=others[k-1];--k;}
             others[k]=idx;
         }
-        std::array<std::uint64_t,6> snapshots{};
-        std::array<bool,6> wake{};
+        std::array<std::uint64_t,7> snapshots{};
+        std::array<bool,7> wake{};
         for(std::size_t j=0;j<count_waiting;++j){
             const auto idx=others[j];const auto& w=*q.flag_waits[idx];
             if(!satisfied(staged_pattern,w.mask,w.mode))continue;
@@ -1834,7 +1838,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
     if(!budget)return {{Stop::budget,0,main.pc,0}};
     if(!main_cpu_){
         main_cpu_=&main;main_memory_=&mem;
-        if((q.context_limit==4 && !mem.enable_third_worker_slot()) || (q.context_limit==5 && !mem.enable_fourth_worker_slot()) || (q.context_limit==6 && !mem.enable_fifth_worker_slot()))
+        if((q.context_limit==4 && !mem.enable_third_worker_slot()) || (q.context_limit==5 && !mem.enable_fourth_worker_slot()) || (q.context_limit==6 && !mem.enable_fifth_worker_slot()) || (q.context_limit==7 && !mem.enable_sixth_worker_slot()))
             return *(terminal_=Lv2Result{{Stop::model_limit,0,main.pc,0}});
         const auto& t=*tls_;
         if(!mem.covers(t.va,t.filesz) || (t.filesz && mem.data_prefix(t.va,t.filesz,false)!=t.filesz) ||
@@ -1886,7 +1890,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
         }
         auto trap=p.step(mem);retired+=trap.retired;
-        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:current==3?q.stats.sibling_retired:current==4?q.stats.third_sibling_retired:q.stats.fourth_sibling_retired)+=trap.retired;
+        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:current==3?q.stats.sibling_retired:current==4?q.stats.third_sibling_retired:current==5?q.stats.fourth_sibling_retired:q.stats.fifth_sibling_retired)+=trap.retired;
         q.next_context=(current+1)%q.context_limit;trap.retired=retired;
         if(trap.reason==Stop::running)continue;
         if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});

@@ -1,0 +1,197 @@
+#include "cellseed/spu_printf_event.hpp"
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+using namespace cellseed;
+using U=std::uint32_t;
+using Q=Spu::Quad;
+using S=SpuPrintfEventStatus;
+#define REQUIRE(e) do{if(!(e)){std::cerr<<"owned printf check failed line "<<__LINE__<<'\n';throw std::runtime_error(#e);}}while(false)
+constexpr U rd(unsigned ch,unsigned d){return 0x01a00000u|(ch<<7)|d;}
+constexpr U wr(unsigned ch,unsigned d){return 0x21a00000u|(ch<<7)|d;}
+constexpr U stqd(unsigned rt,unsigned ra,int offset){return 0x24000000u|((static_cast<U>(offset/16)&0x3ffu)<<14)|(ra<<7)|rt;}
+constexpr U ai(unsigned rt,unsigned ra,int immediate){return 0x1c000000u|((static_cast<U>(immediate)&0x3ffu)<<14)|(ra<<7)|rt;}
+constexpr unsigned stack=0x1000,base=stack-256,fmt=0x800;
+constexpr U dsync_pc=72,status_pc=80,result_pc=88;
+struct Fixture {
+    Memory ram{64};
+    Spu spu;
+    MfcChannels channels;
+    SpuPrintfEventHost host;
+    Fixture(unsigned inbound_capacity=4,OwnedSpuPrintfAttachment attachment={0xabc,0x765,1})
+        :channels(ram,spu,InboundMailboxProfile{inbound_capacity},OutboundMailboxProfile{1},InterruptMailboxProfile{1}),
+         host(spu,channels,attachment) {
+        for(unsigned n=0;n<128;++n)spu.gpr[n]={0xdeadbeefu+n,0x76543210u^n,n+2,n*3};
+        spu.gpr[7]={0x0f07,0x3f07,0x3f07,0x0f07};
+        spu.local.write(0,4,0x77400380u);REQUIRE(spu.step().reason==Stop::running);
+        // Original ABI facts, independently encoded owned guest program.
+        // Save 16 argument quadwords below stack, publish ordinary pointer,
+        // DSYNC, interrupt port, wait status, branch on error, wait printf len.
+        for(unsigned i=0;i<16;++i)spu.local.write(4*i,4,stqd(4+i,1,-256+16*static_cast<int>(i)));
+        spu.local.write(64,4,ai(2,1,-256));spu.local.write(68,4,wr(28,2));
+        spu.local.write(dsync_pc,4,0x00600000u);spu.local.write(76,4,wr(30,3));
+        spu.local.write(status_pc,4,rd(29,3));spu.local.write(84,4,0x21000103u);
+        spu.local.write(result_pc,4,rd(29,3));spu.local.write(92,4,0x2123u);
+        prepare("abc %02d %02d %08x %08x %% %02d\n");
+    }
+    void prepare(std::string_view text){
+        spu.pc=0;
+        spu.gpr[1]={stack,0,0,0};spu.gpr[3]={0x01000000u,0,0,0};spu.gpr[4]={fmt,0,0,0};
+        spu.gpr[5]={7,0xdead,0,0};spu.gpr[6]={0xfffffffbu,1,2,3};
+        spu.gpr[7]={0x1234,0,0,0};spu.gpr[8]={0xffffffffu,0,0,0};spu.gpr[9]={0x80000000u,0,0,0};
+        for(unsigned i=0;i<text.size();++i)spu.local.write(fmt+i,1,static_cast<std::uint8_t>(text[i]));
+        spu.local.write(fmt+text.size(),1,0);
+    }
+    void at_capture(){
+        const auto r=channels.run(100);
+        REQUIRE(r.reason==Stop::channel_wait&&r.retired==18&&r.pc==dsync_pc&&r.detail==28);
+    }
+    void at_accept(){
+        REQUIRE(host.capture_arguments()==S::captured);
+        REQUIRE(channels.outbound_count()==0&&channels.inbound_count()==0&&channels.interrupt_outbound_count()==0);
+        REQUIRE(!host.pending_event()&&host.output().empty());
+        REQUIRE(channels.host_set_class2_mailbox_mask(true));
+        const auto r=channels.run(100);
+        REQUIRE(r.reason==Stop::channel_wait&&r.retired==2&&r.pc==status_pc&&r.detail==29);
+    }
+    void at_dispatch(){
+        REQUIRE(host.accept_event()==S::accepted);
+        REQUIRE(host.pending_event()&&host.output().empty()&&channels.inbound_count()==1);
+        const auto r=channels.run(100);
+        REQUIRE(r.reason==Stop::channel_wait&&r.retired==2&&r.pc==result_pc&&r.detail==29);
+    }
+};
+std::string_view bytes(const SpuPrintfEventHost& host){
+    const auto out=host.output();
+    return {reinterpret_cast<const char*>(out.data()),out.size()};
+}
+struct Snapshot {
+    std::array<Q,128> regs;
+    Q flags;
+    U pc;
+    Memory ls,ram;
+    std::optional<unsigned> in,out,irq;
+    std::optional<U> ordinary,interrupt;
+    std::optional<Class2MailboxState> m;
+    std::string output;
+    std::optional<OwnedSpuPrintfEvent> event;
+    Snapshot(Fixture& f):regs(f.spu.gpr),flags(f.spu.floating_status()),pc(f.spu.pc),ls(f.spu.local),ram(f.ram),
+        in(f.channels.inbound_count()),out(f.channels.outbound_count()),irq(f.channels.interrupt_outbound_count()),
+        ordinary(f.channels.host_peek_outbound()),interrupt(f.channels.host_peek_interrupt_outbound()),
+        m(f.channels.host_class2_mailbox_state()),output(bytes(f.host)),event(f.host.pending_event()){}
+    void same(Fixture& f){
+        REQUIRE(regs==f.spu.gpr&&flags==f.spu.floating_status()&&pc==f.spu.pc&&
+                in==f.channels.inbound_count()&&out==f.channels.outbound_count()&&irq==f.channels.interrupt_outbound_count()&&
+                ordinary==f.channels.host_peek_outbound()&&interrupt==f.channels.host_peek_interrupt_outbound()&&
+                m==f.channels.host_class2_mailbox_state()&&output==bytes(f.host)&&event==f.host.pending_event());
+        for(unsigned i=0;i<Spu::local_size;i+=4)REQUIRE(ls.read(i,4)==f.spu.local.read(i,4));
+        for(unsigned i=0;i<ram.size();i+=4)REQUIRE(ram.read(i,4)==f.ram.read(i,4));
+    }
+};
+void success_and_phases(){
+    Fixture f;REQUIRE(f.host.attached());
+    constexpr std::string_view want="abc 07 -5 00001234 ffffffff % -2147483648\n";
+    auto before=Snapshot(f);
+    REQUIRE(f.host.accept_event()==S::no_event&&f.host.dispatch_event()==S::no_event);
+    before.same(f);
+    f.at_capture();
+    REQUIRE(f.channels.host_peek_outbound()==base&&f.host.output().empty());
+    f.at_accept();
+    auto early=Snapshot(f);REQUIRE(f.host.dispatch_event()==S::no_event);early.same(f);
+    REQUIRE(f.host.accept_event()==S::accepted);
+    const OwnedSpuPrintfEvent expected{0xffffffff53505501ull,0xabc,0x100000000ull,base,0x765};
+    REQUIRE(f.host.pending_event()==expected&&f.channels.inbound_count()==1&&f.host.output().empty());
+    auto accepted=Snapshot(f);
+    REQUIRE(f.host.capture_arguments()==S::busy&&f.host.accept_event()==S::busy&&f.host.dispatch_event()==S::wrong_phase);
+    accepted.same(f);
+    auto r=f.channels.run(100);
+    REQUIRE(r.reason==Stop::channel_wait&&r.retired==2&&r.pc==result_pc&&f.spu.gpr[3]==Q{}&&f.channels.inbound_count()==0);
+    REQUIRE(f.host.dispatch_event()==S::dispatched&&bytes(f.host)==want&&f.channels.inbound_count()==1&&!f.host.pending_event());
+    r=f.channels.run(100);
+    REQUIRE(r.reason==Stop::signal&&r.retired==2&&f.spu.gpr[3]==(Q{static_cast<U>(want.size()),0,0,0}));
+    // Subsequent independent guest call accumulates actual produced bytes.
+    f.prepare("%% %02d\n");f.at_capture();
+    REQUIRE(f.host.capture_arguments()==S::captured);
+    REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+    REQUIRE(f.host.accept_event()==S::accepted&&bytes(f.host)==want);
+    REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+    REQUIRE(f.host.dispatch_event()==S::dispatched);
+    REQUIRE(bytes(f.host)==std::string(want)+"% 07\n");
+    REQUIRE(f.channels.run(100).reason==Stop::signal&&f.spu.gpr[3]==(Q{5,0,0,0}));
+}
+void malformed_capture(){
+    for(const std::string& text:std::array<std::string,8>{"%n","%s","%02x","%08X","%d",std::string(16,'x')+"%","x\t","x\x01"}){
+        Fixture f;f.prepare(text);f.at_capture();auto before=Snapshot(f);
+        REQUIRE(f.host.capture_arguments()==S::unsupported_format);before.same(f);
+    }
+    // More than the 15 saved argument slots.
+    Fixture excess;std::string text;for(unsigned i=0;i<16;++i)text+="%02d";
+    excess.prepare(text);excess.at_capture();auto ex=Snapshot(excess);
+    REQUIRE(excess.host.capture_arguments()==S::unsupported_format);ex.same(excess);
+    for(unsigned mode=0;mode<5;++mode){
+        Fixture f;
+        if(mode==0)f.spu.gpr[4][0]=Spu::local_size;
+        if(mode==1){f.spu.gpr[4][0]=Spu::local_size-1;f.spu.local.write(Spu::local_size-1,1,'X');}
+        if(mode==2)f.prepare(std::string(256,'a'));
+        if(mode==3)f.spu.gpr[1][0]=stack+1; // unaligned base
+        if(mode==4)f.spu.gpr[3][0]=0x02000000u; // wrong port
+        f.at_capture();auto before=Snapshot(f);
+        REQUIRE(f.host.capture_arguments()==(mode==4?S::bad_port:S::bad_ls_span));before.same(f);
+    }
+    Fixture small(1);small.at_capture();auto before=Snapshot(small);
+    REQUIRE(small.host.capture_arguments()==S::no_capacity);before.same(small);
+}
+void ownership_and_mutation(){
+    {
+        Fixture f(4,{0,0x765,1});f.at_capture();auto before=Snapshot(f);
+        REQUIRE(!f.host.attached()&&f.host.capture_arguments()==S::bad_attachment);before.same(f);
+    }
+    {
+        Fixture f;Spu another;SpuPrintfEventHost wrong(another,f.channels,{0xabc,0x765,1});
+        SpuPrintfEventHost duplicate(f.spu,f.channels,{0xdef,0x999,1});f.at_capture();auto before=Snapshot(f);
+        REQUIRE(!wrong.attached()&&!duplicate.attached()&&wrong.capture_arguments()==S::bad_attachment&&duplicate.capture_arguments()==S::bad_attachment);
+        before.same(f);
+    }
+    // Valid first capture, later tampering must not acknowledge malformed
+    // interrupt or changed argument/format record.
+    for(unsigned mode=0;mode<3;++mode){
+        Fixture f;f.at_capture();
+        REQUIRE(f.host.capture_arguments()==S::captured);
+        if(mode==0)f.spu.gpr[3][0]=0x02000000u;
+        if(mode==1)f.spu.local.write(base+16,4,999);
+        if(mode==2)f.spu.local.write(fmt,1,'Q');
+        REQUIRE(f.channels.host_set_class2_mailbox_mask(true)&&f.channels.run(100).reason==Stop::channel_wait);
+        auto before=Snapshot(f);
+        REQUIRE(f.host.accept_event()==(mode==0?S::bad_port:S::record_changed));before.same(f);
+    }
+    {
+        Fixture f;f.at_capture();f.at_accept();f.at_dispatch();
+        f.spu.local.write(base+16,4,99);auto before=Snapshot(f);
+        REQUIRE(f.host.dispatch_event()==S::record_changed);before.same(f);
+        REQUIRE(f.channels.inbound_count()==0&&f.host.output().empty());
+    }
+    // Host mask was never explicitly enabled; no event request accepted.
+    {
+        Fixture f;f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+        REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+        auto before=Snapshot(f);REQUIRE(f.host.accept_event()==S::mailbox_state);before.same(f);
+    }
+}
+void output_capacity(){
+    Fixture f;const std::string line(255,'z');
+    for(unsigned n=0;n<32;++n){
+        f.prepare(line);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+        REQUIRE(f.channels.host_set_class2_mailbox_mask(true)&&f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.accept_event()==S::accepted&&f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.dispatch_event()==S::dispatched&&f.channels.run(100).reason==Stop::signal);
+        REQUIRE(f.spu.gpr[3]==(Q{255,0,0,0}));
+    }
+    REQUIRE(f.host.output().size()==8160);
+    f.prepare(line);f.at_capture();auto before=Snapshot(f);
+    REQUIRE(f.host.capture_arguments()==S::no_capacity);before.same(f);
+}
+int main()try{
+    success_and_phases();malformed_capture();ownership_and_mutation();output_capacity();
+    std::cout<<"SPU owned printf event: 4/4 lifecycle groups, exact 2-stage host event/response, bounded integer formatting, atomic malformed/unowned/capacity refusals\n";
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

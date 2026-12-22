@@ -38,7 +38,7 @@ class Memory {
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> heap_, main_stack_;
-    std::array<std::vector<std::uint8_t>,5> worker_stack_,worker_tls_;
+    std::array<std::vector<std::uint8_t>,6> worker_stack_,worker_tls_;
     std::size_t worker_slot_limit_=2;
     [[nodiscard]] bool covers_worker(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> rsx_device_, rsx_local_, rsx_context_;
@@ -61,7 +61,7 @@ public:
     static constexpr std::uint32_t worker_tls_base=worker_stack_end+stack_guard, worker_tls_system=0x30;
     static constexpr std::uint32_t worker_tls_data=worker_tls_base+worker_tls_system, worker_tls_tp=worker_tls_data+0x7000;
     static constexpr std::uint32_t worker_tls_limit=0x1000;
-    static constexpr std::size_t worker_slots=5;
+    static constexpr std::size_t worker_slots=6;
     static constexpr std::uint32_t worker_slot_stride=0x10000;
     [[nodiscard]] static constexpr std::uint32_t worker_stack_at(std::size_t slot) noexcept {
         return worker_stack_begin+static_cast<std::uint32_t>(slot)*worker_slot_stride;
@@ -75,6 +75,7 @@ public:
     [[nodiscard]] bool enable_third_worker_slot() noexcept;
     [[nodiscard]] bool enable_fourth_worker_slot() noexcept;
     [[nodiscard]] bool enable_fifth_worker_slot() noexcept;
+    [[nodiscard]] bool enable_sixth_worker_slot() noexcept;
     [[nodiscard]] bool map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot=0);
     [[nodiscard]] bool free_worker_thread(std::size_t slot=0) noexcept;
     [[nodiscard]] static constexpr bool worker_address(std::uint64_t a,std::size_t slot) noexcept {

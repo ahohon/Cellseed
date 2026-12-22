@@ -98,3 +98,13 @@ test-dp4-vulkan: test-dp4 $(BUILD)/dp4-worker
 	python3 -B dp4_primitives.py "$(abspath $(BUILD)/dp4-worker)" --vulkan "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG) $(if $(PRIMITIVES_ELF),--elf "$(PRIMITIVES_ELF)")
 test-dp4-oracle:
 	python3 -B dp4_primitives.py --compiler "$(RSX_CGC)"
+
+.PHONY: test-static-pair test-static-pair-vulkan
+$(BUILD)/static-pair-cpu: static_pair_worker.cpp vp.cpp dp4_constants.cpp vp.hpp dp4_constants.hpp io.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(COMMON) -DDP4_CPU_ONLY static_pair_worker.cpp vp.cpp dp4_constants.cpp $(LDFLAGS) -o "$@"
+$(BUILD)/static-pair-worker: static_pair_worker.cpp vp.cpp dp4_constants.cpp vp.hpp dp4_constants.hpp io.hpp ../vulkan-seed/src/renderer.cpp ../vulkan-seed/src/renderer.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(INCS) $(CXXFLAGS) $(COMMON) static_pair_worker.cpp vp.cpp dp4_constants.cpp ../vulkan-seed/src/renderer.cpp $(LDFLAGS) $(VULKAN_LIBS) -o "$@"
+test-static-pair: $(BUILD)/static-pair-cpu
+	python3 -B static_pair.py "$(abspath $(BUILD)/static-pair-cpu)" $(if $(STATIC1_ELF),--elf "$(STATIC1_ELF)")
+test-static-pair-vulkan: $(BUILD)/static-pair-worker
+	python3 -B static_pair.py "$(abspath $(BUILD)/static-pair-worker)" --vulkan "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG) $(if $(STATIC1_ELF),--elf "$(STATIC1_ELF)")
