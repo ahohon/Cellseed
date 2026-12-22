@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.43 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.44 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.44
+
+- An owned guest completes two POINTS draws and queues a validated display-buffer flip. An explicit headless latch copies all 256 ARGB pixels into a front buffer before the guest observes DONE. 1,100 guest instructions, six imports and exit 0; 28,979 transactional assertions. No physical display, VSYNC, IRQ, present, game frame or FPS is modeled.
+- Separate private CPU evaluation of the next actual original stippled horizontal LINES scope matches Vulkan on all 921,600 color pixels; exact independent CPU depth oracle with 84 lit/depth writes. Measured narrow geometry only, not a consumed original FIFO or general physical-console rasterization result.
+- Two exact VMX address-alignment instructions LVSL/LVSR with 65,536 targeted state/memory cases including reserved encodings. Original PSL1GHT insertion and scalar-splat routines checked 1,024/1,024 lanes each, with rejected corrupted oracles.
+- Standalone owned verified PPU thread-pair scheduler experiment: actual second context, distinct NX stack, guest entry descriptor/TOC/argument, 97 total instructions, thread exit and blocking join; identical outcome across three slice sizes. Production LV2 thread creation, per-thread TLS/TCB and native original event-flag execution remain unsupported. No false thread success.
+- Integrated Linux Release and targeted ASan/UBSan passed, including the thread-pair and headless flip tests. The original LINES/POINTS and owned POINTS independent Vulkan tests passed. 270/270 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA and GitHub CI are pending; no commercial title has booted.
+
 ## New in 0.43
 
 - Two bounded sequential POINTS draws now share transaction-local color and depth. The owned guest retired 1,007 instructions, resolved two imports, committed two draws and exited with code 0; exact 54 colored pixels and 202 clear pixels, equal-depth overlap preserved. Failure in the second draw or padding validation rolls back both draws, clear, state and GET/REF. No flip.
 - A separate private CPU evaluation of the first actual published POINTS scope (1280×720) matches the Vulkan color reference at 921,600/921,600 pixels. Exact CPU depth/stencil oracle, 100 lit pixels. The scoped host rasterization tie convention differs from the public expected PNG; therefore physical PS3 pixel equivalence is not established. The original guest transaction remains unconsumed.
 - Six VMX floating-point extrema/comparison instruction families with Rc variants: 81,920 complete-state checks and exact pinned PSL1GHT raw function self-check, 3,072/3,072 lanes. A corrupted oracle is rejected; raw syscall sentinel is not a GameOS process exit.
 - Bounded private event-flag cancel with no possible sleepers: 15 isolated cases and two CLI cases. The original public event test advances to 1,863/2,790 exact bytes, then stops at unimplemented PPU thread creation after 175,295 instructions. Actual waiters and thread creation are not simulated as successful.
-- Integrated Linux Release and targeted ASan/UBSan (sandbox leak check disabled), 260/260 standalone Linux QA, Windows x64 cross-build and deterministic packaging passed. Native Windows QA and GitHub CI are pending. No game frame or measured gameplay FPS.
+- Integrated Linux Release, targeted ASan/UBSan, 260/260 Linux and native Windows QA passed. Windows x64 cross-build and archive verification passed. GitHub CI pending. No game frame or measured gameplay FPS.
 
 ## New in 0.42
 
@@ -26,7 +34,7 @@
 - The independent owned-input CPU and Vulkan diagnostics match all 256 target pixels and the full 921,600-pixel host reference surface. This is not a game frame or a completed flip. The default CLI installs no point renderer; the original external graphics ELF still explicitly stops at the first draw with its guest framebuffer unchanged.
 - Eleven VMX layout/shift operations: 45,056 full-state checks (including reserved and bounded model-limit cases). The pinned upstream PSL1GHT raw vector dot/transpose functions pass 1,024/1,024 and 4,096/4,096 result lanes respectively; corrupted-oracle controls reject. Raw syscall sentinels do not represent GameOS process exits.
 - Isolated private event-flag timed waits advance a deterministic virtual deadline without inventing scheduler wakeups. 25 targeted state checks and three CLI checks passed. The pinned original event-flag ELF produced 1,214 of 2,790 expected TTY bytes exactly after 116,164 instructions and then stopped at cancellation syscall132.
-- Integrated Linux Release and targeted ASan/UBSan, 255/255 Linux and native Windows QA passed. Windows x64 cross-build and deterministic packaging passed. Both GitHub Actions workflows passed at `5095efa`.
+- Integrated Linux Release, targeted ASan/UBSan and 255/255 Linux/native Windows QA passed. Windows x64 cross-build, archive verification and both GitHub Actions passed at `5095efa`.
 
 ## New in 0.41 (integrates 0.38–0.41)
 

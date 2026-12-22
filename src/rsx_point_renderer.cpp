@@ -41,16 +41,21 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
     return data.size()==std::size_t(count-1)*b.stride+bytes;
 }
 }
-bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
-                       std::span<std::uint8_t> depth_be) noexcept {
+namespace {
+enum class PrivateTopology { points, stippled_horizontal_lines };
+bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                    std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
         const auto& s=d.surface;const auto& r=d.raster;const auto& p=d.parameters;
         // Narrow second host-reference profile: the published primitives
         // first scope's exact surface geometry and point-size setup.
         // Do not change the original owned small-target subpixel guard.
+        const bool lines=topology==PrivateTopology::stippled_horizontal_lines;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
-                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.first==0&&d.count==4&&
-                         d.primitive.point_size==bits(5);
+                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==4&&
+                         (lines?d.first==4&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
+        if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
+                   d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
         if(!d.count||d.count>4||d.first>0xffffffu||d.count>0x1000000u-d.first||
            !s.complete||!s.width||!s.height||(!large&&(s.width>64||s.height>64))||
            s.target!=1||s.window_offset!=0||
@@ -62,7 +67,7 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
            r.viewport_horizontal!=(s.width<<16)||r.viewport_vertical!=(s.height<<16)||
            r.clip_min!=0||r.clip_max!=0x3f800000u||r.depth_test!=1||r.depth_func!=0x201||
            d.clear.depth_mask!=1||!d.primitive.point_size||
-           d.primitive.line_smooth.value_or(0)||d.primitive.line_stipple.value_or(0)||
+           d.primitive.line_smooth.value_or(0)||(!lines&&d.primitive.line_stipple.value_or(0))||
            d.primitive.polygon_smooth.value_or(0)||d.primitive.polygon_stipple.value_or(0))return false;
         for(unsigned i=0;i<5;++i){
             if(s.dma[i]!=0xfeed0000u||!s.offset[i]||!s.pitch[i]||
@@ -162,7 +167,7 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 const auto ix=std::round(px),iy=std::round(py);
                 if(std::abs(px-ix)>=1.0/512||std::abs(py-iy)>=1.0/512||
                    !(ix>=3&&ix<=s.width-2&&iy>=3&&iy<=s.height-2))return false;
-                center_x=static_cast<int>(ix)-1;center_y=static_cast<int>(iy)-1;
+                center_x=static_cast<int>(ix)-(lines?0:1);center_y=static_cast<int>(iy)-1;
             }else{
                 // Preserve exact half-integer owned-fixture centers.
                 if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
@@ -173,22 +178,69 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             points[i]={center_x,center_y,
                        (rgba[3]<<24)|(rgba[0]<<16)|(rgba[1]<<8)|rgba[2]};
         }
+        if(lines){
+            // Exact host model for the observed two horizontal segments.
+            // No diagonal, reversed direction, other length or width,
+            // noninteger center, or generalized stipple behavior admitted.
+            for(unsigned i=0;i<4;i+=2){
+                if(points[i].y!=points[i+1].y||points[i+1].x-points[i].x!=128)return false;
+                for(unsigned j=0;j<128;++j){
+                    if(!((0x1234u>>((j/3)%16))&1u))continue;
+                    const unsigned wb=2*j+1,wa=256-wb;
+                    for(unsigned shift=0;shift<32;shift+=8)
+                        if((wa*((points[i].argb>>shift)&255u)+wb*((points[i+1].argb>>shift)&255u))%256==128)
+                            return false; // no unvalidated exact rounding tie
+                }
+            }
+        }
         // Every input/profile check has now passed. No operation below
         // allocates, throws or touches real guest memory; caller still owns
         // private work buffers and decides if the entire FIFO can commit.
-        for(unsigned i=0;i<d.count;++i){
+        const auto paint=[&](int x,int y,std::uint32_t argb){
+            if(x<static_cast<int>(sx)||x>=static_cast<int>(sx+sw)||
+               y<static_cast<int>(sy)||y>=static_cast<int>(sy+sh))return;
+            const auto zi=std::size_t(y)*zp+std::size_t(x)*4;
+            const auto old=be(depth_be,zi);
+            if(!(old>>8))return; // exact window z=0, LESS
+            put(color_be,std::size_t(y)*cp+std::size_t(x)*4,argb);
+            put(depth_be,zi,old&255u); // preserve stencil
+        };
+        if(lines) {
+            // Profile: integer-centered horizontal line, width1; measured
+            // llvmpipe top row coverage. Stipple counts one unit per x
+            // column, factor 3, least-significant-first, reset each line.
+            // Interpolate at x+.5; exact rational denominator 256 for
+            // length128, nearest integer (no halfway values for the
+            // captured gradient). No floating-point tolerance.
+            for(unsigned i=0;i<4;i+=2){
+                const auto a=points[i],b=points[i+1];
+                for(unsigned j=0;j<128;++j){
+                    if(!((0x1234u>>((j/3)%16))&1u))continue;
+                    const unsigned wb=2*j+1,wa=256-wb;
+                    std::uint32_t packed=0;
+                    for(unsigned shift=0;shift<32;shift+=8){
+                        const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u;
+                        packed|=((wa*av+wb*bv+128)/256)<<shift;
+                    }
+                    paint(a.x+static_cast<int>(j),a.y,packed);
+                }
+            }
+        }else for(unsigned i=0;i<d.count;++i){
             const auto q=points[i];
             for(int y=std::max(q.y-radius,static_cast<int>(sy));y<=std::min(q.y+radius,static_cast<int>(sy+sh-1));++y)
-                for(int x=std::max(q.x-radius,static_cast<int>(sx));x<=std::min(q.x+radius,static_cast<int>(sx+sw-1));++x){
-                    const auto zi=std::size_t(y)*zp+std::size_t(x)*4;
-                    const auto old=be(depth_be,zi);
-                    // clip.z=-1, w=1, window depth exactly 0. LESS.
-                    if(!(old>>8))continue;
-                    put(color_be,std::size_t(y)*cp+std::size_t(x)*4,q.argb);
-                    put(depth_be,zi,old&255u); // preserve stencil
-                }
+                for(int x=std::max(q.x-radius,static_cast<int>(sx));x<=std::min(q.x+radius,static_cast<int>(sx+sw-1));++x)
+                    paint(x,y,q.argb);
         }
         return true;
     } catch(...) {return false;}
+}
+}
+bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                       std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::points);
+}
+bool render_rsx_stippled_horizontal_lines(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                                         std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::stippled_horizontal_lines);
 }
 }

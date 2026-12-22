@@ -1241,3 +1241,32 @@ test-event-cancel: $(APP) $(BUILD)/lv2_event_cancel_tests
 	$(PYTHON) tests/test_event_cancel_cli.py $(APP) -v
 $(BUILD)/inspect_public_event_cancel: tools/inspect_public_event_cancel.cpp $(OBJ) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+
+.PHONY: test-owned-headless-flip
+$(BUILD)/headless_flip_tests: tests/headless_flip_tests.cpp $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp $(LDFLAGS) $(LDLIBS) -o $@
+test-owned-headless-flip: $(BUILD)/headless_flip_tests
+	@set -e; for mode in flip-good flip-wrong-id flip-wrong-desc flip-early flip-unknown flip-second-fail flip-duplicate flip-no-reset; do \
+		$(PYTHON) tools/make_point_bridge_fixture.py $(BUILD)/point-$$mode.elf --mode $$mode; \
+	done
+	$(BUILD)/headless_flip_tests $(BUILD)/point-flip-good.elf $(BUILD)/point-flip-wrong-id.elf $(BUILD)/point-flip-wrong-desc.elf $(BUILD)/point-flip-early.elf $(BUILD)/point-flip-unknown.elf $(BUILD)/point-flip-second-fail.elf $(BUILD)/point-flip-duplicate.elf $(BUILD)/point-flip-no-reset.elf
+
+
+.PHONY: test-ppu-vmx-align-044
+test: test-ppu-vmx-align-044
+test-ppu-vmx-align-044: $(BUILD)/ppu_vmx_align_044_tests
+	$(BUILD)/ppu_vmx_align_044_tests
+$(BUILD)/ppu_vmx_align_044_tests: tests/ppu_vmx_align_044_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_ppu_thread_pair: tools/inspect_ppu_thread_pair.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+$(BUILD)/inspect_public_thread_create: tools/inspect_public_thread_create.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+.PHONY: test-ppu-thread-pair
+test: test-ppu-thread-pair
+test-ppu-thread-pair: $(BUILD)/inspect_ppu_thread_pair
+	$(PYTHON) tests/test_ppu_thread_pair.py $(BUILD)/inspect_ppu_thread_pair -v
+
+test: test-owned-headless-flip

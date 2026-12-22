@@ -69,3 +69,7 @@ $(BUILD)/original-point-cpu: original_point_cpu.cpp bridge.hpp $(SRC) ../src/rsx
 	$(CXX) $(CPPFLAGS) -I../include $(CXXFLAGS) $(COMMON) original_point_cpu.cpp $(SRC) ../src/rsx_point_renderer.cpp $(LDFLAGS) -o "$@"
 test-published-private-points: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
 	python3 -B original_point_cpu.py "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-lines
+test-published-private-lines: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --lines "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

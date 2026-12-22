@@ -255,6 +255,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             return false;
     }
     if(published==ctx.fifo_get)return true;
+    if(headless_flip_ && headless_flip_->pending)return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
     // Transaction: stage state, NOP/SET_REF and GET; any unsupported
@@ -270,6 +271,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto primitive=rsx_primitive_state_;
     std::uint32_t primitive_packets=0,primitive_writes=0,invalidations=0;
     enum class PointPhase { none,begun,batched,closed };
+    std::optional<HeadlessFlipBuffer> queued_flip;
     PointPhase point_phase=PointPhase::none;
     struct PointRange { std::uint32_t first,count; };
     std::array<PointRange,2> point_ranges{};
@@ -412,6 +414,20 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(!word)return reject(0,0,0);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
             return reject(*word,*word&0xffffu,0);
+        if(headless_flip_ && *word==0x0004feacu){
+            if(published-next_get<8)return reject(*word,0xfeac,0);
+            const auto arg=m.read_rsx_io_word(next_get+4);
+            if(!arg || queued_flip || point_scopes!=2 || point_phase!=PointPhase::closed ||
+               !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+               !display_setup_ || *arg>=display_setup_->buffers.size() || !display_setup_->buffers[*arg] ||
+               !surface || !surface->complete)return reject(*word,0xfeac,arg.value_or(0));
+            const auto& d=*display_setup_->buffers[*arg];
+            if(d.offset!=*surface->offset[0] || d.pitch!=*surface->pitch[0] ||
+               d.width!=surface->width || d.height!=surface->height ||
+               d.width>64 || d.height>64)return reject(*word,0xfeac,*arg);
+            queued_flip=HeadlessFlipBuffer{*arg,d};next_get+=8;continue;
+        }
+        if(queued_flip && *word && *word!=0x00040050u)return reject(*word,*word&0xffffu,0);
         if(rsx_point_bridge_ && (point_phase==PointPhase::begun || point_phase==PointPhase::batched ||
                                  *word==0x00041808u || *word==0x00041814u)){
             if(published-next_get<8)return reject(*word,*word&0xffffu,0);
@@ -894,12 +910,37 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         primitive->packets+=primitive_packets;primitive->writes+=primitive_writes;
         primitive->invalidations+=invalidations;rsx_primitive_state_=*primitive;
     }
+    if(queued_flip){
+        headless_flip_->pending=queued_flip;++headless_flip_->submitted;
+    }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
+    return true;
+}
+bool Lv2Process::latch_headless_flip(Memory& m) noexcept {
+    if(main_memory_!=&m || terminal_ || !headless_flip_ || !headless_flip_->pending ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done)return false;
+    auto& h=*headless_flip_;
+    const auto selected=*h.pending;
+    const auto& d=selected.descriptor;
+    if(!d.width || !d.height || d.width>64 || d.height>64 || d.pitch<d.width*4)return false;
+    const auto base=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+    const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height-1)+d.width*4;
+    if(d.offset>=m.rsx_local_size() || span>m.rsx_local_size()-d.offset ||
+       m.data_prefix(base,span,false)!=span)return false;
+    // Read the actual committed guest attachment, not generated test data.
+    // Copy active pixels only; no physical monitor or timing is modeled.
+    std::array<std::uint8_t,64*64*4> pixels{};
+    for(std::uint32_t y=0;y<d.height;++y)
+        for(std::uint32_t x=0;x<d.width*4;++x)
+            pixels[static_cast<std::size_t>(y)*d.width*4+x]=static_cast<std::uint8_t>(
+                m.read(base+static_cast<std::uint64_t>(y)*d.pitch+x,1));
+    h.front_pixels=pixels;h.front=selected;h.pending.reset();++h.completed;
+    flip_waiting_->done=true;
     return true;
 }
 Stop Lv2Process::flip_append_import(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || !flip_append_ ||
-       !flip_waiting_ || !flip_waiting_->status_known || !display_setup_ ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || !display_setup_ ||
        !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
     const auto& g=*gcm_first_segment_;
     const auto id=static_cast<std::uint32_t>(p.gpr[4]);
@@ -925,11 +966,14 @@ Stop Lv2Process::flip_waiting_import(std::uint32_t nid,Ppu& p,Memory& m) noexcep
     auto& flip=*flip_waiting_;
     if(nid==0xb2e761d4) {
         // Void export: reset marks waiting, not completion nor even submission.
-        flip.status_known=true;++flip.resets;return Stop::running;
+        if(headless_flip_ && headless_flip_->pending)return Stop::model_limit;
+        flip.status_known=true;flip.done=false;++flip.resets;return Stop::running;
     }
     if(nid==0x72a577ce){
         if(!flip.status_known)return Stop::model_limit;
-        ++flip.waiting_queries;p.gpr[3]=1;return Stop::running;
+        if(flip.done){++flip.completed_queries;p.gpr[3]=0;}
+        else{++flip.waiting_queries;p.gpr[3]=1;}
+        return Stop::running;
     }
     return Stop::unhandled_import;
 }
@@ -967,6 +1011,7 @@ Stop Lv2Process::display_setup_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
     if(main_cpu_!=&p || main_memory_!=&m || !display_setup_ ||
        !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
     auto& setup=*display_setup_;
+    if(headless_flip_ && headless_flip_->pending)return Stop::model_limit;
     if(nid==0x4ae8d215) {
         const auto mode=static_cast<std::uint32_t>(p.gpr[3]);
         if(mode<1 || mode>3)return Stop::model_limit;

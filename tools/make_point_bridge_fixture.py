@@ -3,9 +3,10 @@
 import argparse,struct
 from pathlib import Path
 from make_gcm_first_segment_fixture import image as base
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('normal','after-flip','after-draw','bad-begin','bad-count','bad-index-wrap','no-end','alias','bad-shader','two','two-bad-position','two-bad-range','two-flip','two-state'),default='normal');a=p.parse_args()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('normal','after-flip','after-draw','bad-begin','bad-count','bad-index-wrap','no-end','alias','bad-shader','two','two-bad-position','two-bad-range','two-flip','two-state','flip-good','flip-wrong-id','flip-wrong-desc','flip-early','flip-unknown','flip-second-fail','flip-duplicate','flip-no-reset'),default='normal');a=p.parse_args()
 b=bytearray(base())
-struct.pack_into('>IIIII',b,0x1d0,0x15bae46b,0xa547adde,0xe315a0b2,0x21ac3697,0x21397818)
+flip=a.mode.startswith('flip-')
+struct.pack_into('>IIIII',b,0x1d0,0x15bae46b,0xa547adde,*( (0xa53d12ae,0xb2e761d4,0x72a577ce) if flip else (0xe315a0b2,0x21ac3697,0x21397818)))
 # Previously authored synthetic VP/FP fixture bytes, not external ELF/capture.
 root=Path(__file__).resolve().parent.parent
 vp=struct.unpack('>20I',bytes.fromhex((root/'vp-mov-reference/matrix.hex').read_text()))
@@ -14,8 +15,8 @@ if a.mode=='bad-shader':fp[0]^=0x40
 vertices=[]
 for x,y,c in ((3.5,4.5,0xff0000ff),(10.5,4.5,0x00ff00ff),(3.5,11.5,0x0000ffff),(10.5,11.5,0xffffffff)):
     vertices.extend(struct.unpack('>3I',struct.pack('>3f',x/8-1,1-y/8,-1)));vertices.append(c)
-if a.mode.startswith('two'):
-    for x,y,c in ((3.5,4.5,0xff00ffff),(7.25 if a.mode=='two-bad-position' else 7.5,4.5,0xffff00ff),(7.5,11.5,0x00ffffff),(10.5,11.5,0x000000ff)):
+if a.mode.startswith('two') or flip:
+    for x,y,c in ((3.5,4.5,0xff00ffff),(7.25 if a.mode in ('two-bad-position','flip-second-fail') else 7.5,4.5,0xffff00ff),(7.5,11.5,0x00ffffff),(10.5,11.5,0x000000ff)):
         vertices.extend(struct.unpack('>3I',struct.pack('>3f',x/8-1,1-y/8,-1)));vertices.append(c)
 # Explicit format, state, shader load, local backed surfaces, clear and
 # POINTS command. Every packet is copied by actual guest instructions.
@@ -39,11 +40,16 @@ fifo=[0x40324,0x01010101,0x40370,0,0x80a00,0x00100000,0x00100000,
 if a.mode!='no-end':fifo.extend([0x41808,0])
 if a.mode=='after-flip':fifo.extend([0x4feac,0])
 if a.mode=='after-draw':fifo.extend([0x41808,1,0x41814,0x03000000,0x41808,0]*2)
-if a.mode.startswith('two'):
+if a.mode.startswith('two') or flip:
     # Interim REF is staged, and must roll back if second draw fails.
+    if a.mode=='flip-early':fifo.extend([0x4feac,3])
     fifo.extend([0x40050,0xdeadbeef,0,0x41808,1,0x41814,0x03ffffff if a.mode=='two-bad-range' else 0x03000004,0x41808,0])
     if a.mode=='two-flip':fifo.extend([0x4feac,0])
     if a.mode=='two-state':fifo.extend([0x41ee0,0x3f800000])
+if flip and a.mode!='flip-early':
+    fifo.extend([0x4feac,4 if a.mode=='flip-wrong-id' else 3])
+    if a.mode=='flip-duplicate':fifo.extend([0x4feac,3])
+    if a.mode=='flip-unknown':fifo.extend([0x40104,0x1234])
 fifo.extend([0x40050,0x11223344])
 # Extra file-backed read-only table; guest copies it, no test host injection.
 data=struct.pack('>'+'I'*len(fifo),*fifo)+bytes(fp)+struct.pack('>'+'I'*len(vertices),*vertices)
@@ -74,12 +80,19 @@ def copy_words(src,dst,count):
 imm(14,0x23040);args(0x100000,0x400,0x23040);sys(348);eq(3,0)
 args(0x23044,0x10000,0x100000);add(0x80ce0000);call(0);eq(3,0)
 add(0x81ee0004,0x820f0008);call(1);add(0x3ac30000) # r22 control
+if flip:
+    args(3,0x4000 if a.mode=='flip-wrong-desc' else 0,128,16,16);call(2);eq(3,0)
+    if a.mode!='flip-no-reset':call(3)
 copy_words(0x24400+len(fifo)*4,0xc0002000,4)
 copy_words(0x24400+len(fifo)*4+16,0xc0002100,len(vertices))
 copy_words(0x24400,None,len(fifo))
 add(0x3a300000|len(fifo)*4,0x922f0008,0x7c0004ac)
 imm(18,0x1000+len(fifo)*4);add(0x92560000)
 add(0x82760004);eq(19,0x1000+len(fifo)*4)
+if flip:
+    # First query observes queued WAITING, second observes DONE only after
+    # explicit actual host headless scanout latch between these imports.
+    call(4);eq(3,1);call(4);eq(3,0)
 imm(3,0);add(0x48000008)
 failed=len(w);imm(3,9);sys(3)
 for i in fails:w[i]=0x40820000|((failed-i)*4)

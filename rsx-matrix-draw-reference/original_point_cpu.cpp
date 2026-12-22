@@ -17,13 +17,13 @@ void require(bool v){if(!v)throw std::runtime_error("original isolated POINTS st
 }
 int main(int argc,char** argv){
     try{
-        require(argc==6);
+        const bool lines=argc==7&&std::string_view(argv[6])=="lines";require(argc==6||lines);
         const auto fifo=read(argv[1]),frag_bytes=read(argv[2]),verts=read(argv[3]);
         const std::array<matrix_draw_ref::Window,2> windows={{{0xa8c000,frag_bytes},{0xa8c400,verts}}};
         const auto observed=matrix_draw_ref::inspect(fifo,windows);
         require(observed.pending_flip==0&&observed.draws.size()==14);
-        const auto& d=observed.draws[0];
-        require(d.primitive==1&&d.batches.size()==1&&d.batches[0].start==0&&d.batches[0].count==4);
+        const auto& d=observed.draws[lines?1:0];
+        require(d.primitive==(lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(lines?4u:0u)&&d.batches[0].count==4);
         std::map<unsigned,std::uint32_t> state;
         for(auto w:d.deferred_state)state[w.method]=w.value;
         const auto get=[&](unsigned m){return state.at(m);};
@@ -46,8 +46,8 @@ int main(int argc,char** argv){
             parameters.constants[d.matrix.first+i]=row;
         }
         RsxVertexArrays arrays;
-        arrays.attributes[0]={(d.position.stride<<8)|(d.position.components<<4)|d.position.type,d.position.offset,12,d.position.stride,4,4};
-        arrays.attributes[3]={(d.color.stride<<8)|(d.color.components<<4)|d.color.type,d.color.offset,4,d.color.stride,1,4};
+        arrays.attributes[0]={(d.position.stride<<8)|(d.position.components<<4)|d.position.type,d.position.offset,12,d.position.stride,4,d.batches[0].start+4};
+        arrays.attributes[3]={(d.color.stride<<8)|(d.color.components<<4)|d.color.type,d.color.offset,4,d.color.stride,1,d.batches[0].start+4};
         RsxFragmentBinding fragment;fragment.address=d.fp_address|1u;fragment.local_offset=d.fp_address;fragment.control=d.fp_control;
         RsxSurfaceState surface;
         const unsigned dma[]={0x194,0x18c,0x1b4,0x1b8,0x198},
@@ -62,6 +62,7 @@ int main(int argc,char** argv){
         require(surface.width==1280&&surface.height==720&&surface.color_span==3686400&&surface.depth_span==3686400);
         RsxClearState clear; // same scoped reference reset as existing GCM
         RsxPrimitiveState primitive;primitive.point_size=get(0x1ee0);
+        if(lines){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);}
         require(get(0x1d94)==0xf1&&raster.clear_color==0x40404040u);
         // Original staged clear requests color + depth, no stencil mask;
         // use known reference initial stencil=0, clear-depth reset 1.
@@ -69,31 +70,35 @@ int main(int argc,char** argv){
         std::fill(color.begin(),color.end(),std::uint8_t(64));
         for(std::size_t i=0;i<depth.size();i+=4)put(depth,i,clear.zstencil);
         const auto color_initial=color,depth_initial=depth;
-        RsxPointDraw draw{raster,transform,parameters,arrays,fragment,surface,clear,primitive,0,4,{},frag_bytes};
-        auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400,3*d.position.stride+12);
-        auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400,3*d.color.stride+4);
+        RsxPointDraw draw{raster,transform,parameters,arrays,fragment,surface,clear,primitive,d.batches[0].start,4,{},frag_bytes};
+        auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400+d.batches[0].start*d.position.stride,3*d.position.stride+12);
+        auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400+d.batches[0].start*d.color.stride,3*d.color.stride+4);
         draw.attributes[0]=position;draw.attributes[3]=colors;
-        require(render_rsx_points(draw,color,depth));
+        const auto renderer=lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
+        require(renderer(draw,color,depth));
         const auto good_color=color,good_depth=depth;
         // Re-run same actual scope at equal depth with different source
         // colors: original destination must not change.
         Bytes altered(colors.begin(),colors.end());altered[0]^=255;
         draw.attributes[3]=altered;
-        require(render_rsx_points(draw,color,depth)&&color==good_color&&depth==good_depth);
+        require(renderer(draw,color,depth)&&color==good_color&&depth==good_depth);
         draw.attributes[3]=colors;
         // Three rejected large-profile mutations leave private targets
         // unchanged, including a late invalid point and an ambiguous tie.
-        for(unsigned mode=0;mode<3;++mode){
+        for(unsigned mode=0;mode<(lines?6u:3u);++mode){
             color=color_initial;depth=depth_initial;
             auto modified_draw=draw;auto bad_position=Bytes(position.begin(),position.end());
             if(mode==0)primitive.point_size=0x40400000;
             if(mode==1)clear.scissor_h=0x10010000;
             if(mode==2){put(bad_position,3*d.position.stride,0x3e051eb8);modified_draw.attributes[0]=bad_position;}
-            require(!render_rsx_points(modified_draw,color,depth)&&color==color_initial&&depth==depth_initial);
-            primitive.point_size=get(0x1ee0);clear=RsxClearState{};
+            if(mode==3)primitive.line_stipple_pattern=0x12340004;
+            if(mode==4)primitive.line_smooth=1;
+            if(mode==5){put(bad_position,3*d.position.stride+4,0xbf000000);modified_draw.attributes[0]=bad_position;}
+            require(!renderer(modified_draw,color,depth)&&color==color_initial&&depth==depth_initial);
+            primitive.point_size=get(0x1ee0);clear=RsxClearState{};if(lines){primitive.line_stipple_pattern=get(0x1db8);primitive.line_smooth.reset();}
         }
         write(argv[4],good_color);write(argv[5],good_depth);
-        std::cout<<"actual published first POINTS CPU private target, 1280x720, 4 source verts, equal-depth witness blocked, 3 unsupported mutations rolled back; no guest GET/flip\n";
+        std::cout<<"actual published "<<(lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, 4 source verts, equal-depth witness blocked, "<<(lines?6:3)<<" unsupported mutations rolled back; no guest GET/flip\n";
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -60,7 +60,20 @@ struct SysutilPendingQueue {
 };
 struct FlipWaitingState {
     bool status_known=false; // no inferred initial completed status
+    bool done=false;
+    std::uint64_t completed_queries=0;
     std::uint64_t resets=0,waiting_queries=0;
+};
+// Explicit host-only bounded headless scanout. Queueing a flip does not
+// complete it. The host must actually latch packed guest-local pixels.
+struct HeadlessFlipBuffer {
+    std::uint32_t id;
+    DisplayBufferDescriptor descriptor;
+};
+struct HeadlessFlipState {
+    std::optional<HeadlessFlipBuffer> pending,front;
+    std::array<std::uint8_t,64*64*4> front_pixels{};
+    std::uint64_t submitted=0,completed=0;
 };
 struct FlipAppendState {
     std::uint64_t commands=0;
@@ -199,6 +212,7 @@ private:
     std::optional<SysutilPendingQueue> sysutil_pending_;
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
+    std::optional<HeadlessFlipState> headless_flip_;
     std::optional<RsxRasterState> rsx_raster_state_;
     std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
@@ -355,6 +369,14 @@ public:
         if(!enable_rsx_primitive_state())return false;
         rsx_point_bridge_.emplace();point_renderer_=renderer;return true;
     }
+    // Separate owned headless profile, never installed by CLI. A host
+    // latch is a real pixel copy, not a timer, IRQ, present or physical sync.
+    bool enable_headless_point_flip(RsxPointRenderer renderer) noexcept {
+        if(!renderer || !enable_rsx_point_bridge(renderer))return false;
+        headless_flip_.emplace();return true;
+    }
+    [[nodiscard]] bool latch_headless_flip(Memory&) noexcept;
+    [[nodiscard]] const auto& headless_flip() const noexcept {return headless_flip_;}
     [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}
     [[nodiscard]] const auto& rsx_primitive_state() const noexcept {return rsx_primitive_state_;}
     [[nodiscard]] const auto& rsx_clear_state() const noexcept {return rsx_clear_state_;}

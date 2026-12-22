@@ -913,6 +913,13 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                     set_field((w>>23)&7u,value);
                     break;
                 }
+                if(xo==6||xo==38) { // LVSL/LVSR calculate a shuffle-control vector, not a memory load.
+                    if(rc)return unsupported;
+                    const auto sh=static_cast<unsigned>((base+gpr[rb])&15u);
+                    const unsigned first=xo==6?sh:16u-sh;
+                    for(unsigned i=0;i<16;++i)vr[rt][i]=static_cast<std::uint8_t>(first+i);
+                    break;
+                }
                 if (xo==7 || xo==39 || xo==71 || xo==135 || xo==167 || xo==199) { // vector element load/store
                     if (rc) return unsupported;
                     const unsigned bytes=1u<<((xo>>5)&3u);
