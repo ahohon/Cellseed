@@ -1,4 +1,8 @@
-# Texture reference: unit 0, ARGB8, point sampling
+# Texture reference: unit 0, ARGB8 / RGB565, point sampling
+
+0.59 adds [D1R5G5B5 dummy-bit packed RGB](../docs/RSX-D1RGB555-059.md).
+
+0.58 adds a separately bounded packed RGB565 path; see [observable reference and independent all-code GPU proof](../docs/RSX-RGB565-058.md). The text below describes the original ARGB8 profile.
 
 Этот автономный стенд распознаёт **проверяемый поднабор команд**, а не полную
 текстурную подсистему PS3. Из ограниченного big-endian FIFO он принимает
@@ -48,7 +52,7 @@ host-visible coherent памяти тест не заменяется software-�
 make -C texture-reference test
 make -C texture-reference test-vulkan DEVICE_ARG=--require-cpu
 # Свои совместимые снимки; U и V пишутся целыми Q16 (32768 означает 0.5):
-texture-reference/build/texture-probe STATE-BE.bin HOST-ARGB.bin 32768 0
+texture-reference/build/texture-probe STATE-BE.bin GUEST-TEXELS.bin 32768 0
 ```
 Для GPU-теста нужны C++20, Vulkan loader/headers, glslangValidator и spirv-val.
 Настройки отдельного префикса и Lavapipe — как в `vulkan-seed/README.md`.

@@ -13,7 +13,7 @@ class Texture {
     Texture(unsigned w,unsigned h,std::vector<Pixel> data);
 public:
     // Throws std::invalid_argument on unsupported/malformed state or missing bytes.
-    static Texture decode(const Bytes& fifo,std::span<const std::uint8_t> linear_argb);
+    static Texture decode(const Bytes& fifo,std::span<const std::uint8_t> linear_texels);
     unsigned width() const { return width_; }
     unsigned height() const { return height_; }
     std::span<const Pixel> texels() const { return texels_; }

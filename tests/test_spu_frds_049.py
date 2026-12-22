@@ -95,7 +95,7 @@ def vectors():
         e, f = rng.randint(1, 2046), rng.randint(1, 2046)
         case(normal(e, rng.getrandbits(52)) | (rng.getrandbits(1)<<63),
              normal(f, rng.getrandbits(52)) | (rng.getrandbits(1)<<63), alias=i % 2)
-    for special in (1, FRAC, SIGN | 1, SIGN | FRAC, INF + 1, INF + (1 << 51), SIGN | INF | 1, minnormal-1):
+    for special in (1, FRAC, SIGN | 1, SIGN | FRAC, INF + 1, INF + (1 << 51) + 1, SIGN | INF | 1, minnormal-1):
         for mode in range(16):
             case(special, over_tie, mode=mode)
             case(over_tie, special, mode=mode)

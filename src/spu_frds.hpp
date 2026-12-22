@@ -4,9 +4,15 @@
 namespace cellseed::spu_fp {
 struct SingleRound { std::uint32_t bits,flags; };
 // FRDS nearest-even bounded conversion from binary64 to binary32.
-// Signed zeros and infinities are exact; finite normal inputs with
+// Signed zeros, infinities and the exact positive canonical QNaN narrow
+// without loss; finite normal inputs with
 // normal or overflow outputs supported. No host FP or tiny approximation.
 constexpr std::optional<SingleRound> round_to_single(U64 bits) noexcept {
+    // IBM SPU ISA 1.2 §§9.2,9.2.1: the one positive canonical quiet
+    // NaN propagates exactly to the canonical single quiet encoding.
+    // No sign/payload bit of this input is lost, hence no NAN, INV or INX.
+    // Other NaN signs/payloads, including signaling, remain unsupported.
+    if(bits==U64{0x7ff8'0000'0000'0000})return SingleRound{0x7fc00000u,0};
     constexpr U64 sign64=U64{1}<<63;
     constexpr std::uint32_t single_inf=0x7f800000u;
     const auto sign=static_cast<std::uint32_t>((bits&sign64)>>32);

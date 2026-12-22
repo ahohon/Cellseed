@@ -53,14 +53,9 @@ int main(int argc,char** argv)try{
     std::cout<<" result=";print(spu.gpr[2]);
     std::cout<<" FPSCR=";print(spu.floating_status());
     std::cout<<std::dec<<" state=exact local_store=unchanged\n";
-    const auto blocked_regs=spu.gpr;const auto blocked_flags=spu.floating_status();
-    const auto follow=spu.step();
-    if(follow.reason!=Stop::unsupported||follow.retired||follow.pc!=0x214||follow.opcode!=0x77200104||
-       spu.pc!=0x214||spu.gpr!=blocked_regs||spu.floating_status()!=blocked_flags)
-        throw std::runtime_error("next natural FRDS stop changed");
-    for(unsigned k=0;k<memory.size();++k)if(spu.local.read(k,1)!=memory[k])
-        throw std::runtime_error("FRDS rejection changed memory");
-    std::cout<<"stop=unsupported-instruction pc=0x214 opcode=0x77200104 retired=86\n";
-    std::cout<<"FRDS QNaN explicitly refused, full state unchanged\n";
+    if(spu.pc!=0x214||spu.local.read(spu.pc,4)!=0x77200104)
+        throw std::runtime_error("next natural FRDS boundary changed");
+    std::cout<<"boundary pc=0x214 opcode=0x77200104 retired=86\n";
+    std::cout<<"FRDS QNaN observed at historical boundary, not executed\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

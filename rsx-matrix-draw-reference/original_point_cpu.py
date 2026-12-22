@@ -10,7 +10,8 @@ def main():
     tri_strip=len(sys.argv)>1 and sys.argv[1]=='--tri-strip'
     tri_fan=len(sys.argv)>1 and sys.argv[1]=='--tri-fan'
     quad_strip=len(sys.argv)>1 and sys.argv[1]=='--quad-strip'
-    tris=(len(sys.argv)>1 and sys.argv[1]=='--tris') or tri_strip or tri_fan or quad_strip
+    quads=len(sys.argv)>1 and sys.argv[1]=='--quads'
+    tris=(len(sys.argv)>1 and sys.argv[1]=='--tris') or tri_strip or tri_fan or quad_strip or quads
     if lines or strip or loop or tris:del sys.argv[1]
     if len(sys.argv)!=8:raise SystemExit('original_point_cpu.py CPU_WORKER GPU_WORKER GLSLANG SPIRV_VAL FIFO FP VERTICES')
     cpu,gpu,cc,val=map(Path,sys.argv[1:5]);fifo,fp,verts=map(Path,sys.argv[5:8])
@@ -19,7 +20,7 @@ def main():
         assert len(blob)==n and hashlib.sha256(blob).hexdigest()==h
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);c,z=root/'color.argb',root/'depth.z24s8'
-        result,_=call([cpu,fifo,fp,verts,c,z]+(['quad-strip'] if quad_strip else ['tri-fan'] if tri_fan else ['tri-strip'] if tri_strip else ['tris'] if tris else ['loop'] if loop else ['strip'] if strip else ['lines'] if lines else []));print(result.decode().strip())
+        result,_=call([cpu,fifo,fp,verts,c,z]+(['quads'] if quads else ['quad-strip'] if quad_strip else ['tri-fan'] if tri_fan else ['tri-strip'] if tri_strip else ['tris'] if tris else ['loop'] if loop else ['strip'] if strip else ['lines'] if lines else []));print(result.decode().strip())
         argb=np.frombuffer(c.read_bytes(),dtype=np.uint8).reshape((720,1280,4))
         rgba=argb[:,:,[1,2,3,0]]
         depth=np.frombuffer(z.read_bytes(),dtype='>u4').reshape((720,1280))
@@ -31,7 +32,7 @@ def main():
             # Independent floating barycentric inverse from original
             # vertex bytes. No CPU edge equations or sample input.
             positions=[];colors=[]
-            for i in range(40,48) if quad_strip else range(32,40) if tri_fan else range(24,32) if tri_strip else range(16,24):
+            for i in range(48,56) if quads else range(40,48) if quad_strip else range(32,40) if tri_fan else range(24,32) if tri_strip else range(16,24):
                 v=fs[2][16*i:16*(i+1)]
                 x,y,z0=struct.unpack('>3f',v[:12]);assert z0==-1
                 px,py=640*(x+1),360*(1-y)
@@ -40,7 +41,7 @@ def main():
             p0=np.array(positions);c0=np.array(colors)
             x,y=np.meshgrid(np.arange(1280)+.5,np.arange(720)+.5)
             covered=np.zeros((720,1280),dtype=bool)
-            triangles=[t for i in range(0,6,2) for t in ((i,i+1,i+2),(i+1,i+3,i+2))] if quad_strip else [(0,i,i+1) for i in range(1,7)] if tri_fan else [(i,i+1,i+2) for i in range(6)] if tri_strip else [(0,1,2),(3,4,5)]
+            triangles=[t for i in range(0,8,4) for t in ((i,i+1,i+2),(i,i+2,i+3))] if quads else [t for i in range(0,6,2) for t in ((i,i+1,i+2),(i+1,i+3,i+2))] if quad_strip else [(0,i,i+1) for i in range(1,7)] if tri_fan else [(i,i+1,i+2) for i in range(6)] if tri_strip else [(0,1,2),(3,4,5)]
             conflicting_overlaps=0;last_change=0;all_samples=0;degenerate=0
             mutated=c0.copy();mutated[-1,:3]^=255
             for i,tri in enumerate(triangles):
@@ -55,14 +56,35 @@ def main():
                 all_samples+=np.count_nonzero(geometric)
                 m=geometric&~covered
                 real=np.clip(np.floor(bary@mc+.5),0,255).astype(np.uint8)
-                expected_count=[6912,3456,6912,0,9504,1976][i] if tri_fan else 2304 if (tri_strip or quad_strip) and i in (2,4) else 6912
+                expected_count=[6912,3456,6912,3456][i] if quads else [6912,3456,6912,0,9504,1976][i] if tri_fan else 2304 if (tri_strip or quad_strip) and i in (2,4) else 6912
                 assert m.sum()==expected_count
                 conflicting_overlaps+=np.count_nonzero(geometric&covered&np.any(real!=expected,axis=-1))
-                if tri_strip or tri_fan or quad_strip:
+                if tri_strip or tri_fan or quad_strip or quads:
                     altered=np.clip(np.floor(bary@mutated[list(tri)]+.5),0,255).astype(np.uint8)
                     last_change+=np.count_nonzero(m&np.any(real!=altered,axis=-1))
                 expected[m]=real[m];covered|=m
-            if tri_fan:
+            if quads:
+                assert all_samples==27648 and conflicting_overlaps==6912 and last_change==3456
+                assert all_samples-covered.sum()==6912
+                print('independent quads: 27648 geometric samples, 6912 conflicting equal-depth overlaps suppressed, last-vertex RGB control predicts 3456 changed pixels')
+                # Self-crossing quad perimeters: test both the other
+                # diagonal and the chosen diagonal's reversed order.
+                for reverse in (False,True):
+                    alt=np.full(rgba.shape,64,dtype=np.uint8)
+                    alt_covered=np.zeros((720,1280),dtype=bool)
+                    for i in (0,4):
+                        other=((i,i+2,i+3),(i,i+1,i+2)) if reverse else ((i,i+1,i+3),(i+1,i+2,i+3))
+                        for tri in other:
+                            v=p0[list(tri)];mc=c0[list(tri)]
+                            inv=np.linalg.inv(np.array([v[:,0],v[:,1],np.ones(3)]))
+                            bary=np.stack([inv[j,0]*x+inv[j,1]*y+inv[j,2] for j in range(3)],axis=-1)
+                            m=np.all(bary>0,axis=-1)&~alt_covered
+                            real=np.clip(np.floor(bary@mc+.5),0,255).astype(np.uint8)
+                            alt[m]=real[m];alt_covered|=m
+                    assert np.count_nonzero(np.any(alt!=expected,axis=-1))==(6912 if reverse else 27648)
+                    assert np.count_nonzero(alt_covered^covered)==(0 if reverse else 13824)
+                print('alternative diagonal: 27648 RGBA mismatches, 13824 coverage differences; reversed order: 6912 RGBA mismatches, identical coverage')
+            elif tri_fan:
                 assert degenerate==1 and all_samples==48384 and conflicting_overlaps==19612 and last_change==1976
                 assert all_samples-covered.sum()==19624
                 print('independent fan order: one degenerate triangle, 48384 geometric samples, 19624 equal-depth overlaps suppressed (19612 conflicting), eighth-vertex RGB control predicts 1976 changed pixels')
@@ -160,14 +182,14 @@ def main():
                 expected[py-3:py+2,px-3:px+2]=tuple(v[12:])
                 expected_z[py-3:py+2,px-3:px+2]=0
         assert np.array_equal(rgba,expected) and np.array_equal(depth,expected_z),'CPU exact color/depth independent geometry mismatch'
-        args=[gpu]+(['scope','7'] if quad_strip else ['scope','6'] if tri_fan else ['scope','5'] if tri_strip else ['scope','4'] if tris else ['scope','3'] if loop else ['scope','2'] if strip else ['scope','1'] if lines else [])
+        args=[gpu]+(['scope','8'] if quads else ['scope','7'] if quad_strip else ['scope','6'] if tri_fan else ['scope','5'] if tri_strip else ['scope','4'] if tris else ['scope','3'] if loop else ['scope','2'] if strip else ['scope','1'] if lines else [])
         shader,_=call(args+['vertex',fifo,fp,verts]);vs=build(shader.decode('ascii'),'vert',root,cc,val)
         p=bind(words(0x000408e4,1,0x00041d60,0x02000440),fs[1])
         frag=build(p.glsl(),'frag',root,cc,val);out=root/'gpu.rgba'
         _,diag=call(args+['render',fifo,fp,verts,vs,frag,out]);print(diag.strip())
-        raw=out.read_bytes();assert hashlib.sha256(raw).hexdigest()==('77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5' if quad_strip else '99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34' if tri_fan else '336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b' if tri_strip else '0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4' if tris else 'f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1' if loop else 'bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401' if strip else '36cfb2cdb7e65e385488549ea06a68864ef116dd7f37415b3e6e638697609454' if lines else '375f4f92efbba622df8d1370489ce4cc16674a979cafed6e9ff13923bef3e1e7')
+        raw=out.read_bytes();assert hashlib.sha256(raw).hexdigest()==('01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f' if quads else '77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5' if quad_strip else '99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34' if tri_fan else '336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b' if tri_strip else '0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4' if tris else 'f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1' if loop else 'bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401' if strip else '36cfb2cdb7e65e385488549ea06a68864ef116dd7f37415b3e6e638697609454' if lines else '375f4f92efbba622df8d1370489ce4cc16674a979cafed6e9ff13923bef3e1e7')
         actual=np.frombuffer(raw,dtype=np.uint8).reshape((720,1280,4))
         assert np.array_equal(actual,rgba)
-        count=int(np.count_nonzero(expected_z==0));assert count==(28760 if tri_fan else 32256 if (tri_strip or quad_strip) else 13824 if tris else 1174 if loop else 2085 if strip else 84 if lines else 100)
-        print(f'original {"QUAD_STRIP" if quad_strip else "TRIANGLE_FAN" if tri_fan else "TRIANGLE_STRIP" if tri_strip else "TRIANGLES" if tris else "smooth LINE_LOOP" if loop else "wide LINE_STRIP" if strip else "stippled LINES" if lines else "first POINTS"} CPU/Vulkan exact RGBA {1280*720}/{1280*720}; CPU Z24S8 exact same pixel count; {count} lit/depth writes, {1280*720-count} clear. ARGB SHA {hashlib.sha256(c.read_bytes()).hexdigest()} depth SHA {hashlib.sha256(z.read_bytes()).hexdigest()}')
+        count=int(np.count_nonzero(expected_z==0));assert count==(20736 if quads else 28760 if tri_fan else 32256 if (tri_strip or quad_strip) else 13824 if tris else 1174 if loop else 2085 if strip else 84 if lines else 100)
+        print(f'original {"QUADS" if quads else "QUAD_STRIP" if quad_strip else "TRIANGLE_FAN" if tri_fan else "TRIANGLE_STRIP" if tri_strip else "TRIANGLES" if tris else "smooth LINE_LOOP" if loop else "wide LINE_STRIP" if strip else "stippled LINES" if lines else "first POINTS"} CPU/Vulkan exact RGBA {1280*720}/{1280*720}; CPU Z24S8 exact same pixel count; {count} lit/depth writes, {1280*720-count} clear. ARGB SHA {hashlib.sha256(c.read_bytes()).hexdigest()} depth SHA {hashlib.sha256(z.read_bytes()).hexdigest()}')
 if __name__=='__main__':main()

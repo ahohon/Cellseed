@@ -34,4 +34,8 @@ bool render_rsx_triangle_fan(const RsxPointDraw&,std::span<std::uint8_t> color_b
 // with the measured shared diagonal, no generalized quad decomposition.
 bool render_rsx_quad_strip(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                            std::span<std::uint8_t> depth_be) noexcept;
+// Optional original QUADS host reference: two self-crossing quads
+// with measured diagonals and order, no general quad-list policy.
+bool render_rsx_quads(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                      std::span<std::uint8_t> depth_be) noexcept;
 }

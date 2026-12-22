@@ -97,3 +97,7 @@ test-published-private-triangle-fan: test-published $(BUILD)/original-point-cpu 
 .PHONY: test-published-private-quad-strip
 test-published-private-quad-strip: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
 	python3 -B original_point_cpu.py --quad-strip "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-quads
+test-published-private-quads: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --quads "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

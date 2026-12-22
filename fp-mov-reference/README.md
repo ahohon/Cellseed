@@ -1,5 +1,17 @@
 # RSX fragment programs with MOV, TEX, and bounded MUL chains
 
+## Cellseed 0.59: bounded D1R5G5B5 TEX/MOV
+
+Adds the no-alpha D1RGB555 byte-routing profile, ignoring the dummy high bit.
+No arithmetic precision claim. See [public observable and independent GPU proof](../docs/RSX-D1RGB555-059.md).
+
+## Cellseed 0.58: bounded RGB565 TEX/MOV
+
+The same TEX and TEX+MOV byte-routing profiles accept packed RGB565 via the
+separately verified texture decoder. This does not extend arithmetic precision
+claims to packed textures: TEX+MUL/ADD with RGB565 remains rejected.
+See [strict state, public observable and GPU proof](../docs/RSX-RGB565-058.md).
+
 ## Cellseed 0.24: native precision regression policy
 
 On the user's RTX 4070, legacy strict-nearest UNORM was **116/128**, while

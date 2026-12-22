@@ -1,12 +1,21 @@
 # Changelog
 
+## 0.51
+
+- Eighth original QUAD_STRIP commits: 110,539 lit pixels, 208,980,591 exact checks, next QUADS; no flip.
+- Separate actual QUADS reference: 20,736 lit pixels, full RGBA/depth agreement.
+- Opt-in fifth real PPU context and bounded virtual sleep; 27,803 checks. Original event-flag TTY 1,881/2,790 exact, four creates and one pending timer, next create refused.
+- SPU DSYNC with explicit host drain and bounded canonical QNaN FRDS; authentic ALU 185 and FPU 225 retired, neither completes.
+- Separate RGB565 and D1R5G5B5 CPU/Vulkan texture and TEX/MOV references; 65,536 codes and 48 shader pixels per format exact.
+- Integrated Linux Release, 408/408 Linux QA, nine primitive CPU/Vulkan references, and focused CPU/Vulkan texture tests passed. Native Windows and CI validation tracked separately.
+
 ## 0.50
 
 - Seventh actual original TRIANGLE_FAN draw commits: 78,283 lit pixels, next QUAD_STRIP, no flip.
 - Separate actual QUAD_STRIP color/depth reference: 32,256 lit pixels, alternative diagonal mismatch verified.
 - Opt-in four real PPU contexts with two nested siblings. Original event-flag homebrew has actual three creates, 1,881/2,790 exact TTY bytes, explicit refusal of next create.
 - Explicit SPU outbound host mailbox and bounded DFM invalid infinity-times-zero. Original explicit-host ALU reaches 184, FPU 86, no completed guest execution.
-- Integrated Linux Release, nine Vulkan/CPU references, 381/381 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated sanitizer and native Windows QA underway.
+- Integrated Linux Release, nine Vulkan/CPU references, 381/381 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated sanitizer underway; native Windows 381/381 and both original observers passed. Both GitHub Actions passed at `35d5782`.
 
 ## 0.49
 

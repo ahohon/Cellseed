@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.50 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.51 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,22 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.51
+
+- Eighth actual original QUAD_STRIP prefix commits: 110,539 cumulative lit pixels, GET 0x1390, PUT 0x1554, REF unchanged, 18,578 retired instructions and 43 imports; 208,980,591 exact checks. The ninth QUADS is not yet accepted. No full frame or flip.
+- Separate actual QUADS reference: 20,736 lit pixels, full color and depth agreement, alternate diagonal and reversed order explicitly distinguished.
+- Explicit bounded fifth PPU context and finite virtual sleep. Twenty owned modes, 27,803 direct checks. Original public event-flag homebrew retains 1,881/2,790 exact TTY bytes, 176,528 retired instructions, four actual creates, one genuine pending timer. Next sibling request refused; no guest exit.
+- Explicit bounded SPU DSYNC with actual mailbox drain; original ALU reaches 185 retired, next WRCH30. Canonical positive QNaN FRDS narrowing with 10,198 independent vectors; authentic FPU reaches 225, next FESD.
+- Separate experimental RGB565 and D1R5G5B5 texture/fragment references: all 65,536 packed codes per format, 48 sample checks and 48 guest TEX/MOV reference pixels each, CPU/Vulkan exact; packed arithmetic remains refused. These are isolated reference tests, not live general RSX support.
+- Integrated Linux Release, 408/408 Linux QA, nine independent original primitive CPU/Vulkan references, the original eight-prefix and fifth-context proofs, and focused CPU/Vulkan texture targets passed. Native Windows and automated CI validation are tracked separately. No commercial game launch or FPS.
+
 ## New in 0.50
 
 - Seventh actual original TRIANGLE_FAN prefix commits: 78,283 cumulative lit pixels, GET 0x1368, PUT 0x1554, REF unchanged, 18,577 retired guest instructions and 43 import calls; 159,941,215 exact checks. The eighth QUAD_STRIP is not yet accepted. No full frame or flip.
 - Separate actual QUAD_STRIP reference: 32,256 unique lit pixels, exact full CPU/Vulkan RGBA and independent depth, 9,216 suppressed equal-depth conflicts. Alternative diagonal produces 32,237 mismatched RGBA pixels despite equal coverage.
 - New explicit bounded four-context PPU profile: main, master and two nested siblings with separate TLS/stack mappings, parent-indexed join and ownership. Fourteen owned ELF cases and 7,717 direct checks. Original public event-flag homebrew retains 1,881/2,790 exact TTY bytes, now 176,441 retired (main 175,326, master 1,001, first sibling 76, second 38), three actual creates; next sibling request is refused. No successful process exit.
 - Explicit host-owned outbound SPU mailbox (WRCH28, RCHCNT28, true pending word and host drain). Five lifecycle groups and 16,384 FIFO checks. Authentic explicit-host ALU observer reaches 184, pending real word 0x0003ccb0 drained explicitly, then unsupported DSYNC. Bounded DFM infinity-times-zero returns positive default QNaN and INV; 20,072 independent full-state vectors. Original FPU reaches 86, next FRDS QNaN unsupported. No fake host response or guest exit.
-- Integrated Linux Release, nine independent Vulkan/CPU reference targets, the seven-prefix original graphics and actual sibling PPU observers, 381/381 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer and native Windows QA are underway. No game frame or measured gameplay FPS.
+- Integrated Linux Release, nine independent Vulkan/CPU reference targets, the seven-prefix original graphics and actual sibling PPU observers, 381/381 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer underway; native Windows 381/381 and both original observers passed. Both GitHub Actions passed at `35d5782`. No game frame or measured gameplay FPS.
 
 ## New in 0.49
 

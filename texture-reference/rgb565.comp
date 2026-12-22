@@ -1,0 +1,21 @@
+#version 450
+layout(local_size_x=8, local_size_y=8, local_size_z=1) in;
+layout(binding=0) uniform usampler2D source_texture;
+layout(std430,binding=1) writeonly buffer Samples { uint rgba[]; };
+uint decode(vec2 uv) {
+    // Independent integer arithmetic, rather than the CPU's bit shifts.
+    uint q=textureLod(source_texture,uv,0.0).r;
+    uint r=q/2048, g=(q/32)%64, b=q%32;
+    return (r*8+r/4) + (g*4+g/16)*256 + (b*8+b/4)*65536 + 0xff000000u;
+}
+void main() {
+    uvec2 p=gl_GlobalInvocationID.xy;
+    rgba[p.y*256+p.x]=decode((vec2(p)+0.5)/256.0);
+    if(p.x<4 && p.y<4) {
+        vec2 uv=(vec2(p)+0.5)/4.0;
+        uint i=65536+p.y*4+p.x;
+        rgba[i]=decode(uv);
+        rgba[i+16]=decode((vec2(p)-0.5)/2.0);
+        rgba[i+32]=decode(vec2(1.0-uv.y,uv.x));
+    }
+}

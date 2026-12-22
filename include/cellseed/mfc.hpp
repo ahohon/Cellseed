@@ -43,6 +43,12 @@ class MfcChannels {
     std::array<std::uint32_t,max_outbound_capacity_> outbound_{};
     unsigned outbound_capacity_=0,outbound_head_=0,outbound_count_=0;
     [[nodiscard]] bool push_outbound(std::uint32_t value) noexcept;
+    // This bounded MFC profile performs every accepted DMA/command
+    // synchronously; only admitted outbound words await host acknowledgment.
+    // No claim about asynchronous MFC or external-memory ordering.
+    [[nodiscard]] bool synchronous_dsync_ready() const noexcept {
+        return outbound_capacity_ && !outbound_count_;
+    }
     bool issue(std::uint32_t word) noexcept;
     bool write(unsigned channel, std::uint32_t value) noexcept;
     bool read(unsigned channel, std::uint32_t& value) noexcept;

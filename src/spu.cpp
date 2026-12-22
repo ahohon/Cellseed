@@ -239,6 +239,15 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 if (ra || rb) return {Stop::unsupported, 0, cia, w}; // reserved
                 break;
             case 0x001: break; // lnop
+            case 0x003: // dsync, only explicit synchronous mailbox host profile
+                if((w&0x001fffffu)||!channels||!channels->outbound_capacity_)
+                    return {Stop::unsupported,0,cia,w};
+                // Local loads/stores and accepted DMA already completed.
+                // A conservative host-profile barrier also requires every
+                // pending ordinary outbound word to have been drained.
+                if(!channels->synchronous_dsync_ready())
+                    return {Stop::channel_wait,0,cia,w,28};
+                break;
             case 0x040: // sf: RB minus RA, modulo 2^32 independently in each word
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[rb][i] - gpr[ra][i];
                 break;

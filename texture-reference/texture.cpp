@@ -10,7 +10,9 @@ namespace {
 using R=rsxseed::WriteResult;
 struct Slot0 final : rsxseed::MethodSink {
     std::optional<std::uint32_t> offset,pitch,width,height;
-    bool format=false,remap=false,filter=false,wrap=false,enabled=false;
+    unsigned bytes_per_texel=0;
+    bool dummy_rgb555=false;
+    bool remap=false,filter=false,wrap=false,enabled=false;
     const char* error=nullptr;
     R bad(const char* msg) { error=msg; return R::unsupported_value; }
     R write(const rsxseed::Method& m) override {
@@ -22,9 +24,11 @@ struct Slot0 final : rsxseed::MethodSink {
             offset=w; return R::ok;
         case 0x1a04:
             // Count=1, SDK bit 15, LIN+A8R8G8B8, 2D, no border, DMA0.
-            if (w!=(1u<<16 | 0x8000u | (0x20u+5u)<<8 | 2u<<4 | 8u | 1u))
-                return bad("need local linear normalized 2D A8R8G8B8, one level");
-            format=true; return R::ok;
+            dummy_rgb555=(w==0x0001bd29u);
+            if (w==0x0001a529u) bytes_per_texel=4;
+            else if (w==0x0001a429u || dummy_rgb555) bytes_per_texel=2;
+            else return bad("need local linear normalized 2D A8R8G8B8, R5G6B5 or D1R5G5B5, one level");
+            return R::ok;
         case 0x1a10:
             if (w!=0xaae4) return bad("need identity channel remap");
             remap=true; return R::ok;
@@ -67,15 +71,35 @@ Texture Texture::decode(const Bytes& fifo,std::span<const std::uint8_t> memory) 
     const auto r=rsxseed::replay_be(fifo,{0,0,1024},s);
     if (r.fault!=rsxseed::Fault::none)
         throw std::invalid_argument(s.error?s.error:rsxseed::fault_name(r.fault));
-    if (!s.offset || !s.pitch || !s.width || !s.height || !s.format || !s.remap ||
+    if (!s.offset || !s.pitch || !s.width || !s.height || !s.bytes_per_texel || !s.remap ||
         !s.filter || !s.wrap || !s.enabled) throw std::invalid_argument("missing slot-zero texture state");
     const auto width=*s.width,height=*s.height,stride=*s.pitch,offset=*s.offset;
-    const auto end=std::uint64_t{offset}+std::uint64_t{height-1}*stride+width*4;
-    if (stride<width*4 || end>memory.size()) throw std::invalid_argument("short pitch or texture outside fixture memory");
+    const auto bpp=s.bytes_per_texel;
+    const auto end=std::uint64_t{offset}+std::uint64_t{height-1}*stride+width*bpp;
+    if (stride<width*bpp || end>memory.size()) throw std::invalid_argument("short pitch or texture outside fixture memory");
     std::vector<Pixel> pixels; pixels.reserve(width*height);
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-        const auto i=std::size_t{offset}+std::size_t{y}*stride+x*4;
-        pixels.push_back({memory[i+1],memory[i+2],memory[i+3],memory[i]});
+        const auto i=std::size_t{offset}+std::size_t{y}*stride+x*bpp;
+        if (bpp==4) {
+            pixels.push_back({memory[i+1],memory[i+2],memory[i+3],memory[i]});
+        } else {
+            // The public texture-format fixture corroborates bit replication,
+            // not ideal UNORM scaling; see the separately pinned RGB565 test.
+            const unsigned v=unsigned(memory[i])<<8 | memory[i+1];
+            const unsigned b=v&31;
+            if (s.dummy_rgb555) {
+                // Top bit is dummy, not alpha; direct R/G/B fields.
+                const unsigned r=(v>>10)&31,g=(v>>5)&31;
+                pixels.push_back({std::uint8_t((r<<3)|(r>>2)),
+                                  std::uint8_t((g<<3)|(g>>2)),
+                                  std::uint8_t((b<<3)|(b>>2)),255});
+            } else {
+                const unsigned r=v>>11,g=(v>>5)&63;
+                pixels.push_back({std::uint8_t((r<<3)|(r>>2)),
+                                  std::uint8_t((g<<2)|(g>>4)),
+                                  std::uint8_t((b<<3)|(b>>2)),255});
+            }
+        }
     }
     return {width,height,std::move(pixels)};
 }

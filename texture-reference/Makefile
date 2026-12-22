@@ -32,3 +32,19 @@ $(BUILD)/nearest.spv: nearest.comp
 $(BUILD)/texture-vulkan: vk_test.cpp $(HDR) $(SRC) $(PPU) ../depth-reference/fixtures.hpp ../rsx-draw-seed/tests/guest_capture.hpp
 	mkdir -p "$(BUILD)"
 	$(CXX) $(CPPFLAGS) $(INCS) $(CXXFLAGS) $(COMMON) vk_test.cpp $(SRC) $(PPU) $(LDFLAGS) $(VULKAN_LIBS) -o "$@"
+
+.PHONY: test-rgb565-vulkan
+test-rgb565-vulkan: $(BUILD)/texture-vulkan $(BUILD)/rgb565.spv
+	"$(SPIRV_VAL)" --target-env vulkan1.0 "$(BUILD)/rgb565.spv"
+	"$(BUILD)/texture-vulkan" $(DEVICE_ARG) --rgb565 "$(BUILD)/rgb565.spv"
+$(BUILD)/rgb565.spv: rgb565.comp
+	mkdir -p "$(BUILD)"
+	"$(GLSLANG)" -V --target-env vulkan1.0 "$<" -o "$@"
+
+.PHONY: test-d1rgb555-vulkan
+test-d1rgb555-vulkan: $(BUILD)/texture-vulkan $(BUILD)/d1rgb555.spv
+	"$(SPIRV_VAL)" --target-env vulkan1.0 "$(BUILD)/d1rgb555.spv"
+	"$(BUILD)/texture-vulkan" $(DEVICE_ARG) --d1rgb555 "$(BUILD)/d1rgb555.spv"
+$(BUILD)/d1rgb555.spv: d1rgb555.comp
+	mkdir -p "$(BUILD)"
+	"$(GLSLANG)" -V --target-env vulkan1.0 "$<" -o "$@"

@@ -42,7 +42,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip, quads };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -56,13 +56,14 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const bool tri_strip=topology==PrivateTopology::triangle_strip;
         const bool tri_fan=topology==PrivateTopology::triangle_fan;
         const bool quad_strip=topology==PrivateTopology::quad_strip;
-        const bool tris=topology==PrivateTopology::triangle_list||tri_strip||tri_fan||quad_strip;
+        const bool quads=topology==PrivateTopology::quads;
+        const bool tris=topology==PrivateTopology::triangle_list||tri_strip||tri_fan||quad_strip||quads;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
                          s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(tris?8u:4u)&&
                          (lines?d.first==4&&d.primitive.point_size==bits(1):
                           strip?d.first==8&&d.primitive.point_size==bits(1):
                           loop?d.first==12&&d.primitive.point_size==bits(1):
-                          tris?d.first==(quad_strip?40u:tri_fan?32u:tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
+                          tris?d.first==(quads?48u:quad_strip?40u:tri_fan?32u:tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
         if(strip&&(!large||d.primitive.line_width!=40||d.primitive.line_stipple!=0))return false;
@@ -289,6 +290,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         // complete triangles and an incomplete two-vertex suffix;
         // the strip/fan/quad strip assemble six ordered triangles
         // (one observed fan triangle is collinear and emits no sample).
+        // Independent quad list assembles four triangles, in two pairs.
         // Validate every guest VP output before private-buffer changes.
         // Bounded geometry uses integer-near centers. No edge tie policy
         // inferred: any sample on a covered boundary is rejected.
@@ -298,28 +300,33 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             const int dys[]={0,0,-108,-108,0,0,-108,-108};
             for(unsigned i=0;i<8;++i)
                 if(points[i].x-points[0].x!=dxs[i]||points[i].y-points[0].y!=dys[i])return false;
-            const unsigned max_samples=tri_fan?48384u:(tri_strip||quad_strip)?41472u:13824u;
+            const unsigned max_samples=quads?27648u:tri_fan?48384u:(tri_strip||quad_strip)?41472u:13824u;
             triangle_samples.reserve(max_samples);
             const auto edge=[](const Point a,const Point b,int X,int Y){
                 // Doubled pixel-grid coordinates and exact signed area.
                 return (2*b.x-2*a.x)*(Y-2*a.y)-(2*b.y-2*a.y)*(X-2*a.x);
             };
-            for(unsigned i=0;i<6;i+=(tri_strip||tri_fan||quad_strip)?1u:3u){
+            for(unsigned i=0;i<(quads?4u:6u);i+=(tri_strip||tri_fan||quad_strip||quads)?1u:3u){
                 const bool odd=tri_strip&&(i&1u),quad_second=quad_strip&&(i&1u);
                 // Quad strip groups i..i+3 (i=0,2,4): the measured
                 // shared diagonal is (i+1,i+2), triangles
                 // (i,i+1,i+2), (i+1,i+3,i+2). Do not infer the other
                 // diagonal or a general quad decomposition policy.
-                const auto a=points[tri_fan?0u:i+(odd?1u:0u)],
-                           b=points[i+(quad_second?2u:odd?0u:1u)],
-                           c=points[i+(quad_second?1u:2u)];
+                // Independent QUADS uses another measured diagonal:
+                // (i,i+1,i+2), (i,i+2,i+3), i=0,4. Preserve order
+                // because these perimeters self-cross at equal depth.
+                const unsigned quad_base=(i/2)*4,quad_odd=i&1u;
+                const auto a=points[quads?quad_base:tri_fan?0u:i+(odd?1u:0u)],
+                           b=points[quads?quad_base+1+quad_odd:i+(quad_second?2u:odd?0u:1u)],
+                           c=points[quads?quad_base+2+quad_odd:i+(quad_second?1u:2u)];
                 const int signed_area=edge(a,b,2*c.x,2*c.y);
                 const int sign=signed_area<0?-1:1,area=sign*signed_area;
                 if(tri_fan){
                     const int observed_areas[]={-55296,55296,82944,0,-138240,55296};
                     if(signed_area!=observed_areas[i])return false;
                     if(!area)continue; // only the observed collinear fan triangle
-                }else if(area!=55296||(!tri_strip&&!quad_strip&&sign!=-1))return false;
+                }else if(area!=55296||(!tri_strip&&!quad_strip&&!quads&&sign!=-1)||
+                         (quads&&sign!=(quad_odd?1:-1)))return false;
                 for(int y=std::min({a.y,b.y,c.y});y<std::max({a.y,b.y,c.y});++y)
                     for(int x=std::min({a.x,b.x,c.x});x<std::max({a.x,b.x,c.x});++x){
                         const int X=2*x+1,Y=2*y+1;
@@ -417,5 +424,9 @@ bool render_rsx_triangle_fan(const RsxPointDraw& d,std::span<std::uint8_t> color
 bool render_rsx_quad_strip(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                            std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::quad_strip);
+}
+bool render_rsx_quads(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                      std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::quads);
 }
 }

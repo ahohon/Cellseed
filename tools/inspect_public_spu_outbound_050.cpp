@@ -50,14 +50,11 @@ int main(int argc,char** argv)try{
     for(unsigned k=0;k<memory.size();++k)if(spu.local.read(k,1)!=memory[k])
         throw std::runtime_error("WRCH changed memory");
     std::cout<<"entry=0xd0 prefix=183 load=exact explicit-inbound-capacity=4 outbound-capacity=1 host-writes=0 WRCH28_pending=1 state=exact local_store=unchanged\n";
-    const auto follow=channels.run(100000);
-    if(follow.reason!=Stop::unsupported||follow.retired||follow.pc!=0x16d84||
-       follow.opcode!=0x00600000||channels.inbound_count()!=0||channels.outbound_count()!=1||
+    if(spu.pc!=0x16d84||spu.local.read(spu.pc,4)!=0x00600000||
+       channels.inbound_count()!=0||channels.outbound_count()!=1||
        spu.gpr!=oracle||spu.floating_status()!=flags||channels.fault()||
        channels.counters().gets||channels.counters().puts)
-        throw std::runtime_error("next natural stop changed");
-    for(unsigned k=0;k<memory.size();++k)if(spu.local.read(k,1)!=memory[k])
-        throw std::runtime_error("DSYNC rejection changed memory");
+        throw std::runtime_error("next natural boundary changed");
     // Actual host read/ack. Treat returned word as opaque guest mailbox
     // data; do not infer pointers, process a request or write a response.
     const auto word=channels.host_read_outbound();
@@ -69,7 +66,7 @@ int main(int argc,char** argv)try{
     for(unsigned k=0;k<memory.size();++k)if(spu.local.read(k,1)!=memory[k])
         throw std::runtime_error("host drain changed memory");
     for(unsigned i=0;i<ram.size();i+=4)if(ram.read(i,4))throw std::runtime_error("unexpected host RAM mutation");
-    std::cout<<"stop=unsupported-instruction pc=0x16d84 opcode=0x00600000 retired=184\n";
+    std::cout<<"boundary pc=0x16d84 opcode=0x00600000 retired=184\n";
     std::cout<<"host-drain=0x"<<std::hex<<std::setw(8)<<std::setfill('0')<<*word<<std::dec
              <<" outbound-count=0 inbound-count=0 no host response, no DMA, no output, no exit\n";
     return 0;

@@ -2,6 +2,7 @@
 #include "../depth-reference/fixtures.hpp"
 #include <vulkan/vulkan.h>
 #include <array>
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -22,6 +23,12 @@ struct Gpu {
     VkPipelineLayout layout{}; VkShaderModule module{}; VkPipeline pipeline{};
     VkCommandPool cmdpool{}; VkFence fence{};
     std::string name;
+    VkExtent3D extent{2,2,1};
+    VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
+    VkDeviceSize upload_size=16,result_size=3*16*4;
+    VkDeviceSize source_offset=0;
+    unsigned source_row_length=0;
+    std::array<unsigned,3> groups{1,1,3};
     Gpu()=default; Gpu(const Gpu&)=delete; Gpu& operator=(const Gpu&)=delete;
     ~Gpu(){
         if(device){
@@ -56,9 +63,9 @@ struct Gpu {
             VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(p,&props);
             if(cpu && props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_CPU)continue;
             VkImageFormatProperties ip{};
-            if(vkGetPhysicalDeviceImageFormatProperties(p,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_TYPE_2D,
+            if(vkGetPhysicalDeviceImageFormatProperties(p,format,VK_IMAGE_TYPE_2D,
                 VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,0,&ip)!=VK_SUCCESS ||
-                ip.maxExtent.width<2 || ip.maxExtent.height<2)continue;
+                ip.maxExtent.width<extent.width || ip.maxExtent.height<extent.height)continue;
             std::uint32_t count=0;vkGetPhysicalDeviceQueueFamilyProperties(p,&count,nullptr);
             std::vector<VkQueueFamilyProperties> families(count);
             vkGetPhysicalDeviceQueueFamilyProperties(p,&count,families.data());
@@ -91,14 +98,14 @@ struct Gpu {
         allocate(req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,b.mem);
         ok(vkBindBufferMemory(device,b.handle,b.mem,0),"bind buffer");
     }
-    void resources(const Texture& tex) {
-        if(tex.width()!=2 || tex.height()!=2)throw std::invalid_argument("Vulkan fixture requires 2x2");
-        static_assert(sizeof(Pixel)==4); buffer(16,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,upload);
-        buffer(3*16*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,result);
-        void* map=nullptr;ok(vkMapMemory(device,upload.mem,0,16,0,&map),"map upload");
-        std::memcpy(map,tex.texels().data(),16);vkUnmapMemory(device,upload.mem);
+    void resources(std::span<const std::uint8_t> bytes) {
+        if(bytes.size()!=upload_size)throw std::invalid_argument("Vulkan fixture upload size mismatch");
+        buffer(upload_size,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,upload);
+        buffer(result_size,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,result);
+        void* map=nullptr;ok(vkMapMemory(device,upload.mem,0,upload_size,0,&map),"map upload");
+        std::memcpy(map,bytes.data(),bytes.size());vkUnmapMemory(device,upload.mem);
         auto ii=init<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);ii.imageType=VK_IMAGE_TYPE_2D;
-        ii.format=VK_FORMAT_R8G8B8A8_UNORM;ii.extent={2,2,1};ii.mipLevels=ii.arrayLayers=1;
+        ii.format=format;ii.extent=extent;ii.mipLevels=ii.arrayLayers=1;
         ii.samples=VK_SAMPLE_COUNT_1_BIT;ii.tiling=VK_IMAGE_TILING_OPTIMAL;
         ii.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
         ok(vkCreateImage(device,&ii,nullptr,&image),"sampled image");
@@ -129,7 +136,7 @@ struct Gpu {
         ai.descriptorPool=pool;ai.descriptorSetCount=1;ai.pSetLayouts=&desc;
         VkDescriptorSet set{};ok(vkAllocateDescriptorSets(device,&ai,&set),"descriptor set");
         const VkDescriptorImageInfo im{sampler,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        const VkDescriptorBufferInfo buf{result.handle,0,3*16*4};
+        const VkDescriptorBufferInfo buf{result.handle,0,result_size};
         std::array<VkWriteDescriptorSet,2> writes{};
         for (unsigned i=0;i<2;++i){
             auto& d=writes[i];d.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;d.dstSet=set;
@@ -151,7 +158,7 @@ struct Gpu {
         ok(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline),"compute pipeline");
         return set;
     }
-    std::array<std::uint32_t,48> execute(VkDescriptorSet set) {
+    std::vector<std::uint32_t> execute(VkDescriptorSet set) {
         auto pi=init<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);pi.queueFamilyIndex=family;
         ok(vkCreateCommandPool(device,&pi,nullptr,&cmdpool),"command pool");
         auto ai=init<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
@@ -165,14 +172,15 @@ struct Gpu {
         bar.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;bar.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         bar.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&bar);
-        VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={2,2,1};
+        VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent=extent;
+        copy.bufferOffset=source_offset;copy.bufferRowLength=source_row_length;
         vkCmdCopyBufferToImage(cmd,upload.handle,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
         bar.oldLayout=bar.newLayout;bar.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,0,nullptr,1,&bar);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
-        vkCmdDispatch(cmd,1,1,3);
+        vkCmdDispatch(cmd,groups[0],groups[1],groups[2]);
         auto host=init<VkBufferMemoryBarrier>(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER);
         host.buffer=result.handle;host.size=VK_WHOLE_SIZE;
         host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
@@ -183,19 +191,61 @@ struct Gpu {
         ok(vkCreateFence(device,&fi,nullptr,&fence),"fence");
         auto si=init<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);si.commandBufferCount=1;si.pCommandBuffers=&cmd;
         ok(vkQueueSubmit(queue,1,&si,fence),"submit");ok(vkWaitForFences(device,1,&fence,VK_TRUE,10'000'000'000ull),"wait");
-        std::array<std::uint32_t,48> output{};void* map=nullptr;
-        ok(vkMapMemory(device,result.mem,0,sizeof(output),0,&map),"map readback");std::memcpy(output.data(),map,sizeof(output));
+        std::vector<std::uint32_t> output(result_size/4);void* map=nullptr;
+        ok(vkMapMemory(device,result.mem,0,result_size,0,&map),"map readback");std::memcpy(output.data(),map,result_size);
         vkUnmapMemory(device,result.mem);return output;
     }
 };
 }
 
 int main(int argc,char** argv){
-    const bool cpu=argc==3 && std::string_view(argv[1])=="--require-cpu";
-    if(argc!=(cpu?3:2))return 2;
+    int i=1;
+    const bool cpu=i<argc && std::string_view(argv[i])=="--require-cpu";
+    i+=cpu;
+    const bool rgb=i<argc && std::string_view(argv[i])=="--rgb565";
+    const bool rgb555=i<argc && std::string_view(argv[i])=="--d1rgb555";
+    i+=rgb || rgb555;
+    if(argc!=i+1)return 2;
     try {
+        if(rgb || rgb555) {
+            constexpr unsigned w=256,h=256,pitch=516,offset=4;
+            const auto packet=depth_fixture::via_ppu(words({0x00081a00,offset,rgb555?0x0001bd29u:0x0001a429u,0x00041a10,0xaae4,
+                 0x00041a18,0x01000100,0x00041840,0x00100204,0x00041a0c,0x80000000,
+                 0x00041a14,0x01012000,0x00041a08,0x00030303}));
+            Bytes guest(offset+pitch*h,0xcd),raw(guest.size(),0xda);
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                const std::uint16_t q=std::uint16_t(y*w+x); const auto p=offset+y*pitch+2*x;
+                guest[p]=std::uint8_t(q/256);guest[p+1]=std::uint8_t(q%256);
+                // Only endian-convert the 16-bit guest word. No channel decoding
+                // on the CPU upload path; integer image + shader are independent.
+                const std::uint16_t native=std::uint16_t(unsigned(guest[p])*256+guest[p+1]);
+                std::memcpy(raw.data()+p,&native,2);
+            }
+            const auto tex=Texture::decode(packet,guest);
+            Gpu vk;vk.extent={w,h,1};vk.format=VK_FORMAT_R16_UINT;vk.upload_size=raw.size();
+            vk.result_size=(w*h+48)*4;vk.source_offset=offset;vk.source_row_length=pitch/2;
+            vk.groups={32,32,1};vk.select(cpu);vk.resources(raw);
+            const auto result=vk.execute(vk.setup(argv[i]));
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                const auto p=tex.nearest(int(x*256+128),int(y*256+128));
+                const auto v=result[y*w+x];
+                CHECK(p==Pixel(std::uint8_t(v),std::uint8_t(v>>8),std::uint8_t(v>>16),std::uint8_t(v>>24)));
+            }
+            for(int plane=0;plane<3;++plane)for(int y=0;y<4;++y)for(int x=0;x<4;++x) {
+                int u=x*16384+8192,v=y*16384+8192;
+                if(plane==1){u=x*32768-16384;v=y*32768-16384;}
+                if(plane==2){const auto orig=u;u=65536-v;v=orig;}
+                const auto p=tex.nearest(u,v);
+                const auto q=result[w*h+plane*16+y*4+x];
+                CHECK(p==Pixel(std::uint8_t(q),std::uint8_t(q>>8),std::uint8_t(q>>16),std::uint8_t(q>>24)));
+            }
+            std::cout<<"texture-vulkan "<<(rgb555?"D1RGB555":"RGB565")<<" independent integer image: 65536/65536 raw codes + 48/48 nearest/clamp/rotate samples exact RGBA8; "<<vk.name<<"\n";
+            return 0;
+        }
         const auto tex=Texture::decode(depth_fixture::via_ppu(parameters()),memory());
-        Gpu vk;vk.select(cpu);vk.resources(tex);const auto words=vk.execute(vk.setup(argv[cpu?2:1]));
+        Gpu vk;vk.select(cpu);
+        static_assert(sizeof(Pixel)==4);
+        vk.resources({reinterpret_cast<const std::uint8_t*>(tex.texels().data()),16});const auto words=vk.execute(vk.setup(argv[i]));
         for(int p=0;p<3;++p)for(int y=0;y<4;++y)for(int x=0;x<4;++x) {
             auto u=x*16384+8192,v=y*16384+8192;
             if(p==1){u=x*32768-16384;v=y*32768-16384;}

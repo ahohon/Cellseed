@@ -41,7 +41,8 @@ def main():
         'stop=unsupported-instruction pc=0x16d84 opcode=0x00600000 retired=184',
         'host-drain=0x0003ccb0 outbound-count=0 inbound-count=0 no host response, no DMA, no output, no exit',
     ]
-    if proof.returncode or proof.stderr or proof.stdout.splitlines() != expected_proof:
+    bounded = expected_proof[:1] + [expected_proof[1].replace('stop=unsupported-instruction', 'boundary')] + expected_proof[2:]
+    if proof.returncode or proof.stderr or proof.stdout.splitlines() not in (expected_proof, bounded):
         raise ValueError(f'explicit host proof changed: {proof.stderr}{proof.stdout}')
     negative = run(observer, path, '--bad-oracle')
     if negative.returncode != 1 or negative.stderr.strip() != 'WRCH real-state oracle mismatch':

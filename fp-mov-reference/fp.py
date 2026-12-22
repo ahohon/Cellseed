@@ -163,6 +163,8 @@ class TextureProgram:
     has_mov: bool
     mul_rhs: tuple | None = None
     add_rhs: tuple | None = None
+    rgb565: bool = False
+    dummy_rgb555: bool = False
     source = "tex0"
 
     def evaluate(self, varying):
@@ -173,8 +175,17 @@ class TextureProgram:
             raise Unsupported("non-finite coordinate")
         x = min(self.width - 1, int(max(0, min(1, u)) * self.width))
         y = min(self.height - 1, int(max(0, min(1, v)) * self.height))
-        pos = self.offset + y * self.pitch + x * 4
-        a, r, g, b = self.memory[pos:pos+4]
+        pos = self.offset + y * self.pitch + x * (2 if self.rgb565 or self.dummy_rgb555 else 4)
+        if self.rgb565 or self.dummy_rgb555:
+            word=int.from_bytes(self.memory[pos:pos+2],"big")
+            if self.dummy_rgb555:
+                r,g,b=(word//1024)%32,(word//32)%32,word%32
+                r,g,b,a=r*8+r//4,g*8+g//4,b*8+b//4,255
+            else:
+                r,g,b=word//2048,(word//32)%64,word%32
+                r,g,b,a=r*8+r//4,g*4+g//16,b*8+b//4,255
+        else:
+            a,r,g,b=self.memory[pos:pos+4]
         rgba = tuple(channel / 255 for channel in (r, g, b, a))
         if self.mul_rhs is not None:
             return _multiply(rgba, self.lanes, self.mul_rhs)
@@ -204,15 +215,18 @@ def _texture(state, local, pc):
     # Canonical 15-word stream from texture-reference, checked independently
     # of the C++ FIFO decoder used by the Vulkan worker.
     words = unpack(">15I", state)
-    offset, size, stride = words[1], words[6], words[8]
-    if words != (0x00081a00, offset, 0x0001a529, 0x00041a10, 0xaae4,
+    offset, fmt, size, stride = words[1],words[2],words[6],words[8]
+    if fmt not in (0x0001a529,0x0001a429,0x0001bd29) or words != (0x00081a00, offset, fmt, 0x00041a10, 0xaae4,
                  0x00041a18, size, 0x00041840, stride, 0x00041a0c, 0x80000000,
                  0x00041a14, 0x01012000, 0x00041a08, 0x00030303):
-        raise Unsupported("expected linear local ARGB8, nearest clamp, unit 0")
+        raise Unsupported("expected linear local ARGB8, RGB565 or D1RGB555, nearest clamp, unit 0")
     width, height, pitch = size >> 16, size & 65535, stride & 65535
-    if (offset % 4 or stride >> 16 != 0x10 or pitch % 4 or pitch < width*4 or
+    rgb565=fmt==0x0001a429
+    dummy_rgb555=fmt==0x0001bd29
+    bpp=2 if rgb565 or dummy_rgb555 else 4
+    if (offset % 4 or stride >> 16 != 0x10 or pitch % 4 or pitch < width*bpp or
             not 1 <= width <= 256 or not 1 <= height <= 256 or
-            offset + (height-1)*pitch + width*4 > len(local)):
+            offset + (height-1)*pitch + width*bpp > len(local)):
         raise Unsupported("invalid texture address, dimensions or pitch")
     w, x, y, z = _instruction(local[pc:pc+16])
     # TEX R0.xyzw, TEX0.{xyxy|yxyx}, unit 0. Only .xy of the
@@ -228,6 +242,7 @@ def _texture(state, local, pc):
         second = local[pc+16:pc+32]
         w, x, y, z = _instruction(second)
         if w in (0x02001e01,0x03001e01):
+            if rgb565 or dummy_rgb555: raise Unsupported("packed RGB arithmetic precision outside byte-routing profile")
             opcode, lanes, rhs = _terminal_binary(second)
             if opcode==2: mul_rhs=rhs
             else: add_rhs=rhs
@@ -236,7 +251,7 @@ def _texture(state, local, pc):
             lanes, has_mov = _swizzle(x), True
         else:
             raise Unsupported("expected terminal MOV, MUL or ADD from R0")
-    return TextureProgram(bytes(local), offset, width, height, pitch, coords, lanes, has_mov, mul_rhs, add_rhs)
+    return TextureProgram(bytes(local), offset, width, height, pitch, coords, lanes, has_mov, mul_rhs, add_rhs, rgb565, dummy_rgb555)
 
 def bind(fifo, local):
     """Subset of PSL1GHT LoadFragmentProgramLocation, DMA local offset only."""

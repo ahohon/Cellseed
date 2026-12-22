@@ -439,16 +439,16 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_triangle_fan_renderer_?7u:prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
-                   *arg==std::array<std::uint32_t,7>{1u,2u,4u,3u,5u,6u,7u}[rsx_draw_prefix_->committed]):*arg==1u)){
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_quad_strip_renderer_?8u:prefix_triangle_fan_renderer_?7u:prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
+                   *arg==std::array<std::uint32_t,8>{1u,2u,4u,3u,5u,6u,7u,9u}[rsx_draw_prefix_->committed]):*arg==1u)){
                 draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
             }
             if(point_phase==PointPhase::begun && *word==0x00041814u){
                 point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
-                // Only the explicitly admitted original list/strip/fan profiles
-                // may stage eight vertices, at start16/24/32 respectively.
+                // Only the explicitly admitted original triangle and quad-strip
+                // profiles may stage eight vertices, at start16/24/32/40.
                 // All earlier/owned profiles retain their original four cap.
                 const bool triangles_prefix=rsx_draw_prefix_ && prefix_triangles_renderer_ &&
                     rsx_draw_prefix_->committed==4 && draw_mode==5;
@@ -456,9 +456,12 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                     rsx_draw_prefix_->committed==5 && draw_mode==6;
                 const bool triangle_fan_prefix=rsx_draw_prefix_ && prefix_triangle_fan_renderer_ &&
                     rsx_draw_prefix_->committed==6 && draw_mode==7;
+                const bool quad_strip_prefix=rsx_draw_prefix_ && prefix_quad_strip_renderer_ &&
+                    rsx_draw_prefix_->committed==7 && draw_mode==9;
                 if((triangles_prefix?(point_first!=16 || point_count!=8):
                     triangle_strip_prefix?(point_first!=24 || point_count!=8):
-                    triangle_fan_prefix?(point_first!=32 || point_count!=8):point_count>4) ||
+                    triangle_fan_prefix?(point_first!=32 || point_count!=8):
+                    quad_strip_prefix?(point_first!=40 || point_count!=8):point_count>4) ||
                    point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
@@ -778,7 +781,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
             point_scopes==1 && point_ranges[0].count==(draw_mode>=5?8u:4u) &&
-            point_ranges[0].first==(draw_mode==7?32u:draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
+            point_ranges[0].first==(draw_mode==9?40u:draw_mode==7?32u:draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
@@ -870,7 +873,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==7?prefix_triangle_fan_renderer_:draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
+                const auto renderer=draw_mode==9?prefix_quad_strip_renderer_:draw_mode==7?prefix_triangle_fan_renderer_:draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
                     draw_mode==2?prefix_line_renderer_:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
@@ -1497,13 +1500,14 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     std::optional<std::uint64_t> next;
     for(const auto& w:q.flag_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     for(const auto& w:q.mutex_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
+    for(const auto& w:q.sleep_waits)if(w && (!next || w->deadline<*next))next=w->deadline;
     if(!next){
-        if(q.flag_waits[0] || q.flag_waits[1] || q.flag_waits[2] || q.flag_waits[3])++q.flag_stats.deadlocks;
-        if(q.mutex_waits[0] || q.mutex_waits[1] || q.mutex_waits[2] || q.mutex_waits[3])++q.mutex_stats.deadlocks;
+        if(q.flag_waits[0] || q.flag_waits[1] || q.flag_waits[2] || q.flag_waits[3] || q.flag_waits[4])++q.flag_stats.deadlocks;
+        if(q.mutex_waits[0] || q.mutex_waits[1] || q.mutex_waits[2] || q.mutex_waits[3] || q.mutex_waits[4])++q.mutex_stats.deadlocks;
         return false;
     }
     if(*next<clock_us_)return false;
-    std::array<std::uint64_t,4> actual{};
+    std::array<std::uint64_t,5> actual{};
     // Validate every simultaneously due publication before changing clock,
     // a flag or either sleeping CPU. A refused state never partly completes.
     for(std::size_t i=0;i<q.flag_waits.size();++i){
@@ -1517,6 +1521,14 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     for(std::size_t i=0;i<q.mutex_waits.size();++i){
         const auto& w=q.mutex_waits[i];
         if(w && w->deadline==next && !validate_pair_mutex_wait(i,main,mem))return false;
+    }
+    // A real sleeping context owns its request; validate every due
+    // sleep together with flag and mutex publications before advancing.
+    for(std::size_t i=0;i<q.sleep_waits.size();++i){
+        const auto& w=q.sleep_waits[i];
+        if(!w || w->deadline!=*next)continue;
+        const auto& p=q.cpu(main,i);
+        if(!q.running(i) || p.pc!=w->pc || p.gpr[3]!=w->seconds || p.gpr[11]!=142)return false;
     }
     clock_us_=*next;
     for(std::size_t i=0;i<q.flag_waits.size();++i){
@@ -1533,6 +1545,12 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
             mem.write(w->control+4,4,0); // remove only the real sleeping waiter
             p.gpr[3]=signed_result(0x8001000b);
             q.mutex_waits[i].reset();++q.mutex_stats.timeouts;
+        }
+    }
+    for(std::size_t i=0;i<q.sleep_waits.size();++i){
+        const auto& w=q.sleep_waits[i];
+        if(w && w->deadline==*next){
+            q.cpu(main,i).gpr[3]=0;q.sleep_waits[i].reset();++q.sleep_stats.completed;
         }
     }
     return true;
@@ -1779,7 +1797,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
     if(!budget)return {{Stop::budget,0,main.pc,0}};
     if(!main_cpu_){
         main_cpu_=&main;main_memory_=&mem;
-        if(q.context_limit==4 && !mem.enable_third_worker_slot())
+        if((q.context_limit==4 && !mem.enable_third_worker_slot()) || (q.context_limit==5 && !mem.enable_fourth_worker_slot()))
             return *(terminal_=Lv2Result{{Stop::model_limit,0,main.pc,0}});
         const auto& t=*tls_;
         if(!mem.covers(t.va,t.filesz) || (t.filesz && mem.data_prefix(t.va,t.filesz,false)!=t.filesz) ||
@@ -1797,7 +1815,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         if(!mem.valid_output(a,8) || Memory::worker_address(a,target-1))return false;
         // New sibling mode also excludes another child's private mapping,
         // which may be reaped by the same parent independently of target.
-        if(q.context_limit==4)for(std::size_t slot=0;slot<Memory::worker_slots;++slot)
+        if(q.context_limit>=4)for(std::size_t slot=0;slot<Memory::worker_slots;++slot)
             if(parent!=slot+1 && Memory::worker_address(a,slot))return false;
         return true;
     };
@@ -1815,7 +1833,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         std::size_t current=q.context_limit;
         for(std::size_t offset=0;offset<q.context_limit;++offset){
             const auto idx=(q.next_context+offset)%q.context_limit;
-            if(q.running(idx) && !q.joins[idx] && !q.flag_waits[idx] && !q.mutex_waits[idx]){
+            if(q.running(idx) && !q.joins[idx] && !q.flag_waits[idx] && !q.mutex_waits[idx] && !q.sleep_waits[idx]){
                 current=idx;break;
             }
         }
@@ -1831,7 +1849,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
         }
         auto trap=p.step(mem);retired+=trap.retired;
-        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:q.stats.sibling_retired)+=trap.retired;
+        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:current==3?q.stats.sibling_retired:q.stats.third_sibling_retired)+=trap.retired;
         q.next_context=(current+1)%q.context_limit;trap.retired=retired;
         if(trap.reason==Stop::running)continue;
         if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});
@@ -1867,7 +1885,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 else if(current==1 && q.context_limit>=3){
                     for(std::size_t i=2;i<q.context_limit;++i)if(q.children[i-1].state==Child::absent){target=i;break;}
                 }
-                const auto wanted_priority=target==3?1501u:1500u;
+                const auto wanted_priority=1500u+static_cast<unsigned>(target>=2?target-2:0);
                 if(target>=q.context_limit || !tls_ready_ || prio!=wanted_priority ||
                    sz!=Memory::worker_stack_bytes || flags!=1 || !mem.valid_output(out,8) ||
                    !desc || (desc&7) || mem.data_prefix(desc,8,false)!=8 || !name_bytes ||
@@ -1898,6 +1916,19 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             return fail(Stop::unhandled_import);
         }
         const auto n=p.gpr[11];
+        if(q.context_limit==5 && n==142){
+            // Observed sys_timer_sleep(u32 seconds), not a host sleep or
+            // instruction-based time estimate. Old profiles remain unchanged.
+            const auto seconds=p.gpr[3];
+            constexpr std::uint64_t scale=1000000;
+            if(seconds>event_timeout_limit_us/scale || seconds>(UINT64_MAX-clock_us_)/scale)
+                return fail(Stop::model_limit,n);
+            const auto deadline=clock_us_+seconds*scale;
+            q.sleep_stats.last_caller=q.id(current);q.sleep_stats.last_seconds=seconds;q.sleep_stats.last_deadline=deadline;
+            if(!seconds){p.gpr[3]=0;++q.sleep_stats.immediate;continue;}
+            q.sleep_waits[current]=PpuThreadPair::SleepWait{p.pc,seconds,deadline};
+            ++q.sleep_stats.enqueued;continue;
+        }
         if(q.sync_services && n==48){
             // Only the admitted live worker's actual requested priority is
             // known; do not invent a main priority or implement scheduling.

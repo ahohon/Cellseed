@@ -21,7 +21,7 @@ std::int32_t q(std::string_view s) {
 }
 }
 int main(int argc,char** argv){
-    if(argc!=5){std::cerr<<"usage: texture-probe STATE-BE.bin HOST-ARGB.bin U-Q16 V-Q16\n";return 2;}
+    if(argc!=5){std::cerr<<"usage: texture-probe STATE-BE.bin GUEST-TEXELS.bin U-Q16 V-Q16\n";return 2;}
     try {
         const auto tex=texture_ref::Texture::decode(read(argv[1],4096),read(argv[2],16u<<20));
         const auto p=tex.nearest(q(argv[3]),q(argv[4]));

@@ -125,7 +125,12 @@ bool Memory::map_main_stack() {
 bool Memory::enable_third_worker_slot() noexcept {
     if(worker_slot_limit_!=2)return false;
     for(std::size_t i=0;i<worker_slots;++i)if(!worker_stack_[i].empty() || !worker_tls_[i].empty())return false;
-    worker_slot_limit_=worker_slots;return true;
+    worker_slot_limit_=3;return true;
+}
+bool Memory::enable_fourth_worker_slot() noexcept {
+    if(worker_slot_limit_!=2)return false;
+    for(std::size_t i=0;i<worker_slots;++i)if(!worker_stack_[i].empty() || !worker_tls_[i].empty())return false;
+    worker_slot_limit_=4;return true;
 }
 bool Memory::map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot) {
     if(slot>=worker_slot_limit_ || main_stack_.empty() || !worker_stack_[slot].empty() || !worker_tls_[slot].empty() || !memsz || memsz>worker_tls_limit || image.size()>memsz)return false;

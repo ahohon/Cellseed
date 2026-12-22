@@ -8,7 +8,7 @@
 using namespace cellseed;
 using U=std::uint64_t;
 std::uint64_t checks=0;
-std::vector<std::uint8_t> strip_reference,loop_reference,triangles_reference,triangle_strip_reference,triangle_fan_reference;
+std::vector<std::uint8_t> strip_reference,loop_reference,triangles_reference,triangle_strip_reference,triangle_fan_reference,quad_strip_reference;
 #define CHECK(b) do{++checks;if(!(b)){std::cerr<<__LINE__<<": " #b "\n";std::abort();}}while(false)
 // Separate analytic oracle from the independent old host-reference probes:
 // known observed four 5x5 point footprints, two integer-centered horizontal
@@ -51,7 +51,11 @@ std::uint32_t color_oracle(unsigned x,unsigned y,unsigned scopes){
     if(scopes>=5)merge(triangles_reference);
     if(scopes>=6)merge(triangle_strip_reference);
     if(scopes>=7)merge(triangle_fan_reference);
+    if(scopes>=8)merge(quad_strip_reference);
     return prior;
+}
+bool reject_quad_strip(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
+    CHECK(d.first==40 && d.count==8);CHECK(render_rsx_quad_strip(d,a,z));z[0]^=255;return false;
 }
 bool reject_triangle_fan(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
     CHECK(d.first==32 && d.count==8);CHECK(render_rsx_triangle_fan(d,a,z));a[0]^=255;return false;
@@ -74,7 +78,7 @@ bool reject_points(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std
 bool reject_lines(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
     CHECK(render_rsx_stippled_horizontal_lines(d,a,z));z[0]^=255;return false;
 }
-void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool fail_first=false,bool fail_second=false,bool third=false,bool fail_third=false,bool fourth=false,bool fail_fourth=false,bool fifth=false,bool fail_fifth=false,std::uint32_t wrong_draw=0,bool sixth=false,bool fail_sixth=false,bool seventh=false,bool fail_seventh=false){
+void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool fail_first=false,bool fail_second=false,bool third=false,bool fail_third=false,bool fourth=false,bool fail_fourth=false,bool fifth=false,bool fail_fifth=false,std::uint32_t wrong_draw=0,bool sixth=false,bool fail_sixth=false,bool seventh=false,bool fail_seventh=false,bool eighth=false,bool fail_eighth=false){
     Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e && e.tls);
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[7]=CellTls::thread;
     p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;
@@ -83,7 +87,8 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
                      fourth?(fail_fourth?reject_loop:render_rsx_smooth_line_loop):nullptr,
                      fifth?(fail_fifth?reject_triangles:render_rsx_triangle_list):nullptr,
                      sixth?(fail_sixth?reject_triangle_strip:render_rsx_triangle_strip):nullptr,
-                     seventh?(fail_seventh?reject_triangle_fan:render_rsx_triangle_fan):nullptr):
+                     seventh?(fail_seventh?reject_triangle_fan:render_rsx_triangle_fan):nullptr,
+                     eighth?(fail_eighth?reject_quad_strip:render_rsx_quad_strip):nullptr):
                  proc.enable_rsx_point_bridge(render_rsx_points));
     CHECK(proc.imports().bind(b,m,true).empty());CHECK(m.map_main_stack());
     p.gpr[1]=Memory::initial_sp;p.gpr[12]=0x100000;
@@ -102,7 +107,7 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
             CHECK(m.read(a+pos,4)==expected_pixel);
             CHECK(m.read(z+pos,4)==(drawn?0u:0xffffff00u));
         }
-        CHECK(lit==(n==1?100u:n==2?184u:n==3?2269u:n==4?3443u:n==5?17267u:n==6?49523u:78283u));
+        CHECK(lit==(n==1?100u:n==2?184u:n==3?2269u:n==4?3443u:n==5?17267u:n==6?49523u:n==7?78283u:110539u));
         if(n>=6){
             // Two independently derived same-depth conflicting strip samples:
             // original captured attributes + floating barycentric oracle
@@ -112,7 +117,7 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
             CHECK(m.read(a+one,4)==0x009e0014u && m.read(a+one,4)!=0x00a81400u && m.read(z+one,4)==0);
             CHECK(m.read(a+two,4)==0x0000366eu && m.read(a+two,4)!=0x005b6341u && m.read(z+two,4)==0);
         }
-        if(n==7){
+        if(n>=7){
             // Actual fan witnesses: floating barycentric reference from the
             // original captured attributes gives first-hit exact colors vs
             // later equal-depth overlapping triangles' different colors.
@@ -129,6 +134,18 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
                 CHECK(m.read(a+off,4)==0x40404040u && m.read(z+off,4)==0xffffff00u);
             }
         }
+        if(n==8){
+            // Actual quad-strip witnesses: independent floating reference
+            // establishes same-depth first hit and measured diagonal; an
+            // alternative diagonal has identical density but different RGB.
+            const U one=4*(404u*1280u+880u),two=4*(465u*1280u+1056u),
+                    three=4*(403u*1280u+1048u),four=4*(449u*1280u+1030u),five=4*(488u*1280u+915u);
+            CHECK(m.read(a+one,4)==0x009e0014u && m.read(a+one,4)!=0x00a81400u && m.read(z+one,4)==0);
+            CHECK(m.read(a+two,4)==0x0000366eu && m.read(a+two,4)!=0x005b6341u && m.read(z+two,4)==0);
+            CHECK(m.read(a+three,4)==0x00ce0012u && m.read(a+three,4)!=0x00bc1200u && m.read(z+three,4)==0);
+            CHECK(m.read(a+four,4)==0x0000314du && m.read(a+four,4)!=0x0031007eu && m.read(z+four,4)==0);
+            CHECK(m.read(a+five,4)==0x002534a6u && m.read(a+five,4)!=0x00005982u && m.read(z+five,4)==0);
+        }
         std::cout<<"prefix="<<n<<" A/Z exact words="<<words*2<<" colored="<<lit<<" GET=0x"<<std::hex<<m.read(0x60100044,4)<<std::dec<<"\n";
     };
     while(total<100000){
@@ -138,11 +155,11 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
             before.reserve(static_cast<std::size_t>(words*2));
             for(U base:{a,z})for(U i=0;i<words;++i)before.push_back(static_cast<std::uint32_t>(m.read(base+4*i,4)));
             // Negative observer-only controls: after the original guest writes
-            // FIFO and before PUT, substitute a single fifth/sixth/seventh DRAW_ARRAYS word.
+            // FIFO and before PUT, substitute a single fifth/sixth/seventh/eighth DRAW_ARRAYS word.
             // Main positive and all earlier profiles run unchanged original ELF.
             if(wrong_draw){
-                const U at=seventh?0x30101358u:sixth?0x30101330u:0x30101308u;
-                CHECK(m.read(at,4)==0x00041814u && m.read(at+4,4)==(seventh?0x07000020u:sixth?0x07000018u:0x07000010u));
+                const U at=eighth?0x30101380u:seventh?0x30101358u:sixth?0x30101330u:0x30101308u;
+                CHECK(m.read(at,4)==0x00041814u && m.read(at+4,4)==(eighth?0x07000028u:seventh?0x07000020u:sixth?0x07000018u:0x07000010u));
                 m.write(at+4,4,wrong_draw);
             }
         }
@@ -153,7 +170,7 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
             // Their individual stored end markers are checked below.
             seen=proc.rsx_draw_prefix()->committed;CHECK(seen<=expected);
             CHECK(m.read(0x60100040,4)==0x1554);
-            CHECK(m.read(0x60100044,4)==(seen==1?0x1238u:seen==2?0x1278u:seen==3?0x12b0u:seen==4?0x12e8u:seen==5?0x1318u:seen==6?0x1340u:0x1368u));
+            CHECK(m.read(0x60100044,4)==(seen==1?0x1238u:seen==2?0x1278u:seen==3?0x12b0u:seen==4?0x12e8u:seen==5?0x1318u:seen==6?0x1340u:seen==7?0x1368u:0x1390u));
             CHECK(m.read(0x60100048,4)==UINT32_MAX);
             exact(seen);
         }
@@ -161,9 +178,9 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
         CHECK(r.cpu.retired==1);
     }
     CHECK(r.cpu.reason==Stop::model_limit && proc.rsx_state_reject() && proc.import_calls()==43 && before.size()==words*2);
-    CHECK(total==(expected>=6?18577u:expected>=4?18576u:expected>=2?18575u:18574u));
+    CHECK(total==(expected>=8?18578u:expected>=6?18577u:expected>=4?18576u:expected>=2?18575u:18574u));
     CHECK(seen==expected && proc.rsx_point_bridge()->committed_draws==expected && proc.rsx_fifo_stats().publishes==expected);
-    CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100044,4)==(expected==7?0x1368u:expected==6?0x1340u:expected==5?0x1318u:expected==4?0x12e8u:expected==3?0x12b0u:expected==2?0x1278u:expected==1?0x1238u:0x1000u));
+    CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100044,4)==(expected==8?0x1390u:expected==7?0x1368u:expected==6?0x1340u:expected==5?0x1318u:expected==4?0x12e8u:expected==3?0x12b0u:expected==2?0x1278u:expected==1?0x1238u:0x1000u));
     CHECK(m.read(0x60100048,4)==UINT32_MAX && proc.flip_waiting()->status_known && !proc.flip_waiting()->done);
     CHECK(!proc.headless_flip());
     if(expected){
@@ -213,32 +230,39 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
         if(expected==6 && wrong_draw)CHECK(reject.method==0x1814 && reject.io==0x1358 && reject.value==wrong_draw);
         CHECK(proc.rsx_draw_prefix()->end[5]==0x1340 && proc.rsx_draw_prefix()->mode[5]==6);
     }
-    if(expected==7){
-        CHECK(reject.method==0x1808 && reject.io==0x1378 && reject.value==9);
+    if(expected>=7){
+        if(expected==7 && !eighth)CHECK(reject.method==0x1808 && reject.io==0x1378 && reject.value==9);
+        if(expected==7 && fail_eighth)CHECK(reject.method==0x1814 && reject.io==0x1390);
+        if(expected==7 && wrong_draw)CHECK(reject.method==0x1814 && reject.io==0x1380 && reject.value==wrong_draw);
         CHECK(proc.rsx_draw_prefix()->end[6]==0x1368 && proc.rsx_draw_prefix()->mode[6]==7);
     }
-    if(fail_first||fail_second||fail_third||fail_fourth||fail_fifth||fail_sixth||fail_seventh)CHECK(proc.rsx_point_bridge()->renderer_refused);
+    if(expected==8){
+        CHECK(reject.method==0x1808 && reject.io==0x13a0 && reject.value==8);
+        CHECK(proc.rsx_draw_prefix()->end[7]==0x1390 && proc.rsx_draw_prefix()->mode[7]==9);
+    }
+    if(fail_first||fail_second||fail_third||fail_fourth||fail_fifth||fail_sixth||fail_seventh||fail_eighth)CHECK(proc.rsx_point_bridge()->renderer_refused);
     if(wrong_draw)CHECK(!proc.rsx_point_bridge()->renderer_refused);
     // One callback per committed scope; a refusing callback was actually
     // invoked, malformed DRAW_ARRAYS and unsupported next BEGIN were not.
-    const unsigned refusals=static_cast<unsigned>(fail_first||fail_second||fail_third||fail_fourth||fail_fifth||fail_sixth||fail_seventh);
+    const unsigned refusals=static_cast<unsigned>(fail_first||fail_second||fail_third||fail_fourth||fail_fifth||fail_sixth||fail_seventh||fail_eighth);
     CHECK(proc.rsx_point_bridge()->renderer_calls==expected+refusals);
     std::cout<<"original stop retired="<<total<<" imports="<<proc.import_calls()<<" committed_prefixes="<<expected
              <<" reject_io=0x"<<std::hex<<reject.io<<" method=0x"<<reject.method<<" value=0x"<<reject.value<<std::dec<<" no flip/frame\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc>=2&&argc<=7);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
+    const bool subset=argc==9 && std::string_view(argv[8])=="--sanitizer-subset";
+    if(subset){--argc;std::cout<<"Sanitizer subset: all older positive profiles, no-renderer baseline, seventh refusal, eighth success/refusal/three malformed ranges; other earlier negatives excluded.\n";}
+    CHECK(argc>=2&&argc<=8);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
     std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};CHECK(b.size()==196632);
     run(b,2,true);
-    run(b,1,true,false,true);
-    run(b,0,true,true);
+    if(!subset){run(b,1,true,false,true);run(b,0,true,true);}
     run(b,0,false);
     if(argc>=3){
         std::ifstream ref(argv[2],std::ios::binary);CHECK(ref);
         strip_reference.assign(std::istreambuf_iterator<char>(ref),{});
         CHECK(strip_reference.size()==1280u*720u*4u);
         run(b,3,true,false,false,true);
-        run(b,2,true,false,false,true,true);
+        if(!subset)run(b,2,true,false,false,true,true);
     }
     if(argc>=4){
         std::ifstream ref(argv[3],std::ios::binary);CHECK(ref);
@@ -248,7 +272,7 @@ int main(int argc,char** argv){
         CHECK(!reject_hole.enable_rsx_draw_prefix(render_rsx_points,render_rsx_stippled_horizontal_lines,nullptr,render_rsx_smooth_line_loop));
         CHECK(!reject_hole.rsx_draw_prefix() && !reject_hole.rsx_point_bridge());
         run(b,4,true,false,false,true,false,true);
-        run(b,3,true,false,false,true,false,true,true);
+        if(!subset)run(b,3,true,false,false,true,false,true,true);
     }
     if(argc>=5){
         std::ifstream ref(argv[4],std::ios::binary);CHECK(ref);
@@ -258,9 +282,11 @@ int main(int argc,char** argv){
         CHECK(!reject_hole.enable_rsx_draw_prefix(render_rsx_points,render_rsx_stippled_horizontal_lines,render_rsx_wide_line_strip,nullptr,render_rsx_triangle_list));
         CHECK(!reject_hole.rsx_draw_prefix() && !reject_hole.rsx_point_bridge());
         run(b,5,true,false,false,true,false,true,false,true);
-        run(b,4,true,false,false,true,false,true,false,true,true);
-        for(const auto wrong_draw:{0x08000010u,0x06000010u,0x07000011u})
-            run(b,4,true,false,false,true,false,true,false,true,false,wrong_draw);
+        if(!subset){
+            run(b,4,true,false,false,true,false,true,false,true,true);
+            for(const auto wrong_draw:{0x08000010u,0x06000010u,0x07000011u})
+                run(b,4,true,false,false,true,false,true,false,true,false,wrong_draw);
+        }
     }
     if(argc>=6){
         std::ifstream ref(argv[5],std::ios::binary);CHECK(ref);
@@ -270,11 +296,13 @@ int main(int argc,char** argv){
         CHECK(!reject_hole.enable_rsx_draw_prefix(render_rsx_points,render_rsx_stippled_horizontal_lines,render_rsx_wide_line_strip,render_rsx_smooth_line_loop,nullptr,render_rsx_triangle_strip));
         CHECK(!reject_hole.rsx_draw_prefix() && !reject_hole.rsx_point_bridge());
         run(b,6,true,false,false,true,false,true,false,true,false,0,true);
-        run(b,5,true,false,false,true,false,true,false,true,false,0,true,true);
-        for(const auto wrong_draw:{0x08000018u,0x06000018u,0x07000019u})
-            run(b,5,true,false,false,true,false,true,false,true,false,wrong_draw,true);
+        if(!subset){
+            run(b,5,true,false,false,true,false,true,false,true,false,0,true,true);
+            for(const auto wrong_draw:{0x08000018u,0x06000018u,0x07000019u})
+                run(b,5,true,false,false,true,false,true,false,true,false,wrong_draw,true);
+        }
     }
-    if(argc==7){
+    if(argc>=7){
         std::ifstream ref(argv[6],std::ios::binary);CHECK(ref);
         triangle_fan_reference.assign(std::istreambuf_iterator<char>(ref),{});
         CHECK(triangle_fan_reference.size()==1280u*720u*4u);
@@ -283,8 +311,20 @@ int main(int argc,char** argv){
         CHECK(!reject_hole.rsx_draw_prefix() && !reject_hole.rsx_point_bridge());
         run(b,7,true,false,false,true,false,true,false,true,false,0,true,false,true);
         run(b,6,true,false,false,true,false,true,false,true,false,0,true,false,true,true);
-        for(const auto wrong_draw:{0x08000020u,0x06000020u,0x07000021u})
+        if(!subset)for(const auto wrong_draw:{0x08000020u,0x06000020u,0x07000021u})
             run(b,6,true,false,false,true,false,true,false,true,false,wrong_draw,true,false,true);
+    }
+    if(argc==8){
+        std::ifstream ref(argv[7],std::ios::binary);CHECK(ref);
+        quad_strip_reference.assign(std::istreambuf_iterator<char>(ref),{});
+        CHECK(quad_strip_reference.size()==1280u*720u*4u);
+        Lv2Process reject_hole;
+        CHECK(!reject_hole.enable_rsx_draw_prefix(render_rsx_points,render_rsx_stippled_horizontal_lines,render_rsx_wide_line_strip,render_rsx_smooth_line_loop,render_rsx_triangle_list,render_rsx_triangle_strip,nullptr,render_rsx_quad_strip));
+        CHECK(!reject_hole.rsx_draw_prefix() && !reject_hole.rsx_point_bridge());
+        run(b,8,true,false,false,true,false,true,false,true,false,0,true,false,true,false,true);
+        run(b,7,true,false,false,true,false,true,false,true,false,0,true,false,true,false,true,true);
+        for(const auto wrong_draw:{0x08000028u,0x06000028u,0x07000029u})
+            run(b,7,true,false,false,true,false,true,false,true,false,wrong_draw,true,false,true,false,true);
     }
     std::cout<<"public original draw-prefix checks="<<checks<<"\n";
 }
