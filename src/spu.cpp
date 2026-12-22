@@ -223,6 +223,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x0c0: // a
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] + gpr[rb][i];
                 break;
+            case 0x0c8: // ah: eight independent 16-bit sums; no inter-halfword carry
+                for (unsigned i = 0; i != 4; ++i) {
+                    const auto a = gpr[ra][i], b = gpr[rb][i];
+                    gpr[rt][i] = (((a >> 16) + (b >> 16)) << 16) |
+                                 ((a + b) & 0xffffu);
+                }
+                break;
             case 0x05b: // shl: each unsigned word uses its own six-bit count
                 for (unsigned i = 0; i != 4; ++i) {
                     const auto n = gpr[rb][i] & 63u;
@@ -418,6 +425,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 if (rt || rb) return {Stop::unsupported, 0, cia, w};
                 next = gpr[ra][0] & mask & ~3u;
                 break;
+            case 0x1a9: { // bisl: ordinary indirect branch + link (ISA 1.2 p.181)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // interrupt/reserved controls
+                const auto target = gpr[ra][0] & mask & ~3u; // capture before RT alias write
+                gpr[rt] = {next, 0, 0, 0};
+                next = target;
+                break;
+            }
             case 0x1b2: { // gbb: pack each architectural byte's low bit into preferred word
                 if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
                 std::uint32_t collected = 0;

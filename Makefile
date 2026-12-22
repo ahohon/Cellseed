@@ -1315,3 +1315,25 @@ $(BUILD)/lv2_thread_pair_tests: tests/lv2_thread_pair_tests.cpp $(OBJ) | $(BUILD
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
 test-lv2-thread-pair: $(APP) $(BUILD)/lv2_thread_pair_tests
 	$(PYTHON) -B tests/test_lv2_thread_pair.py $(APP) $(BUILD)/lv2_thread_pair_tests
+
+# Fourth prefix oracle uses independent SHA-pinned Vulkan raw RGBA.
+.PHONY: test-public-draw-prefix-four
+test-public-draw-prefix-four: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)"
+
+.PHONY: test-spu-halfword-link-047
+test: test-spu-halfword-link-047
+test-spu-halfword-link-047: $(BUILD)/spu_halfword_link_047
+	$(BUILD)/spu_halfword_link_047
+$(BUILD)/spu_halfword_link_047: tests/spu_halfword_link_047.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_halfword_link_047: tools/inspect_public_spu_halfword_link_047.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-lv2-pair-flags
+test: test-lv2-pair-flags
+$(BUILD)/lv2_pair_flags_tests: tests/lv2_pair_flags_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-pair-flags: $(APP) $(BUILD)/lv2_pair_flags_tests
+	$(PYTHON) -B tests/test_lv2_pair_flags.py $(APP) $(BUILD)/lv2_pair_flags_tests

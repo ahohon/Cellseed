@@ -17,16 +17,17 @@ void require(bool v){if(!v)throw std::runtime_error("original isolated POINTS st
 }
 int main(int argc,char** argv){
     try{
-        const bool lines=argc==7&&std::string_view(argv[6])=="lines";const bool strip=argc==7&&std::string_view(argv[6])=="strip";const bool loop=argc==7&&std::string_view(argv[6])=="loop";require(argc==6||lines||strip||loop);
+        const bool lines=argc==7&&std::string_view(argv[6])=="lines";const bool strip=argc==7&&std::string_view(argv[6])=="strip";const bool loop=argc==7&&std::string_view(argv[6])=="loop";const bool tris=argc==7&&std::string_view(argv[6])=="tris";require(argc==6||lines||strip||loop||tris);const unsigned count=tris?8:4;
         const auto fifo=read(argv[1]),frag_bytes=read(argv[2]),verts=read(argv[3]);
         const std::array<matrix_draw_ref::Window,2> windows={{{0xa8c000,frag_bytes},{0xa8c400,verts}}};
         const auto observed=matrix_draw_ref::inspect(fifo,windows);
         require(observed.pending_flip==0&&observed.draws.size()==14);
-        const auto& d=observed.draws[loop?3:strip?2:lines?1:0];
-        require(d.primitive==(loop?3u:strip?4u:lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(loop?12u:strip?8u:lines?4u:0u)&&d.batches[0].count==4);
+        const auto& d=observed.draws[tris?4:loop?3:strip?2:lines?1:0];
+        require(d.primitive==(tris?5u:loop?3u:strip?4u:lines?2u:1u)&&d.batches.size()==1&&d.batches[0].start==(tris?16u:loop?12u:strip?8u:lines?4u:0u)&&d.batches[0].count==count);
         std::map<unsigned,std::uint32_t> state;
         for(auto w:d.deferred_state)state[w.method]=w.value;
         const auto get=[&](unsigned m){return state.at(m);};
+        if(tris)for(const auto m:{0x1828u,0x182cu,0x147cu,0x1838u})require(!state.contains(m));
         RsxRasterState raster;
         raster.color_mask=get(0x324);raster.mrt_mask=get(0x370);raster.viewport_horizontal=get(0xa00);raster.viewport_vertical=get(0xa04);
         raster.clip_min=get(0x394);raster.clip_max=get(0x398);raster.clear_color=get(0x1d90);raster.depth_test=get(0xa74);raster.depth_func=get(0xa6c);
@@ -46,8 +47,8 @@ int main(int argc,char** argv){
             parameters.constants[d.matrix.first+i]=row;
         }
         RsxVertexArrays arrays;
-        arrays.attributes[0]={(d.position.stride<<8)|(d.position.components<<4)|d.position.type,d.position.offset,12,d.position.stride,4,d.batches[0].start+4};
-        arrays.attributes[3]={(d.color.stride<<8)|(d.color.components<<4)|d.color.type,d.color.offset,4,d.color.stride,1,d.batches[0].start+4};
+        arrays.attributes[0]={(d.position.stride<<8)|(d.position.components<<4)|d.position.type,d.position.offset,12,d.position.stride,4,d.batches[0].start+count};
+        arrays.attributes[3]={(d.color.stride<<8)|(d.color.components<<4)|d.color.type,d.color.offset,4,d.color.stride,1,d.batches[0].start+count};
         RsxFragmentBinding fragment;fragment.address=d.fp_address|1u;fragment.local_offset=d.fp_address;fragment.control=d.fp_control;
         RsxSurfaceState surface;
         const unsigned dma[]={0x194,0x18c,0x1b4,0x1b8,0x198},
@@ -62,7 +63,7 @@ int main(int argc,char** argv){
         require(surface.width==1280&&surface.height==720&&surface.color_span==3686400&&surface.depth_span==3686400);
         RsxClearState clear; // same scoped reference reset as existing GCM
         RsxPrimitiveState primitive;primitive.point_size=get(0x1ee0);
-        if(lines||strip||loop){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);if(strip||loop)primitive.line_width=get(0x3b8);if(loop)primitive.line_smooth=get(0x3bc);}
+        if(lines||strip||loop||tris){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);if(strip||loop||tris)primitive.line_width=get(0x3b8);if(loop||tris)primitive.line_smooth=get(0x3bc);}
         require(get(0x1d94)==0xf1&&raster.clear_color==0x40404040u);
         // Original staged clear requests color + depth, no stencil mask;
         // use known reference initial stencil=0, clear-depth reset 1.
@@ -70,11 +71,11 @@ int main(int argc,char** argv){
         std::fill(color.begin(),color.end(),std::uint8_t(64));
         for(std::size_t i=0;i<depth.size();i+=4)put(depth,i,clear.zstencil);
         const auto color_initial=color,depth_initial=depth;
-        RsxPointDraw draw{raster,transform,parameters,arrays,fragment,surface,clear,primitive,d.batches[0].start,4,{},frag_bytes};
-        auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400+d.batches[0].start*d.position.stride,3*d.position.stride+12);
-        auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400+d.batches[0].start*d.color.stride,3*d.color.stride+4);
+        RsxPointDraw draw{raster,transform,parameters,arrays,fragment,surface,clear,primitive,d.batches[0].start,count,{},frag_bytes};
+        auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400+d.batches[0].start*d.position.stride,(count-1)*d.position.stride+12);
+        auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400+d.batches[0].start*d.color.stride,(count-1)*d.color.stride+4);
         draw.attributes[0]=position;draw.attributes[3]=colors;
-        const auto renderer=loop?render_rsx_smooth_line_loop:strip?render_rsx_wide_line_strip:lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
+        const auto renderer=tris?render_rsx_triangle_list:loop?render_rsx_smooth_line_loop:strip?render_rsx_wide_line_strip:lines?render_rsx_stippled_horizontal_lines:render_rsx_points;
         require(renderer(draw,color,depth));
         const auto good_color=color,good_depth=depth;
         // Re-run same actual scope at equal depth with different source
@@ -83,24 +84,38 @@ int main(int argc,char** argv){
         draw.attributes[3]=altered;
         require(renderer(draw,color,depth)&&color==good_color&&depth==good_depth);
         draw.attributes[3]=colors;
-        // Three rejected large-profile mutations leave private targets
+        if(tris){
+            // Incomplete suffix must not form a triangle. Change both
+            // ignored vertex colors and render on fresh clear buffers.
+            Bytes suffix(colors.begin(),colors.end());
+            for(unsigned i=6;i<8;++i)for(unsigned j=0;j<4;++j)suffix[i*d.color.stride+j]^=255;
+            draw.attributes[3]=suffix;color=color_initial;depth=depth_initial;
+            require(renderer(draw,color,depth)&&color==good_color&&depth==good_depth);
+            draw.attributes[3]=colors;
+        }
+        // Rejected large-profile mutations leave private targets
         // unchanged, including a late invalid point and an ambiguous tie.
-        for(unsigned mode=0;mode<(loop?8u:strip?7u:lines?6u:3u);++mode){
+        for(unsigned mode=0;mode<(tris?12u:loop?8u:strip?7u:lines?6u:3u);++mode){
             color=color_initial;depth=depth_initial;
             auto modified_draw=draw;auto bad_position=Bytes(position.begin(),position.end());auto bad_color=Bytes(colors.begin(),colors.end());
             if(mode==0)primitive.point_size=0x40400000;
             if(mode==1)clear.scissor_h=0x10010000;
-            if(mode==2){put(bad_position,3*d.position.stride,0x3e051eb8);modified_draw.attributes[0]=bad_position;}
-            if(mode==3){if(strip||loop)primitive.line_width=32;else primitive.line_stipple_pattern=0x12340004;}
+            if(mode==2){put(bad_position,(count-1)*d.position.stride,0x3e051eb8);modified_draw.attributes[0]=bad_position;}
+            if(mode==3){if(strip||loop||tris)primitive.line_width=32;else primitive.line_stipple_pattern=0x12340004;}
             if(mode==4)primitive.line_smooth=loop?0:1;
             if(mode==5){put(bad_position,3*d.position.stride+4,0xbf000000);modified_draw.attributes[0]=bad_position;}
             if(mode==6)primitive.line_stipple=1;
-            if(mode==7){bad_color[3*d.color.stride+3]=255;modified_draw.attributes[3]=bad_color;}
+            if(mode==7){if(tris){put(bad_position,7*d.position.stride,0x7fc00000);modified_draw.attributes[0]=bad_position;}
+                else{bad_color[3*d.color.stride+3]=255;modified_draw.attributes[3]=bad_color;}}
+            if(mode==8)primitive.polygon_smooth=1;
+            if(mode==9)modified_draw.count=6;
+            if(mode==10)primitive.back_polygon_mode=0x1b01;
+            if(mode==11)primitive.front_polygon_mode=0x1b00;
             require(!renderer(modified_draw,color,depth)&&color==color_initial&&depth==depth_initial);
-            primitive.point_size=get(0x1ee0);clear=RsxClearState{};if(lines||strip||loop){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);primitive.line_smooth.reset();if(strip||loop)primitive.line_width=get(0x3b8);if(loop)primitive.line_smooth=get(0x3bc); }
+            primitive.point_size=get(0x1ee0);primitive.polygon_smooth.reset();primitive.front_polygon_mode.reset();primitive.back_polygon_mode.reset();clear=RsxClearState{};if(lines||strip||loop||tris){primitive.line_stipple=get(0x1db4);primitive.line_stipple_pattern=get(0x1db8);primitive.line_smooth.reset();if(strip||loop||tris)primitive.line_width=get(0x3b8);if(loop||tris)primitive.line_smooth=get(0x3bc); }
         }
         write(argv[4],good_color);write(argv[5],good_depth);
-        std::cout<<"actual published "<<(loop?"smooth LINE_LOOP":strip?"wide LINE_STRIP":lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, 4 source verts, equal-depth witness blocked, "<<(loop?8:strip?7:lines?6:3)<<" unsupported mutations rolled back; no guest GET/flip\n";
+        std::cout<<"actual published "<<(tris?"TRIANGLES":loop?"smooth LINE_LOOP":strip?"wide LINE_STRIP":lines?"stippled LINES":"first POINTS")<<" CPU private target, 1280x720, "<<count<<" source verts, equal-depth witness blocked, "<<(tris?12:loop?8:strip?7:lines?6:3)<<" unsupported mutations rolled back; "<<(tris?"incomplete suffix color control unchanged; ":"")<<"no guest GET/flip\n";
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

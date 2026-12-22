@@ -18,4 +18,8 @@ bool render_rsx_wide_line_strip(const RsxPointDraw&,std::span<std::uint8_t> colo
 // Zero guest alpha only; no generalized smooth coverage policy.
 bool render_rsx_smooth_line_loop(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                                 std::span<std::uint8_t> depth_be) noexcept;
+// Optional original TRIANGLES host reference: two complete triangles
+// plus incomplete two-vertex suffix; no generalized edge tie policy.
+bool render_rsx_triangle_list(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                              std::span<std::uint8_t> depth_be) noexcept;
 }

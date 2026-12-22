@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.47
+
+- Fourth actual original LINE_LOOP guest prefix commits; 3,443 lit pixels, next TRIANGLES stops.
+- Separate original TRIANGLES CPU/Vulkan and depth exact: 13,824 lit pixels.
+- Bounded opt-in event waiter queues for the one-worker PPU pair, real wake/cancel/timeout.
+- SPU AH and BISL; original ALU/FPU natural stop at 163/67 instructions, no complete guest execution.
+- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU tests, 321/321 Linux QA, Windows cross-build and package verification passed; native Windows QA and CI pending.
+
 ## 0.46
 
 - Three actual original graphics prefixes write 2,269 cumulative lit guest VRAM pixels; stops at next smooth LINE_LOOP. No full frame or flip.
 - Separate original LINE_LOOP CPU/Vulkan and depth exact reference; 1,174 lit pixels.
 - Explicit production PPU one-worker profile, bounded TLS and real join/exit; 203 retired instructions in the owned fixture, no general event queues.
 - Opt-in legacy fixed32 SPUNAME ELF note; ROTQBY. Original public SPU ALU/FPU natural stop at 127/40 instructions, neither completes.
-- Integrated Linux Release, targeted ASan/UBSan, five Vulkan/CPU references, 301/301 Linux QA, Windows cross-build and archive verification passed. Native Windows QA and GitHub CI pending.
+- Integrated Linux Release, targeted ASan/UBSan, five Vulkan/CPU references, 301/301 Linux and Windows QA and native original three-prefix observer passed; CI pending.
 
 ## 0.45
 

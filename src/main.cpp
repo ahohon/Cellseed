@@ -123,6 +123,7 @@ int usage() {
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
+              << "       cellseed --lv2-cell-page-thread-pair-event-flags FILE [budget] (opt-in two private PPU event waiters; bounded virtual deadlines)\n"
               << "       cellseed --lv2-cell-page-thread-pair FILE [budget] (opt-in one joinable worker, bounded TLS; no event/device queues)\n"
               << "       cellseed --lv2-cell-thread FILE [budget] | --lv2-cell-page[-ramfs] FILE [budget] | --lv2-imports[-v1] FILE [budget] | --lv2 FILE [budget] | --lv2-v1 FILE [budget] | --spu-elf FILE [budget] | --spu-elf-legacy-name FILE [budget]\n";
     return 2;
@@ -309,7 +310,8 @@ int main(int argc, char** argv) {
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
         const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
-        const bool thread_pair=command=="--lv2-cell-page-thread-pair";
+        const bool pair_events=command=="--lv2-cell-page-thread-pair-event-flags";
+        const bool thread_pair=pair_events || command=="--lv2-cell-page-thread-pair";
         const bool default_page=thread_pair || gcm_first_segment || page_event_flags || command=="--lv2-cell-page" || page_ramfs;
         const bool ramfs=command=="--lv2-ramfs" || page_ramfs;
         const bool cell_thread=default_page || command=="--lv2-cell-thread";
@@ -333,7 +335,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(thread_pair && !process.enable_thread_pair()){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
+                if(thread_pair && !(pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
                 if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
@@ -400,6 +402,13 @@ int main(int argc, char** argv) {
                              <<" exits="<<st->exits<<" identities="<<st->identities
                              <<" worker_live="<<process.thread_pair_worker_live()
                              <<" main_waiting="<<process.thread_pair_main_waiting()<<'\n';
+                }
+                if(const auto* st=process.thread_pair_flag_stats()){
+                    const auto& e=process.event_flag_stats();
+                    std::cout<<"lv2.pair_flags creates="<<e.creates<<" destroys="<<e.destroys<<" reaped="<<e.reaped
+                             <<" sets="<<e.sets<<" cancels="<<e.cancels<<" waiters="<<process.thread_pair_flag_waiters()
+                             <<" enqueued="<<st->enqueued<<" set_woken="<<st->set_woken<<" cancel_woken="<<st->cancel_woken
+                             <<" timeouts="<<st->timeouts<<" deadlocks="<<st->deadlocks<<" live="<<process.event_flags().size()<<'\n';
                 }
                 if(rsx_mapped_fifo || gcm_first_segment) {
                     const auto& s=process.rsx_fifo_stats();

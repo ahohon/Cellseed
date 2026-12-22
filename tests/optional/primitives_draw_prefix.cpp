@@ -8,7 +8,7 @@
 using namespace cellseed;
 using U=std::uint64_t;
 std::uint64_t checks=0;
-std::vector<std::uint8_t> strip_reference;
+std::vector<std::uint8_t> strip_reference,loop_reference;
 #define CHECK(b) do{++checks;if(!(b)){std::cerr<<__LINE__<<": " #b "\n";std::abort();}}while(false)
 // Separate analytic oracle from the independent old host-reference probes:
 // known observed four 5x5 point footprints, two integer-centered horizontal
@@ -34,18 +34,24 @@ std::uint32_t first_two_oracle(unsigned x,unsigned y,unsigned scopes){
     return 0x40404040u;
 }
 std::uint32_t color_oracle(unsigned x,unsigned y,unsigned scopes){
-    const auto prior=first_two_oracle(x,y,scopes);
-    if(scopes!=3)return prior;
-    // Independent Vulkan reference for isolated wide strip. Input hash is
-    // pinned by the test target. Merge disjoint foreground, not renderer
-    // bytes: equal-depth LESS preserves previous scopes if they overlap.
+    auto prior=first_two_oracle(x,y,scopes);
+    // Independently measured per-scope Vulkan raw RGBA (hash pinned), merged
+    // in guest order. The original captured foregrounds are disjoint, so
+    // each new foreground must still correspond to an untouched clear word.
     const auto i=(static_cast<std::size_t>(y)*1280+x)*4;
-    const auto& r=strip_reference;
-    const auto strip=(std::uint32_t(r[i+3])<<24)|(std::uint32_t(r[i])<<16)|
-                     (std::uint32_t(r[i+1])<<8)|std::uint32_t(r[i+2]);
-    if(strip==0x40404040u)return prior;
-    CHECK(prior==0x40404040u); // original scope3 proven disjoint
-    return strip;
+    const auto merge=[&](const std::vector<std::uint8_t>& r){
+        const auto color=(std::uint32_t(r[i+3])<<24)|(std::uint32_t(r[i])<<16)|
+                         (std::uint32_t(r[i+1])<<8)|std::uint32_t(r[i+2]);
+        if(color==0x40404040u)return;
+        CHECK(prior==0x40404040u);
+        prior=color;
+    };
+    if(scopes>=3)merge(strip_reference);
+    if(scopes>=4)merge(loop_reference);
+    return prior;
+}
+bool reject_loop(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
+    CHECK(render_rsx_smooth_line_loop(d,a,z));z[0]^=255;return false;
 }
 bool reject_strip(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
     CHECK(render_rsx_wide_line_strip(d,a,z));a[0]^=255;return false;
@@ -56,12 +62,13 @@ bool reject_points(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std
 bool reject_lines(const RsxPointDraw& d,std::span<std::uint8_t> a,std::span<std::uint8_t> z) noexcept {
     CHECK(render_rsx_stippled_horizontal_lines(d,a,z));z[0]^=255;return false;
 }
-void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool fail_first=false,bool fail_second=false,bool third=false,bool fail_third=false){
+void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool fail_first=false,bool fail_second=false,bool third=false,bool fail_third=false,bool fourth=false,bool fail_fourth=false){
     Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e && e.tls);
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[7]=CellTls::thread;
     p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;
     Lv2Process proc(e.tls);
-    CHECK(prefix?proc.enable_rsx_draw_prefix(fail_first?reject_points:render_rsx_points,fail_second?reject_lines:render_rsx_stippled_horizontal_lines,third?(fail_third?reject_strip:render_rsx_wide_line_strip):nullptr):
+    CHECK(prefix?proc.enable_rsx_draw_prefix(fail_first?reject_points:render_rsx_points,fail_second?reject_lines:render_rsx_stippled_horizontal_lines,third?(fail_third?reject_strip:render_rsx_wide_line_strip):nullptr,
+                     fourth?(fail_fourth?reject_loop:render_rsx_smooth_line_loop):nullptr):
                  proc.enable_rsx_point_bridge(render_rsx_points));
     CHECK(proc.imports().bind(b,m,true).empty());CHECK(m.map_main_stack());
     p.gpr[1]=Memory::initial_sp;p.gpr[12]=0x100000;
@@ -80,7 +87,7 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
             CHECK(m.read(a+pos,4)==expected_pixel);
             CHECK(m.read(z+pos,4)==(drawn?0u:0xffffff00u));
         }
-        CHECK(lit==(n==1?100u:n==2?184u:2269u));
+        CHECK(lit==(n==1?100u:n==2?184u:n==3?2269u:3443u));
         std::cout<<"prefix="<<n<<" A/Z exact words="<<words*2<<" colored="<<lit<<" GET=0x"<<std::hex<<m.read(0x60100044,4)<<std::dec<<"\n";
     };
     while(total<100000){
@@ -97,7 +104,7 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
             // Their individual stored end markers are checked below.
             seen=proc.rsx_draw_prefix()->committed;CHECK(seen<=expected);
             CHECK(m.read(0x60100040,4)==0x1554);
-            CHECK(m.read(0x60100044,4)==(seen==1?0x1238u:seen==2?0x1278u:0x12b0u));
+            CHECK(m.read(0x60100044,4)==(seen==1?0x1238u:seen==2?0x1278u:seen==3?0x12b0u:0x12e8u));
             CHECK(m.read(0x60100048,4)==UINT32_MAX);
             exact(seen);
         }
@@ -105,18 +112,23 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
         CHECK(r.cpu.retired==1);
     }
     CHECK(r.cpu.reason==Stop::model_limit && proc.rsx_state_reject() && proc.import_calls()==43 && before.size()==words*2);
+    CHECK(total==(expected>=4?18576u:expected>=2?18575u:18574u));
     CHECK(seen==expected && proc.rsx_point_bridge()->committed_draws==expected && proc.rsx_fifo_stats().publishes==expected);
-    CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100044,4)==(expected==3?0x12b0u:expected==2?0x1278u:expected==1?0x1238u:0x1000u));
+    CHECK(m.read(0x60100040,4)==0x1554 && m.read(0x60100044,4)==(expected==4?0x12e8u:expected==3?0x12b0u:expected==2?0x1278u:expected==1?0x1238u:0x1000u));
     CHECK(m.read(0x60100048,4)==UINT32_MAX && proc.flip_waiting()->status_known && !proc.flip_waiting()->done);
     CHECK(!proc.headless_flip());
     if(expected){
         CHECK(proc.rsx_clear_state()->clears==1 && proc.rsx_surface_state()->complete);
         exact(expected); // prior prefix survives after later refusal or unsupported mode
         CHECK(proc.rsx_primitive_state()->point_size==(expected>=2?0x3f800000u:0x40a00000u));
-        CHECK(proc.rsx_primitive_state()->line_stipple==(expected==3?0u:expected==2?1u:std::optional<std::uint32_t>{}));
+        CHECK(proc.rsx_primitive_state()->line_stipple==(expected>=3?0u:expected==2?1u:std::optional<std::uint32_t>{}));
         if(expected==3){
             CHECK(proc.rsx_primitive_state()->line_width==40);
             CHECK(!proc.rsx_primitive_state()->line_smooth.value_or(0));
+        }
+        if(expected==4){
+            CHECK(proc.rsx_primitive_state()->line_width==8);
+            CHECK(proc.rsx_primitive_state()->line_smooth==1);
         }
     }else{
         CHECK(!proc.rsx_clear_state()->clears && !proc.rsx_surface_state()->complete);
@@ -129,28 +141,43 @@ void run(const std::vector<std::uint8_t>& b,unsigned expected,bool prefix,bool f
         CHECK(proc.rsx_draw_prefix()->end[0]==0x1238 && proc.rsx_draw_prefix()->end[1]==0x1278 &&
               proc.rsx_draw_prefix()->mode[0]==1 && proc.rsx_draw_prefix()->mode[1]==2);
     }
-    if(expected==3){
-        CHECK(reject.method==0x1808 && reject.io==0x12d0 && reject.value==3);
+    if(expected>=3){
+        if(expected==3 && !fourth)CHECK(reject.method==0x1808 && reject.io==0x12d0 && reject.value==3);
+        if(expected==3 && fail_fourth)CHECK(reject.method==0x1814 && reject.io==0x12e8);
         CHECK(proc.rsx_draw_prefix()->end[2]==0x12b0 && proc.rsx_draw_prefix()->mode[2]==4);
     }
-    if(fail_first||fail_second||fail_third)CHECK(proc.rsx_point_bridge()->renderer_refused);
-    CHECK(proc.rsx_point_bridge()->renderer_calls==(prefix?(fail_first?1u:fail_second?2u:third?3u:2u):0u));
+    if(expected==4){
+        CHECK(reject.method==0x1808 && reject.io==0x1300 && reject.value==5);
+        CHECK(proc.rsx_draw_prefix()->end[3]==0x12e8 && proc.rsx_draw_prefix()->mode[3]==3);
+    }
+    if(fail_first||fail_second||fail_third||fail_fourth)CHECK(proc.rsx_point_bridge()->renderer_refused);
+    CHECK(proc.rsx_point_bridge()->renderer_calls==(prefix?(fail_first?1u:fail_second?2u:fourth?4u:third?3u:2u):0u));
     std::cout<<"original stop retired="<<total<<" imports="<<proc.import_calls()<<" committed_prefixes="<<expected
              <<" reject_io=0x"<<std::hex<<reject.io<<" method=0x"<<reject.method<<" value=0x"<<reject.value<<std::dec<<" no flip/frame\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc==2||argc==3);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
+    CHECK(argc>=2&&argc<=4);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
     std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};CHECK(b.size()==196632);
     run(b,2,true);
     run(b,1,true,false,true);
     run(b,0,true,true);
     run(b,0,false);
-    if(argc==3){
+    if(argc>=3){
         std::ifstream ref(argv[2],std::ios::binary);CHECK(ref);
         strip_reference.assign(std::istreambuf_iterator<char>(ref),{});
         CHECK(strip_reference.size()==1280u*720u*4u);
         run(b,3,true,false,false,true);
         run(b,2,true,false,false,true,true);
+    }
+    if(argc==4){
+        std::ifstream ref(argv[3],std::ios::binary);CHECK(ref);
+        loop_reference.assign(std::istreambuf_iterator<char>(ref),{});
+        CHECK(loop_reference.size()==1280u*720u*4u);
+        Lv2Process reject_hole;
+        CHECK(!reject_hole.enable_rsx_draw_prefix(render_rsx_points,render_rsx_stippled_horizontal_lines,nullptr,render_rsx_smooth_line_loop));
+        CHECK(!reject_hole.rsx_draw_prefix() && !reject_hole.rsx_point_bridge());
+        run(b,4,true,false,false,true,false,true);
+        run(b,3,true,false,false,true,false,true,true);
     }
     std::cout<<"public original draw-prefix checks="<<checks<<"\n";
 }
