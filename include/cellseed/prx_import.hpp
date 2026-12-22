@@ -32,6 +32,9 @@ struct PrxImport {
     [[nodiscard]] bool gcm_first_segment() const noexcept {
         return library=="cellGcmSys" && (nid==0x15bae46b || nid==0x21ac3697 || nid==0xa547adde || nid==0xe315a0b2);
     }
+    [[nodiscard]] bool flip_append() const noexcept {return library=="cellGcmSys" && nid==0x21397818;}
+    [[nodiscard]] bool flip_waiting() const noexcept {return library=="cellGcmSys" && (nid==0xb2e761d4 || nid==0x72a577ce);}
+    [[nodiscard]] bool sysutil_poll() const noexcept {return library=="cellSysutil" && nid==0x189a74da;}
     [[nodiscard]] bool sysutil_registry() const noexcept {return library=="cellSysutil" && (nid==0x9d98afa0 || nid==0x02ff3c1b);}
     [[nodiscard]] bool display_setup() const noexcept {return library=="cellGcmSys" && (nid==0x4ae8d215 || nid==0xa53d12ae);}
     [[nodiscard]] bool virtual_video() const noexcept {return library=="cellSysutil" && (nid==0x887572d5 || nid==0x0bae8772 || nid==0x15b0b0cd);}
@@ -51,7 +54,7 @@ public:
     [[nodiscard]] bool callback_target(std::uint64_t entry) const noexcept;
     [[nodiscard]] const PrxImport* at_trap(std::uint64_t pc) const noexcept;
     [[nodiscard]] std::size_t count() const noexcept { return entries_.size(); }
-    [[nodiscard]] std::size_t known_count(bool cell_thread=false,bool gcm_first_segment=false,bool virtual_video=false,bool display_setup=false,bool sysutil_registry=false) const noexcept;
+    [[nodiscard]] std::size_t known_count(bool cell_thread=false,bool gcm_first_segment=false,bool virtual_video=false,bool display_setup=false,bool sysutil_registry=false,bool sysutil_poll=false,bool flip_waiting=false,bool flip_append=false) const noexcept;
     [[nodiscard]] std::uint32_t producer_sdk() const noexcept {return producer_sdk_;}
     // Reserved arena is disjoint from all validated ELF segments.
     [[nodiscard]] std::optional<std::uint32_t> spare_slot() const noexcept {

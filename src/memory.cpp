@@ -193,6 +193,8 @@ std::uint32_t Memory::allocate_pages(std::uint64_t length, std::uint32_t alignme
     if ((alignment != page && alignment != 16 * page) || !length || length % alignment ||
         length > page * pages || bytes_.size() > arena_base) return 0;
     const auto count = static_cast<std::uint32_t>(length / page);
+    // Keep the ownership span length explicitly bounded before subtracting.
+    if (count == 0 || count > pages) return 0;
     for (std::uint32_t i = 0; i <= pages - count; i += alignment / page) {
         const auto first = ownership_.begin() + i;
         if (!std::all_of(first, first + count, [](auto mark) { return mark == 0; })) continue;
@@ -202,7 +204,10 @@ std::uint32_t Memory::allocate_pages(std::uint64_t length, std::uint32_t alignme
             catch (const std::bad_alloc&) { return 0; }
         }
         std::fill_n(heap_.begin() + i * page, static_cast<std::size_t>(length), 0);
-        std::fill(first + 1, first + count, 255);
+        // Mark the bounded allocation span, then replace the head marker.
+        // Unlike a [first + 1, first + count) range, this cannot imply a
+        // negative iterator distance for an inferred zero-page allocation.
+        std::fill_n(first, count, std::uint8_t{255});
         *first = static_cast<std::uint8_t>(count);
         std::fill_n(ownership_1m_.begin()+i,count,alignment==io_page);
         return arena_base + i * page;

@@ -184,6 +184,51 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;
 }
+Stop Lv2Process::flip_append_import(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || !flip_append_ ||
+       !flip_waiting_ || !flip_waiting_->status_known || !display_setup_ ||
+       !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
+    const auto& g=*gcm_first_segment_;
+    const auto id=static_cast<std::uint32_t>(p.gpr[4]);
+    if(p.gpr[3]!=g.context || id>=display_setup_->buffers.size() ||
+       !display_setup_->buffers[id])return Stop::model_limit;
+    const auto current=m.read(g.context+8,4),end=m.read(g.context+4,4);
+    // Old void export only appends two words. No rollover callback, PUT
+    // update, command execution or flip completion. The exclusive reserved
+    // segment-end convention is the same as first-segment admission.
+    if(current>end || end-current<8 || (current&3) ||
+       m.data_prefix(current,8,true)!=8 ||
+       m.rsx_io_offset(current)!=current-g.io ||
+       m.rsx_io_offset(current+4)!=current+4-g.io)return Stop::model_limit;
+    m.write(current,4,0x0004feacu);m.write(current+4,4,id);
+    m.write(g.context+8,4,current+8);
+    auto& append=*flip_append_;++append.commands;
+    append.last_ea=static_cast<std::uint32_t>(current);append.last_id=id;
+    return Stop::running; // void: preserve r3
+}
+Stop Lv2Process::flip_waiting_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || !flip_waiting_ ||
+       !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
+    auto& flip=*flip_waiting_;
+    if(nid==0xb2e761d4) {
+        // Void export: reset marks waiting, not completion nor even submission.
+        flip.status_known=true;++flip.resets;return Stop::running;
+    }
+    if(nid==0x72a577ce){
+        if(!flip.status_known)return Stop::model_limit;
+        ++flip.waiting_queries;p.gpr[3]=1;return Stop::running;
+    }
+    return Stop::unhandled_import;
+}
+Stop Lv2Process::sysutil_poll_import(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || !sysutil_pending_)return Stop::model_limit;
+    auto& queue=*sysutil_pending_;
+    // This profile has real queue state but no descriptor dispatcher yet.
+    // Pending commands must not be dropped or acknowledged. Empty polling
+    // is a real observation of state, not a fabricated callback.
+    if(!queue.queued().empty()){++queue.blocked_polls;return Stop::model_limit;}
+    ++queue.empty_polls;p.gpr[3]=0;return Stop::running;
+}
 Stop Lv2Process::sysutil_registry_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || !sysutil_registry_)return Stop::model_limit;
     auto& registry=*sysutil_registry_;
@@ -623,7 +668,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     // Pin the logical main thread before its first guest instruction (regardless of
     // which import it calls first). Merely polling with a zero budget cannot claim it.
     if (budget && !main_cpu_) { main_cpu_=&ppu; main_memory_=&memory; }
-    if(budget && (ram_output_ || rsx_resources_) && (main_cpu_!=&ppu || main_memory_!=&memory))
+    if(budget && (ram_output_ || tty_large_capture_ || rsx_resources_) && (main_cpu_!=&ppu || main_memory_!=&memory))
         return {{Stop::model_limit,0,ppu.pc,0}}; // cannot terminate or change another address space
     if (terminal_) {
         auto result = *terminal_;
@@ -686,7 +731,13 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=sysutil_registry_ && imp->sysutil_registry()
+            const auto outcome=flip_append_ && imp->flip_append()
+                ?flip_append_import(ppu,memory)
+                :flip_waiting_ && imp->flip_waiting()
+                ?flip_waiting_import(imp->nid,ppu,memory)
+                :sysutil_pending_ && imp->sysutil_poll()
+                ?sysutil_poll_import(ppu,memory)
+                :sysutil_registry_ && imp->sysutil_registry()
                 ?sysutil_registry_import(imp->nid,ppu,memory)
                 :display_setup_ && imp->display_setup()
                 ?display_setup_import(imp->nid,ppu,memory)
@@ -754,14 +805,15 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if (!memory.valid_output(out,4) || (n && memory.data_prefix(src,n,false)!=n)) {
                 ppu.gpr[3]=signed_result(bad_ptr); break;
             }
-            if (n>tty_capture_limit-tty_size_) {
+            if (n>tty_capacity()-tty_size_) {
                 trap.reason=Stop::model_limit; terminal_=Lv2Result{trap,number}; return *terminal_;
             }
             // Read the original bytes before writing *written, even when it aliases src.
             // No host terminal, file, format-string use, dynamic allocation or partial append.
             const auto count=static_cast<std::size_t>(n);
+            auto* const capture=tty_large_capture_?tty_large_capture_.get():tty_capture_.data();
             for (std::size_t i=0;i<count;++i)
-                tty_capture_[tty_size_+i]={static_cast<std::uint8_t>(channel),
+                capture[tty_size_+i]={static_cast<std::uint8_t>(channel),
                                            static_cast<std::uint8_t>(memory.read(src+i,1))};
             memory.write(out,4,n);
             tty_size_+=count;

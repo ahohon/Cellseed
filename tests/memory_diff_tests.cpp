@@ -61,10 +61,38 @@ void bounds_and_invalid_width_are_distinct_and_never_partially_write() {
         }
     }
 }
+void allocation_marker_ranges_and_zeroing() {
+    constexpr std::uint32_t base=0x30000000, page=0x10000, total=64*page;
+    Memory mem(8);
+    REQUIRE(!mem.allocate_pages(0,page));
+    REQUIRE(!mem.allocate_pages(page-1,page));
+    REQUIRE(!mem.allocate_pages(total+page,page));
+    REQUIRE(!mem.allocate_pages(std::numeric_limits<std::uint64_t>::max(),page));
+    REQUIRE(mem.user_memory_size().available==total);
+    // Single-page heads at both first and final ownership-array entries.
+    auto first=mem.allocate_pages(page,page);
+    auto middle=mem.allocate_pages(62*page,page);
+    auto last=mem.allocate_pages(page,page);
+    REQUIRE(first==base && middle==base+page && last==base+63*page);
+    REQUIRE(!mem.allocate_pages(page,page));
+    REQUIRE(!mem.free_pages(middle+page));
+    mem.write(last,4,0xface1234);mem.write(last+page-4,4,0xdeadbeef);
+    REQUIRE(mem.free_pages(last));
+    REQUIRE(mem.allocate_pages(page,page)==last);
+    REQUIRE(mem.read(last,4)==0 && mem.read(last+page-4,4)==0);
+    REQUIRE(mem.free_pages(first) && mem.free_pages(middle) && mem.free_pages(last));
+    // Full 64-page span, with interior ownership markers on every page.
+    REQUIRE(mem.allocate_pages(total,16*page)==base);
+    for(std::uint32_t i=1;i<64;++i)REQUIRE(!mem.free_pages(base+i*page));
+    REQUIRE(mem.read(base,4)==0 && mem.read(base+total-4,4)==0);
+    REQUIRE(mem.free_pages(base));
+    REQUIRE(mem.user_memory_size().available==total);
+}
 }
 int main() {
     compare_write_and_read_against_byte_model();
     bounds_and_invalid_width_are_distinct_and_never_partially_write();
-    std::cout << "2/2 memory differential cases passed\n";
+    allocation_marker_ranges_and_zeroing();
+    std::cout << "3/3 memory differential cases passed\n";
 }
 

@@ -749,3 +749,112 @@ test-spu-convert-compiled: $(APP) $(BUILD)/spu_convert_state
 	$(PYTHON) tools/test_spu_convert.py --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_convert_state" --out "$(BUILD)/spu-convert-compiled"
 
 test: test-virtual-video test-display-setup test-sysutil-registry
+
+.PHONY: test-large-tty
+test: test-large-tty
+$(BUILD)/lv2_large_tty_tests: tests/lv2_large_tty_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-large-tty: $(APP) $(BUILD)/lv2_large_tty_tests
+	$(BUILD)/lv2_large_tty_tests
+	$(PYTHON) tests/test_large_tty_cli.py $(APP) -v
+
+$(BUILD)/inspect_vpu_large_tty: tools/inspect_vpu_large_tty.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-vpu-large-tty
+test-public-vpu-large-tty: $(APP) $(BUILD)/inspect_vpu_large_tty
+	$(PYTHON) tools/verify_public_vpu_large_tty.py $(APP) "$(VPU_ELF)" "$(VPU_EXPECTED)"
+
+
+.PHONY: test-sysutil-pending
+$(BUILD)/sysutil_pending_tests: tests/sysutil_pending_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-sysutil-pending: $(APP) $(BUILD)/sysutil_pending_tests
+	$(PYTHON) tools/make_sysutil_poll_fixture.py $(BUILD)/sysutil-poll.elf
+	$(APP) --lv2-cell-page-gcm-sysutil-poll $(BUILD)/sysutil-poll.elf > $(BUILD)/sysutil-poll.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/sysutil-poll.txt
+	grep -Fx 'sysutil.pending count=0 empty_polls=2 blocked_polls=0 dispatch=0 event_source=0' $(BUILD)/sysutil-poll.txt
+	! $(APP) --lv2-cell-page-gcm-sysutil-registry $(BUILD)/sysutil-poll.elf > $(BUILD)/sysutil-poll-disabled.txt
+	grep -Fx 'prx.unhandled=cellSysutil:0x189a74da' $(BUILD)/sysutil-poll-disabled.txt
+	$(BUILD)/sysutil_pending_tests $(BUILD)/sysutil-poll.elf
+
+# Optional public proof requires the separately tested newer FPU PPU core.
+.PHONY: test-public-unpublished-fifo
+$(BUILD)/primitives_unpublished_fifo: tests/optional/primitives_unpublished_fifo.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-unpublished-fifo: $(APP) $(BUILD)/primitives_unpublished_fifo
+	$(PYTHON) tests/optional/primitives_unpublished_fifo.py $(APP) $(BUILD)/primitives_unpublished_fifo "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-flip-waiting
+test-flip-waiting: $(APP)
+	$(PYTHON) tools/make_flip_waiting_fixture.py $(BUILD)/flip-waiting.elf
+	$(APP) --lv2-cell-page-gcm-flip-waiting $(BUILD)/flip-waiting.elf > $(BUILD)/flip-waiting.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/flip-waiting.txt
+	grep -Fx 'gcm.flip_status=waiting resets=2 waiting_queries=2 submitted=0 completed=0 irq=0 frame=0' $(BUILD)/flip-waiting.txt
+	! $(APP) --lv2-cell-page-gcm-sysutil-poll $(BUILD)/flip-waiting.elf > $(BUILD)/flip-waiting-disabled.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0xb2e761d4' $(BUILD)/flip-waiting-disabled.txt
+	@set -e; for mode in preinit unknown; do \
+		$(PYTHON) tools/make_flip_waiting_fixture.py $(BUILD)/flip-waiting-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-flip-waiting $(BUILD)/flip-waiting-$$mode.elf > $(BUILD)/flip-waiting-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/flip-waiting-$$mode.txt; \
+		grep -Fx 'gcm.flip_status=unknown resets=0 waiting_queries=0 submitted=0 completed=0 irq=0 frame=0' $(BUILD)/flip-waiting-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_flip_waiting_fixture.py $(BUILD)/flip-waiting-flip.elf --mode flip
+	! $(APP) --lv2-cell-page-gcm-flip-waiting $(BUILD)/flip-waiting-flip.elf > $(BUILD)/flip-waiting-flip.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0x21397818' $(BUILD)/flip-waiting-flip.txt
+
+.PHONY: test-public-flip-waiting
+test-public-flip-waiting: $(APP)
+	$(PYTHON) tests/optional/primitives_flip_waiting.py $(APP) "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-flip-append
+test-flip-append: $(APP)
+	$(PYTHON) tools/make_flip_append_fixture.py $(BUILD)/flip-append.elf
+	$(APP) --lv2-cell-page-gcm-flip-append $(BUILD)/flip-append.elf > $(BUILD)/flip-append.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/flip-append.txt
+	grep -Fx 'gcm.flip_append commands=1 last_ea=0x30001000 last_id=0 completed=0 irq=0 frame=0' $(BUILD)/flip-append.txt
+	! $(APP) --lv2-cell-page-gcm-flip-waiting $(BUILD)/flip-append.elf > $(BUILD)/flip-append-disabled.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0x21397818' $(BUILD)/flip-append-disabled.txt
+	@set -e; for mode in preinit no-reset no-buffer wrong-context invalid-id near-end; do \
+		$(PYTHON) tools/make_flip_append_fixture.py $(BUILD)/flip-append-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-flip-append $(BUILD)/flip-append-$$mode.elf > $(BUILD)/flip-append-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/flip-append-$$mode.txt; \
+		grep -Fx 'gcm.flip_append commands=0 last_ea=0x0 last_id=0 completed=0 irq=0 frame=0' $(BUILD)/flip-append-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_flip_append_fixture.py $(BUILD)/flip-append-publish.elf --mode publish
+	! $(APP) --lv2-cell-page-gcm-flip-append $(BUILD)/flip-append-publish.elf > $(BUILD)/flip-append-publish.txt
+	grep -q '^stop=model-limit ' $(BUILD)/flip-append-publish.txt
+	grep -Fx 'gcm.fifo_pointers guest_put=0x1008 consumer_get=0x1000' $(BUILD)/flip-append-publish.txt
+	$(BUILD)/flip_append_tests $(BUILD)/flip-append.elf $(BUILD)/flip-append-no-reset.elf $(BUILD)/flip-append-no-buffer.elf $(BUILD)/flip-append-wrong-context.elf $(BUILD)/flip-append-invalid-id.elf $(BUILD)/flip-append-near-end.elf
+
+.PHONY: test-public-published-fifo
+$(BUILD)/primitives_published_fifo: tests/optional/primitives_published_fifo.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-published-fifo: $(APP) $(BUILD)/primitives_published_fifo
+	$(PYTHON) tests/optional/primitives_published_fifo.py $(APP) $(BUILD)/primitives_published_fifo "$(PRIMITIVES_ELF)"
+$(BUILD)/flip_append_tests: tests/flip_append_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-flip-append: $(BUILD)/flip_append_tests
+
+
+.PHONY: test-ppu-sqrt-030
+test: test-ppu-sqrt-030
+test-ppu-sqrt-030: $(BUILD)/ppu_sqrt_030_tests
+	$(BUILD)/ppu_sqrt_030_tests
+$(BUILD)/ppu_sqrt_030_tests: tests/ppu_sqrt_030_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-ppu-vmx-madd-031
+test: test-ppu-vmx-madd-031
+test-ppu-vmx-madd-031: $(BUILD)/ppu_vmx_madd_031_tests
+	$(BUILD)/ppu_vmx_madd_031_tests
+$(BUILD)/ppu_vmx_madd_031_tests: tests/ppu_vmx_madd_031_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+# Integrated 0.32 GCM and RSX regression gates.
+test: test-sysutil-pending test-flip-waiting test-flip-append test-rsx-matrix-draw
+.PHONY: test-rsx-matrix-draw
+test-rsx-matrix-draw:
+	$(MAKE) -C rsx-matrix-draw-reference test

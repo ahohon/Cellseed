@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.29 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.32 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,18 +12,17 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
-## Verified milestones (0.29)
+## Verified milestones (0.32)
 
-| Test | Result |
-| --- | --- |
-| Native Windows QA | 77/77 cases passed |
-| Linux QA | 77/77 cases passed |
-| Original PS3 Hello World ELF | Exact 13-byte output; process termination remains unresolved |
-| Original public CPU tests | Nine tests produced 1,675,762 matching bytes across guest writes and observed pending stdio buffers; syscall 988 remains unresolved |
-| Original public graphics homebrew (`primitives.ppu.elf`) | Reached `cellSysutilCheckCallback` after 15,971 guest instructions and 39 imports, with two registered display buffers; no rendered frame or completed flip |
-| Vulkan DP4 reference diagnostics | 48/48 expected pixels on RTX 4070; separate Linux software-Vulkan diagnostics matched 96/96 pixels |
+- Unmodified public PS3 graphics homebrew, `primitives.ppu.elf`, executed 18,574 guest instructions and 43 imports, registered display buffers and published 1,364 bytes of genuine RSX FIFO data (110 packets). PUT advanced to `0x1554`; the strict consumer rejected the first unsupported method and GET remained `0x1000`. No packets were consumed and no flip or frame completed.
+- The independent, read-only RSX bridge decoded all 14 draw scopes and matched 86/86 source-vertex references, clip positions and colors against an independent oracle. The bridge deferred 97 effects and does not render a complete frame.
+- A separate software-Vulkan probe rendered the first actual POINTS draw from four untransformed guest vertices, guest shaders and matrix constants into a 1280×720 host image. Each point covered 25 pixels; 64 interior and 921,456 exterior pixels were exact, with 80 point-edge pixels bounded to the expected point color or clear color. The probe has explicit depth-reset assumptions and does not write the guest framebuffer.
+- New PPU square-root operations and nine VMX integer multiply-add/sum operations. An independent public VPU regression with the expanded opt-in TTY captured 8,091,027 of 11,757,642 reference bytes exactly after 1,580,640,698 guest instructions; the test stopped on the next unsupported instruction, not a successful guest exit.
+- Experimental empty Sysutil callback queue, waiting flip state and bounded legacy flip command append. Earlier profiles retain their previous behavior.
 
-The Windows hardware used for the native checks was an Intel Core i5-14600KF and NVIDIA GeForce RTX 4070. These are conformance and diagnostic results, **not gaming benchmarks**. See [the build notes](docs/BUILD-029.md) and [historical technical notes](README.ru.md) for additional details and limitations.
+The integrated Linux release suite, targeted ASan/UBSan regressions and standalone Linux QA (103/103) passed. Earlier 0.29 native Windows QA passed 77/77 cases on an Intel Core i5-14600KF and NVIDIA GeForce RTX 4070; it is not evidence that 0.32 has already passed native Windows testing.
+
+These are CPU conformance and standalone graphics diagnostics, not gaming benchmarks. See the [FIFO append notes](docs/GCM-FLIP-APPEND.md), [RSX bridge](docs/RSX-MATRIX-DRAW-BRIDGE-030.md), [POINTS probe](docs/RSX-FIRST-POINTS-032.md) and [historical notes](README.ru.md) for precise limitations.
 
 ## Roadmap
 
@@ -46,13 +45,15 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python -B tools/build_029.py --cxx zig --menu --qa --run-qa -j 3
+python -B tools/build_032.py --cxx zig --menu --qa --run-qa -j 3
 ```
 
-See [BUILD-029](docs/BUILD-029.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-032](docs/BUILD-032.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 
 This repository contains emulator source, project-authored fixtures, build scripts and technical documentation. It does not distribute commercial games, firmware, decryption keys or externally sourced guest binaries. External homebrew and conformance programs are used as independent test references; their respective licenses apply.
+
+Cellseed is an early prototype, not a security sandbox. Run only trusted, legally obtained guest test programs, never with elevated host privileges. The project uses bounded-memory checks and sanitizers, but has not undergone a comprehensive security audit.
 
 A project-wide license has not yet been selected. Do not assume that public visibility grants a general reuse license.

@@ -83,9 +83,28 @@ class GuestWindow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "trace.csv"
             cmd = [sys.executable, ft.__file__, "guest-window", str(trace), "--sample-ms", "1"]
-            for end, code in ((999_999, 3), (1_000_000, 0)):
-                trace.write_text(sample([(0,1),(end,1)]).read(), encoding="utf-8")
-                proc = subprocess.run(cmd, capture_output=True, text=True)
-                self.assertEqual(proc.returncode, code, proc.stderr)
-                result = json.loads(proc.stdout)
-                self.assertEqual(result["guest_flip_hz"], None if code else 1000)
+            for newline in ("\n", "\r\n"):
+                for end, code in ((999_999, 3), (1_000_000, 0)):
+                    with self.subTest(newline=newline, end=end):
+                        # csv.writer emits CRLF. Writing that string through
+                        # Windows text-mode newline translation turns it
+                        # into CRCRLF (an empty CSV row). Write exact bytes
+                        # so both fixture formats are portable on Python 3.9+.
+                        text = sample([(0,1),(end,1)]).read()
+                        trace.write_bytes(text.replace("\r\n", newline).encode("utf-8"))
+                        proc = subprocess.run(cmd, capture_output=True, text=True)
+                        self.assertEqual(proc.returncode, code, proc.stderr)
+                        result = json.loads(proc.stdout)
+                        self.assertEqual(result["guest_flip_hz"], None if code else 1000)
+
+            # An extra record separator or truncated row is malformed,
+            # even if it is caused by the writer instead of the capture.
+            # Do not silently skip rows or normalize malformed CRCRLF.
+            valid = sample([(0,1),(1_000_000,1)]).read()
+            for malformed in (valid.replace("\n", "\r\n"),
+                              valid.rsplit(",", 1)[0] + "\r\n"):
+                with self.subTest(malformed=malformed):
+                    trace.write_bytes(malformed.encode("utf-8"))
+                    proc = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn("incomplete or oversized CSV row", proc.stderr)

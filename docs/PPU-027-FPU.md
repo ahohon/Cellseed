@@ -1,5 +1,7 @@
 # Cellseed 0.27: scalar FPU арифметика и конверсия
 
+> Исторический этап. Начиная с 0.30 доступны FSQRT/FSQRTS, см. [0.30](PPU-030-SQRT.md); исходный Float Arithmetic теперь останавливается на FRES.
+
 В 0.25 оригинальные Float Arithmetic и Float Conversion естественно
 останавливались на FADD и FRSP. В открытом graphics primitives после
 дальнейшей реализации GCM первым отсутствующим вычислительным opcode

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.32
+
+- Integrate bounded GCM callback-poll, flip-waiting and legacy flip append profiles.
+- Verify genuine guest FIFO publication: 110 packets, 1,364 bytes; no consumption, frame or completed flip.
+- Add a read-only 14-scope RSX bridge and standalone actual-input POINTS Vulkan probe.
+- Implement nine VMX integer multiply-add/sum operations and PPU square-root operations.
+- Add an opt-in 16 MiB TTY capture profile preserving legacy limits; original VPU produced 8,091,027 exact reference bytes before an unsupported instruction.
+- Integrated Linux release and targeted sanitizer tests passed, with 103/103 standalone QA cases.
+- Fixed a Windows CSV fixture newline regression and an allocation-bound warning exposed by GCC 15; GitHub workflow verification is pending. No commercial games are supported or benchmarked.
+
 ## 0.29
 
 - Added bounded virtual video configuration, display-buffer registration and callback registry profiles.

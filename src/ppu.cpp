@@ -193,6 +193,38 @@ constexpr FpRawResult fp_div(std::uint64_t a,std::uint64_t b,FpFormat fmt) {
     if(remainder)quotient|=1;
     return fp_round_format(quotient,exp-static_cast<int>(fmt.fraction)-3,out_sign!=0,fmt);
 }
+// IEEE square root in the restricted nearest-even, disabled-exception profile.
+// Restoring integer square root of the normalized, even-exponent significand;
+// pair extraction avoids materializing a >64-bit radicand. The exact remainder
+// determines sticky, then fp_round_format performs the only final rounding.
+constexpr FpRawResult fp_sqrt(std::uint64_t raw,FpFormat fmt) {
+    const auto sign=fmt.sign(),inf=fmt.infinity(),quiet=fmt.hidden()/2;
+    const auto mag=raw&~sign;
+    if(mag>inf)return {raw|quiet,(mag&quiet)?0u:0x01000000u,false,false};
+    if(!mag)return {raw,0,false,false}; // signed zero is preserved.
+    if(raw&sign)return {inf|quiet,0x200u,false,false}; // VXSQRT incl -infinity.
+    if(mag==inf)return {raw,0,false,false};
+    const int field=static_cast<int>(mag>>fmt.fraction);
+    auto sig=(mag&(fmt.hidden()-1u))|(field?fmt.hidden():0u);
+    const int normalize=static_cast<int>(fmt.fraction)-(63-static_cast<int>(std::countl_zero(sig)));
+    int exp=(field?field:1)-fmt.bias-normalize;
+    sig<<=normalize;
+    if(exp%2!=0){sig<<=1;--exp;}
+    // radicand = sig << (fraction+6) (at most 112 bits for binary64).
+    // floor(sqrt(radicand)) has fraction+4 significant bits, incl GRS.
+    const unsigned shift=fmt.fraction+6u;
+    const auto bit=[sig,shift](unsigned i){return i>=shift&&i-shift<64u?(sig>>(i-shift))&1u:0u;};
+    std::uint64_t root=0,rem=0;
+    for(unsigned pairs=fmt.fraction+4u;pairs!=0;--pairs){
+        const unsigned j=(pairs-1u)*2u;
+        rem=(rem<<2)|(bit(j+1u)<<1)|bit(j);
+        const auto trial=(root<<2)|1u;
+        root<<=1;
+        if(rem>=trial){rem-=trial;root|=1u;}
+    }
+    if(rem)root|=1u;
+    return fp_round_format(root,exp/2-static_cast<int>(fmt.fraction)-3,false,fmt);
+}
 constexpr FpRawResult fp_mul_double(std::uint64_t a,std::uint64_t b) {
     constexpr auto fmt=binary64;
     const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
@@ -347,7 +379,44 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
             switch (op) {
             case 4: { // VMX logical operations use full 11-bit XO; bit zero is not Rc.
                 const auto vx=w&2047u;
-                if (vx==1028 || vx==1092 || vx==1156 || vx==1220 || vx==1284) {
+                const unsigned va_xo=vx&63u;
+                if (va_xo==32 || va_xo==33 || va_xo==34 || (va_xo>=36 && va_xo<=41)) {
+                    // ISA book I 5.9.1.4: VA-form, independent VRC in bits 21:25.
+                    const auto a=vr[ra], b=vr[rb], c=vr[(vx>>6)&31u];
+                    const auto clamp=[&](std::int64_t x,std::int64_t lo,std::int64_t hi) {
+                        if(x<lo){vscr|=1;return lo;}
+                        if(x>hi){vscr|=1;return hi;}
+                        return x;
+                    };
+                    if(va_xo<=34) {
+                        for(unsigned i=0;i<16;i+=2) {
+                            const auto x=vector_get(a,i,2), y=vector_get(b,i,2), z=vector_get(c,i,2);
+                            std::int64_t sum;
+                            if(va_xo==34) sum=std::int64_t{x}*y+z;
+                            else {
+                                const auto prod=vector_signed(x,2)*vector_signed(y,2)+(va_xo==33?0x4000:0);
+                                sum=clamp((prod>>15)+vector_signed(z,2),-32768,32767);
+                            }
+                            vector_put(vr[rt],i,2,static_cast<std::uint32_t>(sum));
+                        }
+                    } else {
+                        const unsigned width=va_xo<=37?1u:2u;
+                        const bool signed_a=va_xo==37||va_xo>=40, signed_b=va_xo>=40;
+                        for(unsigned i=0;i<16;i+=4) {
+                            const auto cv=vector_get(c,i,4);
+                            auto sum=signed_a?vector_signed(cv,4):std::int64_t{cv};
+                            for(unsigned j=i;j<i+4;j+=width) {
+                                const auto av=vector_get(a,j,width), bv=vector_get(b,j,width);
+                                const auto x=signed_a?vector_signed(av,width):std::int64_t{av};
+                                const auto y=signed_b?vector_signed(bv,width):std::int64_t{bv};
+                                sum+=x*y;
+                            }
+                            if(va_xo==39) sum=clamp(sum,0,UINT32_MAX);
+                            if(va_xo==41) sum=clamp(sum,INT32_MIN,INT32_MAX);
+                            vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
+                        }
+                    }
+                } else if (vx==1028 || vx==1092 || vx==1156 || vx==1220 || vx==1284) {
                     const auto a=vr[ra], b=vr[rb];
                     for (unsigned i=0;i<16;++i) {
                         const unsigned x=a[i],y=b[i];
@@ -832,27 +901,28 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
             }
             case 59: { // Binary32 arithmetic; operands must be representable in binary32.
                 const auto kind=xo&31u, frc=(w>>6)&31u;
-                if ((kind!=25&&kind!=20&&kind!=21&&kind!=18)||(kind==25?rb!=0:frc!=0))return unsupported;
+                if ((kind!=25&&kind!=20&&kind!=21&&kind!=18&&kind!=22)||
+                    (kind==25?rb!=0:frc!=0)||(kind==22&&ra!=0))return unsupported;
                 if (fpscr&0xffu)return {Stop::model_limit, retired, cia, w};
-                const auto rhs=kind==25?frc:rb;
-                const auto a=fp_store_single(fpr[ra]), b=fp_store_single(fpr[rhs]);
-                if(!a||!b||fp_load_single(*a)!=fpr[ra]||fp_load_single(*b)!=fpr[rhs])
+                const auto lhs=kind==22?rb:ra, rhs=kind==25?frc:rb;
+                const auto a=fp_store_single(fpr[lhs]), b=fp_store_single(fpr[rhs]);
+                if(!a||!b||fp_load_single(*a)!=fpr[lhs]||fp_load_single(*b)!=fpr[rhs])
                     return {Stop::model_limit, retired, cia, w};
                 FpRawResult r{};
                 if(kind==25){const auto m=fp_muls(*a,*b);r={m.word,m.exceptions,m.rounded,m.inexact};}
-                else r=kind==18?fp_div(*a,*b,binary32):fp_add(*a,*b,binary32,kind==20);
+                else r=kind==22?fp_sqrt(*b,binary32):kind==18?fp_div(*a,*b,binary32):fp_add(*a,*b,binary32,kind==20);
                 fpscr=fp_apply_result(fpscr,r,fp_result_class_raw(r.bits,binary32));
                 fpr[rt]=fp_load_single(static_cast<std::uint32_t>(r.bits));
                 if(rc)cr=(cr&0xf0ffffffu)|((fpscr>>4)&0x0f000000u);
                 break;
             }
             case 63: {
-                if(xo==18||xo==20||xo==21||xo==12||xo==846||xo==14||xo==15||xo==814||xo==815||(xo&31u)==25){
+                if(xo==18||xo==20||xo==21||xo==22||xo==12||xo==846||xo==14||xo==15||xo==814||xo==815||(xo&31u)==25){
                     const bool div=xo==18, add=xo==20||xo==21, mul=(xo&31u)==25, single_result=xo==12;
                     const bool to_int=xo==14||xo==15||xo==814||xo==815;
                     if(mul?rb!=0:(!add&&!div&&ra!=0))return unsupported;
                     if(fpscr&0xffu)return {Stop::model_limit,retired,cia,w};
-                    const auto r=div?fp_div(fpr[ra],fpr[rb],binary64):add?fp_add(fpr[ra],fpr[rb],binary64,xo==20):mul?fp_mul_double(fpr[ra],fpr[(w>>6)&31u]):single_result?fp_round_single(fpr[rb]):
+                    const auto r=xo==22?fp_sqrt(fpr[rb],binary64):div?fp_div(fpr[ra],fpr[rb],binary64):add?fp_add(fpr[ra],fpr[rb],binary64,xo==20):mul?fp_mul_double(fpr[ra],fpr[(w>>6)&31u]):single_result?fp_round_single(fpr[rb]):
                         to_int?fp_to_int(fpr[rb],xo==14||xo==15,xo==15||xo==815):fp_from_int(fpr[rb]);
                     // For floating-to-integer FPRF is undefined; choose zero.
                     fpscr=fp_apply_result(fpscr,r,to_int?0u:fp_result_class_raw(r.bits,single_result?binary32:binary64));

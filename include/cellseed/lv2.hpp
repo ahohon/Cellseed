@@ -44,6 +44,27 @@ struct SysutilRegistry {
     std::array<std::optional<SysutilCallbackRegistration>,4> slots{};
     std::uint64_t registrations=0,unregistrations=0;
 };
+struct SysutilCommand {
+    std::uint64_t status,param;
+    bool operator==(const SysutilCommand&) const = default;
+};
+struct SysutilPendingQueue {
+    static constexpr std::size_t capacity=16;
+    std::array<SysutilCommand,capacity> commands{};
+    std::size_t pending=0;
+    std::uint64_t empty_polls=0,blocked_polls=0;
+    [[nodiscard]] std::span<const SysutilCommand> queued() const noexcept {
+        return {commands.data(),pending};
+    }
+};
+struct FlipWaitingState {
+    bool status_known=false; // no inferred initial completed status
+    std::uint64_t resets=0,waiting_queries=0;
+};
+struct FlipAppendState {
+    std::uint64_t commands=0;
+    std::uint32_t last_ea=0,last_id=0;
+};
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
 };
@@ -60,9 +81,13 @@ public:
     static constexpr std::size_t lwmutex_limit=64;
     static constexpr std::uint32_t main_thread_id=1; // matches CellTls::thread in the integrated profile
     static constexpr std::size_t tty_capture_limit=16*1024;
+    static constexpr std::size_t tty_large_capture_limit=16*1024*1024;
 private:
     // Only the prefix of this bounded buffer exposed by tty() is committed.
     std::array<TtyByte,tty_capture_limit> tty_capture_{};
+    // Opt-in allocation before the first guest instruction. Preserve legacy
+    // inline storage and never allocate/resize while processing syscall 403.
+    std::unique_ptr<TtyByte[]> tty_large_capture_;
     std::size_t tty_size_=0;
     std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
     std::size_t mutex_count_=0;
@@ -81,6 +106,12 @@ private:
     std::optional<VirtualVideoState> virtual_video_;
     std::optional<DisplaySetupState> display_setup_;
     std::optional<SysutilRegistry> sysutil_registry_;
+    std::optional<SysutilPendingQueue> sysutil_pending_;
+    std::optional<FlipWaitingState> flip_waiting_;
+    std::optional<FlipAppendState> flip_append_;
+    [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop sysutil_poll_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_registry_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop display_setup_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop virtual_video_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -120,6 +151,13 @@ public:
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
+    bool enable_large_tty(){
+        if(main_cpu_ || tty_large_capture_)return false;
+        tty_large_capture_=std::make_unique<TtyByte[]>(tty_large_capture_limit);return true;
+    }
+    [[nodiscard]] std::size_t tty_capacity() const noexcept {
+        return tty_large_capture_?tty_large_capture_limit:tty_capture_limit;
+    }
     bool enable_ram_output(){
         if(main_cpu_ || ram_output_)return false;
         ram_output_=std::make_unique<RamOutput>();return true;
@@ -152,6 +190,27 @@ public:
         if(!enable_display_setup())return false;
         sysutil_registry_.emplace();return true;
     }
+    bool enable_sysutil_pending_queue() noexcept {
+        if(!enable_sysutil_registry())return false;
+        sysutil_pending_.emplace();return true;
+    }
+    // Explicit in-process producer seam; no CLI, host event or automatic
+    // producer yet. Allows deterministic testing of the actual pending path.
+    [[nodiscard]] bool enqueue_sysutil_command(SysutilCommand command) noexcept {
+        if(!sysutil_pending_ || terminal_ || sysutil_pending_->pending==SysutilPendingQueue::capacity)return false;
+        sysutil_pending_->commands[sysutil_pending_->pending++]=command;return true;
+    }
+    bool enable_flip_waiting() noexcept {
+        if(!enable_sysutil_pending_queue())return false;
+        flip_waiting_.emplace();return true;
+    }
+    bool enable_flip_append() noexcept {
+        if(!enable_flip_waiting())return false;
+        flip_append_.emplace();return true;
+    }
+    [[nodiscard]] const auto& flip_append() const noexcept {return flip_append_;}
+    [[nodiscard]] const auto& flip_waiting() const noexcept {return flip_waiting_;}
+    [[nodiscard]] const auto& sysutil_pending() const noexcept {return sysutil_pending_;}
     [[nodiscard]] const auto& sysutil_registry() const noexcept {return sysutil_registry_;}
     [[nodiscard]] const auto& display_setup() const noexcept {return display_setup_;}
     [[nodiscard]] const auto& virtual_video() const noexcept {return virtual_video_;}
@@ -167,7 +226,7 @@ public:
         return {mutexes_.data(),mutex_count_};
     }
     [[nodiscard]] std::span<const TtyByte> tty() const noexcept {
-        return {tty_capture_.data(),tty_size_};
+        return {tty_large_capture_?tty_large_capture_.get():tty_capture_.data(),tty_size_};
     }
     [[nodiscard]] std::uint64_t clock_us() const noexcept { return clock_us_; }
     [[nodiscard]] std::optional<std::uint64_t> wake_us() const noexcept {

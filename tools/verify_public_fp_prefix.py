@@ -15,10 +15,10 @@ from verify_public_cpu_open import unique, verify as verify_open
 CASES = {
     'ppu_float_arithmetic': dict(
         elf=(167736,'d483aeb9e12e368afab9a871da4c362a39033b43d1485befb26f51ec276ce389',0x167f4,3712),
-        stop='unsupported-instruction',pc=0x11788,opcode=0xfc00002c,retired=63328160,
-        writes=5,committed=327680,pending=56320,expected=875520,lines=6400,
+        stop='unsupported-instruction',pc=0x11a38,opcode=0xec000030,retired=64000734,
+        writes=5,committed=327680,pending=60880,expected=875520,lines=6480,
         prefix=48000,prefix_sha='b839f85801e9ce73c669e20da6145df28b8cea5552a3864a6cb3f16c0f00547e',
-        defined_sha='6907e2e7ae125da5aa9891b165b87892908d0cd5e488261773bd7e4b9331b94e',
+        defined_sha='4679eb21765eac43fe81de00d4db8c06e81fc56ba069a06f171edec3feda5545',
     ),
     'ppu_float_conversion': dict(
         elf=(99328,'908a7ee895c627abe27982c93a9fbceea64993717d5b01010fe2d058dbdc7e82',0x147d4,3711),

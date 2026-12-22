@@ -110,7 +110,8 @@ int usage() {
     std::cerr << "usage: cellseed --demo-ppu | --demo-spu | --demo-dma | --demo-mfc | --cpu-bench [iterations]\n"
               << "       cellseed --lv2-ramfs FILE [budget] (opt-in RAM output, no host filesystem)\n"
               << "       cellseed --lv2-cell-page-ramfs-summary FILE [budget] (counts only, no hex dump)\n"
-              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
+              << "       cellseed --lv2-tty-large | --lv2-cell-page-ramfs-tty-large-summary FILE [budget] (opt-in 16 MiB TTY, bounded preview)\n"
+              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry | --lv2-cell-page-gcm-sysutil-poll | --lv2-cell-page-gcm-flip-waiting | --lv2-cell-page-gcm-flip-append FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
               << "       cellseed --lv2-cell-page-gcm-first-segment FILE [budget] (opt-in first GCM segment only; no rendering/IRQ)\n"
               << "       cellseed --lv2-rsx-mapped-fifo FILE [budget] (opt-in raw IO mapping and NOP/SET_REF; no graphics)\n"
               << "       cellseed --lv2-rsx-idle-context FILE [budget] (opt-in backed idle context; no GPU/interrupts)\n"
@@ -278,9 +279,14 @@ int main(int argc, char** argv) {
             if(budget>5'000'000) return usage();
             return run_gcm_user_fixture(read_file(input_path(argv[2]),64u<<20),budget,std::cout,std::cerr);
         }
-        const bool summary=command=="--lv2-cell-page-ramfs-summary";
+        const bool large_tty_summary=command=="--lv2-cell-page-ramfs-tty-large-summary";
+        const bool large_tty=large_tty_summary || command=="--lv2-tty-large";
+        const bool summary=large_tty_summary || command=="--lv2-cell-page-ramfs-summary";
         const bool page_ramfs=command=="--lv2-cell-page-ramfs" || summary;
-        const bool sysutil_registry=command=="--lv2-cell-page-gcm-sysutil-registry";
+        const bool flip_append=command=="--lv2-cell-page-gcm-flip-append";
+        const bool flip_waiting=flip_append || command=="--lv2-cell-page-gcm-flip-waiting";
+        const bool sysutil_pending=flip_waiting || command=="--lv2-cell-page-gcm-sysutil-poll";
+        const bool sysutil_registry=sysutil_pending || command=="--lv2-cell-page-gcm-sysutil-registry";
         const bool display_setup=sysutil_registry || command=="--lv2-cell-page-gcm-display-setup";
         const bool virtual_video=display_setup || command=="--lv2-cell-page-gcm-virtual-video";
         const bool gcm_first_segment=virtual_video || command=="--lv2-cell-page-gcm-first-segment";
@@ -291,7 +297,7 @@ int main(int argc, char** argv) {
         const bool rsx_resources=command=="--lv2-rsx-resources";
         const bool rsx_idle_context=command=="--lv2-rsx-idle-context";
         const bool rsx_mapped_fifo=command=="--lv2-rsx-mapped-fifo";
-        const bool lv2 = rsx_mapped_fifo || rsx_idle_context || rsx_resources || ramfs || imported || command == "--lv2" || command == "--lv2-v1";
+        const bool lv2 = large_tty || rsx_mapped_fifo || rsx_idle_context || rsx_resources || ramfs || imported || command == "--lv2" || command == "--lv2-v1";
         if (command == "--elf" || command == "--elf-v1" || lv2) {
             const auto path = input_path(argv[2]);
             const auto data = read_file(path, 64 * 1024 * 1024);
@@ -307,7 +313,11 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(sysutil_registry && !process.enable_sysutil_registry()) throw std::logic_error("sysutil registry profile unavailable");
+                if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
+                if(flip_append && !process.enable_flip_append()) throw std::logic_error("flip append profile unavailable");
+                if(flip_waiting && !flip_append && !process.enable_flip_waiting()) throw std::logic_error("flip waiting profile unavailable");
+                if(sysutil_pending && !flip_waiting && !process.enable_sysutil_pending_queue()) throw std::logic_error("sysutil pending profile unavailable");
+                if(sysutil_registry && !sysutil_pending && !process.enable_sysutil_registry()) throw std::logic_error("sysutil registry profile unavailable");
                 if(display_setup && !sysutil_registry && !process.enable_display_setup()) throw std::logic_error("display setup profile unavailable");
                 if(virtual_video && !display_setup && !process.enable_virtual_video()) throw std::logic_error("virtual video profile unavailable");
                 if(gcm_first_segment && !virtual_video && !process.enable_gcm_first_segment()) throw std::logic_error("GCM first-segment profile unavailable");
@@ -337,7 +347,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     std::cout << "prx.imports=" << process.imports().count()
-                              << " supported=" << process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry) << '\n';
+                              << " supported=" << process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry,sysutil_pending,flip_waiting,flip_append) << '\n';
                 }
                 auto r = process.run(ppu, mem, budget);
                 auto total = r.cpu.retired;
@@ -360,7 +370,7 @@ int main(int argc, char** argv) {
                 }
                 print_tty(process.tty());
                 if(const auto* fs=process.ram_output()) fs->print_capture(std::cout,!summary);
-                if(r.cpu.reason==Stop::model_limit && r.syscall==403) std::cout<<"lv2.tty.limit_bytes="<<Lv2Process::tty_capture_limit<<'\n';
+                if(r.cpu.reason==Stop::model_limit && r.syscall==403) std::cout<<"lv2.tty.limit_bytes="<<process.tty_capacity()<<'\n';
                 if (imported) {
                     std::cout << "prx.calls=" << process.import_calls() << '\n';
                     if (const auto& observed=process.gcm_init_probe(); observed) {
@@ -399,6 +409,20 @@ int main(int argc, char** argv) {
                         for(unsigned i=0;i<registry->slots.size();++i) if(const auto& slot=registry->slots[i];slot)
                             std::cout<<"sysutil.callback slot="<<i<<" descriptor=0x"<<std::hex<<slot->descriptor
                                      <<" userdata=0x"<<slot->userdata<<std::dec<<'\n';
+                    }
+                    if(const auto& queue=process.sysutil_pending();queue) {
+                        std::cout<<"sysutil.pending count="<<queue->pending<<" empty_polls="<<queue->empty_polls
+                                 <<" blocked_polls="<<queue->blocked_polls<<" dispatch=0 event_source=0\n";
+                    }
+                    if(const auto& flip=process.flip_waiting();flip) {
+                        std::cout<<"gcm.flip_status="<<(flip->status_known?"waiting":"unknown")
+                                 <<" resets="<<flip->resets<<" waiting_queries="<<flip->waiting_queries
+                                 <<(process.flip_append()?" executed=0 completed=0 irq=0 frame=0\n":" submitted=0 completed=0 irq=0 frame=0\n");
+                    }
+                    if(const auto& append=process.flip_append();append) {
+                        std::cout<<"gcm.flip_append commands="<<append->commands<<" last_ea=0x"<<std::hex<<append->last_ea
+                                 <<std::dec<<" last_id="<<append->last_id<<" completed=0 irq=0 frame=0\n";
+                        if(mem.has_rsx_context())std::cout<<"gcm.fifo_pointers guest_put=0x"<<std::hex<<mem.read(Memory::rsx_context_base+0x40,4)<<" consumer_get=0x"<<mem.read(Memory::rsx_context_base+0x44,4)<<std::dec<<"\n";
                     }
                     const auto& hooks=process.exitspawn_descriptors();
                     for (unsigned i=0;i<2;++i) if (hooks[i])
