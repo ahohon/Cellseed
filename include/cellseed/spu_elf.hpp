@@ -10,6 +10,8 @@ enum class SpuElfStatus {
     bad_file_range, bad_local_range, bad_alignment, overlapping_segments, bad_entry
 };
 
+enum class SpuElfNoteProfile { strict, legacy_fixed32 };
+
 struct SpuElfResult {
     SpuElfStatus status;
     std::uint32_t entry = 0;
@@ -20,6 +22,7 @@ struct SpuElfResult {
 [[nodiscard]] std::string_view name(SpuElfStatus status);
 // Narrow plaintext, static ELF32 profile. This never updates registers/PC.
 // All headers, ranges and entry validation complete before any LS modification.
-[[nodiscard]] SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local);
+[[nodiscard]] SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local,
+    SpuElfNoteProfile profile = SpuElfNoteProfile::strict);
 } // namespace cellseed
 

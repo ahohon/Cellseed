@@ -436,7 +436,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<2 && *arg==rsx_draw_prefix_->committed+1):*arg==1u)){
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_strip_renderer_?3u:2u) &&
+                   *arg==(rsx_draw_prefix_->committed==2?4u:rsx_draw_prefix_->committed+1)):*arg==1u)){
                 draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
@@ -762,7 +763,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
             point_scopes==1 && point_ranges[0].count==4 &&
-            point_ranges[0].first==4u*(draw_mode-1);
+            point_ranges[0].first==4u*rsx_draw_prefix_->committed;
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
@@ -854,7 +855,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==2?prefix_line_renderer_:point_renderer_;
+                const auto renderer=draw_mode==4?prefix_strip_renderer_:draw_mode==2?prefix_line_renderer_:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
                 }
@@ -1443,7 +1444,128 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
     // The destination is already the original argument/return register r3.
     return Stop::running;
 }
+Stop Lv2Process::initialize_main_tls(Ppu& ppu,Memory& memory) noexcept {
+    const auto& t=*tls_;
+    // Only the original loader-validated main-thread template is supported.
+    if(tls_ready_ || ppu.gpr[13] || ppu.gpr[3]!=CellTls::thread ||
+       ppu.gpr[4]!=t.va || ppu.gpr[5]!=t.filesz || ppu.gpr[6]!=t.memsz ||
+       !t.memsz || t.filesz>t.memsz || t.memsz>CellTls::end-CellTls::data ||
+       !memory.covers(CellTls::region,CellTls::end-CellTls::region) ||
+       !memory.covers(t.va,t.filesz))return Stop::model_limit;
+    if(!memory.copy_from(CellTls::data,memory,t.va,t.filesz))return Stop::memory;
+    memory.clear(CellTls::data+t.filesz,t.memsz-t.filesz);
+    ppu.gpr[13]=CellTls::tp;tls_ready_=true;return Stop::running;
+}
+
+// Explicitly bounded production profile. The scheduler retires a single
+// instruction from each runnable context, then handles its synchronous trap.
+// One worker, fixed joinable stack/priority class, no host threads or clock.
+Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget) {
+    auto& q=*thread_pair_;
+    using Child=PpuThreadPair::Child;
+    if(main_cpu_ && (main_cpu_!=&main || main_memory_!=&mem))
+        return {{Stop::model_limit,0,main.pc,0}};
+    if(terminal_){auto r=*terminal_;r.cpu.retired=0;return r;}
+    if(!budget)return {{Stop::budget,0,main.pc,0}};
+    if(!main_cpu_){
+        main_cpu_=&main;main_memory_=&mem;
+        const auto& t=*tls_;
+        if(!mem.covers(t.va,t.filesz) || (t.filesz && mem.data_prefix(t.va,t.filesz,false)!=t.filesz) ||
+           !mem.covers(CellTls::region,CellTls::end-CellTls::region) ||
+           !mem.covers(Memory::stack_begin,Memory::stack_bytes) ||
+           !imports_.callback_target(main.pc))
+            return *(terminal_=Lv2Result{{Stop::model_limit,0,main.pc,0}});
+        for(std::size_t i=0;i<t.filesz;++i)q.tls_image[i]=static_cast<std::uint8_t>(mem.read(t.va+i,1));
+        q.initialized=true;
+    }
+    std::uint64_t retired=0;
+    // Join must publish a result to memory that survives worker reaping.
+    const auto valid_join_out=[&](std::uint64_t a){
+        return mem.valid_output(a,8) &&
+            (a<Memory::worker_stack_begin || a>=std::uint64_t{Memory::worker_tls_base}+Memory::worker_tls_system+Memory::worker_tls_limit);
+    };
+    const auto complete_join=[&](){
+        if(q.child!=Child::exited || !valid_join_out(q.join_out) || !mem.free_worker_thread())return false;
+        mem.write(q.join_out,8,q.exit_value);main.gpr[3]=0;q.child=Child::reaped;q.main_wait=false;++q.stats.joins;
+        return true;
+    };
+    while(retired<budget){
+        const bool worker=q.child==Child::runnable && (q.main_wait || q.choose_worker);
+        Ppu& p=worker?q.worker:main;
+        if((q.main_wait && !worker) || (worker && (p.gpr[1]<Memory::worker_stack_begin ||
+           p.gpr[1]>Memory::worker_stack_end-16 || (p.gpr[1]&15))))
+            return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
+        auto trap=p.step(mem);retired+=trap.retired;
+        (worker?q.stats.worker_retired:q.stats.main_retired)+=trap.retired;
+        q.choose_worker=!worker;trap.retired=retired;
+        if(trap.reason==Stop::running)continue;
+        if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});
+        const auto fail=[&](Stop reason,std::uint64_t number=0){
+            trap.reason=reason;return *(terminal_=Lv2Result{trap,number});
+        };
+        if(const auto* imp=imports_.at_trap(trap.pc)){
+            ++import_calls_;trap.detail=imp->nid;
+            if(imp->initialize_tls() && !worker){
+                const auto& t=*tls_;
+                // Preserve template provenance even if code modifies the loaded
+                // template before the actual TLS initialization import.
+                for(std::size_t i=0;i<t.filesz;++i)if(mem.read(t.va+i,1)!=q.tls_image[i])
+                    return fail(Stop::model_limit);
+                if(const auto outcome=initialize_main_tls(p,mem);outcome!=Stop::running)return fail(outcome);
+                mem.clear(CellTls::data-Memory::worker_tls_system,Memory::worker_tls_system);
+                continue;
+            }
+            if(imp->kind()==PrxKind::thread_id){
+                if(!mem.valid_output(p.gpr[3],8))return fail(Stop::memory);
+                mem.write(p.gpr[3],8,worker?pair_worker_id:main_thread_id);p.gpr[3]=0;++q.stats.identities;
+                continue;
+            }
+            if(imp->library=="sysPrxForUser" && imp->nid==0x24a1ea07){
+                const auto out=p.gpr[3],desc=p.gpr[4],arg=p.gpr[5],prio=p.gpr[6],sz=p.gpr[7],flags=p.gpr[8],name=p.gpr[9];
+                const auto name_bytes=mem.data_prefix(name,64,false);
+                if(worker || !tls_ready_ || q.child!=Child::absent || prio!=1500 ||
+                   sz!=Memory::worker_stack_bytes || flags!=1 || !mem.valid_output(out,8) ||
+                   !desc || (desc&7) || mem.data_prefix(desc,8,false)!=8 || !name_bytes ||
+                   !mem.nul_within(name,name_bytes))return fail(Stop::model_limit);
+                const auto pc=mem.read(desc,4),toc=mem.read(desc+4,4);
+                if(!imports_.callback_target(pc) || (toc&3) || !q.initialized)return fail(Stop::model_limit);
+                if(!mem.map_worker_thread(std::span<const std::uint8_t>{q.tls_image.data(),tls_->filesz},tls_->memsz))
+                    return fail(Stop::model_limit);
+                q.worker=Ppu{};q.worker.pc=pc;q.worker.gpr[1]=Memory::worker_stack_end-0x70;
+                q.worker.gpr[2]=toc;q.worker.gpr[3]=arg;q.worker.gpr[13]=Memory::worker_tls_tp;
+                q.child=Child::runnable;mem.write(out,8,pair_worker_id);p.gpr[3]=0;++q.stats.creates;
+                continue;
+            }
+            // No lock, callback, event, file, timer or device semantics are
+            // silently inherited from the earlier single-context implementation.
+            return fail(Stop::unhandled_import);
+        }
+        const auto n=p.gpr[11];
+        if(worker && n==41){
+            q.exit_value=p.gpr[3];q.child=Child::exited;++q.stats.exits;
+            if(q.main_wait && !complete_join())return fail(Stop::model_limit,n);
+            continue;
+        }
+        if(!worker && n==44){
+            if(p.gpr[3]!=pair_worker_id || (q.child!=Child::runnable && q.child!=Child::exited) ||
+               !valid_join_out(p.gpr[4]))return fail(Stop::model_limit,n);
+            q.join_out=p.gpr[4];
+            if(q.child==Child::runnable){q.main_wait=true;++q.stats.blocked_joins;}
+            else if(!complete_join())return fail(Stop::model_limit,n);
+            continue;
+        }
+        if(!worker && n==3){
+            if(q.child!=Child::reaped)return fail(Stop::model_limit,n);
+            mem.close_user_pages();
+            trap.reason=Stop::guest_exit;
+            return *(terminal_=Lv2Result{trap,n,std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(p.gpr[3]))});
+        }
+        return fail(Stop::unhandled_syscall,n);
+    }
+    return {{Stop::budget,retired,main.pc,0}};
+}
 Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
+    if(thread_pair_)return run_thread_pair(ppu,memory,budget);
     // Pin the logical main thread before its first guest instruction (regardless of
     // which import it calls first). Merely polling with a zero budget cannot claim it.
     if (budget && !main_cpu_) { main_cpu_=&ppu; main_memory_=&memory; }
@@ -1505,23 +1627,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         if (const auto* imp=imports_.at_trap(trap.pc)) {
             ++import_calls_;
             if (tls_ && imp->initialize_tls()) {
-                const auto& t=*tls_;
-                // Only the original loader-validated main-thread template is
-                // supported. Reject mismatches before copying or changing r13.
-                if (tls_ready_ || ppu.gpr[13] || ppu.gpr[3]!=CellTls::thread ||
-                    ppu.gpr[4]!=t.va || ppu.gpr[5]!=t.filesz || ppu.gpr[6]!=t.memsz ||
-                    !t.memsz || t.filesz>t.memsz || t.memsz>CellTls::end-CellTls::data ||
-                    !memory.covers(CellTls::region,CellTls::end-CellTls::region) ||
-                    !memory.covers(t.va,t.filesz)) {
-                    trap.reason=Stop::model_limit; trap.detail=imp->nid; terminal_=Lv2Result{trap}; return *terminal_;
+                const auto outcome=initialize_main_tls(ppu,memory);
+                if(outcome!=Stop::running){
+                    trap.reason=outcome;
+                    if(outcome==Stop::model_limit)trap.detail=imp->nid;
+                    terminal_=Lv2Result{trap};return *terminal_;
                 }
-                // This profile models only the user TLS data, not a complete
-                // thread control block, mutex initialization or other PRX state.
-                if (!memory.copy_from(CellTls::data,memory,t.va,t.filesz)) {
-                    trap.reason=Stop::memory; terminal_=Lv2Result{trap}; return *terminal_;
-                }
-                memory.clear(CellTls::data+t.filesz,t.memsz-t.filesz);
-                ppu.gpr[13]=CellTls::tp; tls_ready_=true;
                 continue; // void import, no invented status in r3
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)

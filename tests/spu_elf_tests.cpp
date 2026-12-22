@@ -182,6 +182,68 @@ void gnu_name_note_profile() {
     REQUIRE(load_spu_elf(duplicate,mem).status==S::unsupported_section);
 }
 
+void legacy_fixed_name_profile() {
+    // Owned exact-layout note; the bytes are opaque (not a host/guest filename).
+    constexpr unsigned note=0x100, sh=0x140, ns=sh+40, len=52;
+    auto b=image(); b.resize(sh+80);
+    put(b,32,4,sh); put(b,46,2,40); put(b,48,2,2);
+    put(b,data_ph,4,4); put(b,data_ph+4,4,note); put(b,data_ph+8,4,0);
+    put(b,data_ph+16,4,len); put(b,data_ph+20,4,len); put(b,data_ph+24,4,4); put(b,data_ph+28,4,16);
+    put(b,ns+4,4,7); put(b,ns+16,4,note); put(b,ns+20,4,len); put(b,ns+32,4,16);
+    put(b,note,4,8); put(b,note+4,4,32); put(b,note+8,4,1);
+    constexpr char owner[]="SPUNAME";
+    for(unsigned i=0;i<sizeof(owner);++i)b[note+12+i]=owner[i];
+    for(unsigned i=0;i<32;++i)b[note+20+i]=static_cast<std::uint8_t>(0x20+i);
+    constexpr auto legacy=SpuElfNoteProfile::legacy_fixed32;
+    Memory untouched(Spu::local_size);
+    for(unsigned i=0;i<Spu::local_size;i+=4)untouched.write(i,4,0xdeadbeefu+i);
+    const auto same=[](Memory& a,Memory& z) {
+        for(unsigned i=0;i<Spu::local_size;i+=4) REQUIRE(a.read(i,4)==z.read(i,4));
+    };
+    auto strict=untouched;
+    REQUIRE(load_spu_elf(b,strict).status==S::unsupported_section);
+    same(strict,untouched);
+    auto accepted=untouched;
+    REQUIRE(load_spu_elf(b,accepted,legacy).entry==0x104);
+    auto expected=untouched;
+    expected.copy(0x100,std::span(b).subspan(0x90,0x10));
+    same(accepted,expected);
+    // Exact unaffected GNU profile is still accepted in opt-in mode.
+    auto ordinary=b;
+    put(ordinary,note+20+31,1,0); // descriptor bytes 0..30, trailing NUL
+    put(ordinary,data_ph+20,4,0);
+    auto gnu=untouched; REQUIRE(load_spu_elf(ordinary,gnu,legacy)); same(gnu,expected);
+    auto invalid=[&](unsigned pos,unsigned n,std::uint32_t val,S status) {
+        auto wrong=b;put(wrong,pos,n,val);
+        auto mem=untouched;
+        REQUIRE(load_spu_elf(wrong,mem,legacy).status==status);
+        same(mem,untouched);
+    };
+    for(auto offset:{0u,4u,8u})invalid(note+offset,4,0xffffffffu,S::unsupported_section);
+    invalid(note+12,1,0,S::unsupported_section);
+    for(auto val:{0u,0x1fu,0x7fu,0x80u,0xffu})invalid(note+27,1,val,S::unsupported_section);
+    invalid(note+51,1,0x1f,S::unsupported_section);
+    for(auto offset:{8u,12u,24u,28u,36u})invalid(ns+offset,4,1,S::unsupported_section);
+    invalid(ns+32,4,8,S::unsupported_section);
+    invalid(ns+20,4,len+4,S::unsupported_section);
+    invalid(ns+16,4,0xfffffff0u,S::unsupported_section);
+    invalid(data_ph,4,0,S::unsupported_section);
+    for(auto offset:{4u,8u,12u,16u,20u,24u,28u})
+        invalid(data_ph+offset,4,1,S::unsupported_program_header);
+    invalid(data_ph+20,4,0,S::unsupported_program_header); // no GNU memsz variant
+    invalid(code_ph+4,4,note,S::unsupported_program_header); // LOAD overlap
+    auto duplicate=b;duplicate.resize(sh+120);put(duplicate,48,2,3);
+    for(unsigned i=0;i<40;++i)duplicate[ns+40+i]=b[ns+i];
+    auto mem=untouched; REQUIRE(load_spu_elf(duplicate,mem,legacy).status==S::unsupported_section);
+    same(mem,untouched);
+    // Malformed/truncated section table and note bytes remain transactional.
+    for(unsigned n=note;n<b.size();++n){
+        auto truncated=untouched;
+        REQUIRE(!load_spu_elf(std::span(b).first(n),truncated,legacy));
+        same(truncated,untouched);
+    }
+}
+
 void spu_link_return_and_hint() {
     Spu spu;
     constexpr auto mask=Spu::local_size-1;
@@ -218,12 +280,13 @@ void spu_link_return_and_hint() {
 
 int main() {
     gnu_name_note_profile();
+    legacy_fixed_name_profile();
     spu_link_return_and_hint();
     load_program_data_and_zero_bss();
     reject_nonprofile_headers();
     reject_tail_before_mutating_earlier_segment();
     rejects_entry_outside_full_word_of_executable_file_bytes();
     section_table_is_optional_and_only_static_metadata_is_allowed();
-    std::cout << "7/7 SPU ELF and call/return cases passed\n";
+    std::cout << "8/8 SPU ELF and call/return cases passed\n";
 }
 

@@ -285,9 +285,12 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                     gpr[rt][i] = (a[i] << n) | ((n && i < 3) ? a[i+1] >> (32u-n) : 0u);
                 break;
             }
-            case 0x1fc: // rotqbyi: form a complete quad before committing an aliased RT
-                gpr[rt] = make_bytes([&](unsigned i) { return byte_at(gpr[ra], (i + rb) & 15u); });
+            case 0x1dc: // rotqby: low 4 bits of RB preferred word (IBM SPU ISA 1.2 p.131)
+            case 0x1fc: { // rotqbyi: form a complete quad before committing an aliased RT
+                const unsigned n = ((w >> 21) == 0x1dc ? gpr[rb][0] : rb) & 15u;
+                gpr[rt] = make_bytes([&](unsigned i) { return byte_at(gpr[ra], (i + n) & 15u); });
                 break;
+            }
             case 0x3c4: // mpy: multiply signed low halfwords, one result per word
                 for (unsigned i = 0; i != 4; ++i)
                     gpr[rt][i] = mpy_signed(gpr[ra][i], gpr[rb][i]);

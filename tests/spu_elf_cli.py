@@ -42,6 +42,31 @@ class SpuElfCliTests(unittest.TestCase):
         self.assertIn("unsupported program header or flags (index 1)", r.stderr)
         self.assertEqual(r.stdout, "")
 
+    def test_legacy_fixed32_note_opt_in_only(self):
+        image = bytearray(spu_image())
+        note, sh = len(image), 0x250
+        assert note == 0x210
+        image.extend(struct.pack(">III", 8, 32, 1) + b"SPUNAME\0" + b"0123456789ABCDEFGHIJKLMNOPQRSTUV")
+        image.extend(bytes(sh - len(image)))
+        image.extend(bytes(80))
+        struct.pack_into(">I", image, 32, sh)
+        struct.pack_into(">H", image, 44, 3)
+        struct.pack_into(">HHH", image, 46, 40, 2, 0)
+        struct.pack_into(">IIIIIIII", image, 116, 4, note, 0, 0, 52, 52, 4, 16)
+        struct.pack_into(">IIIIIIIIII", image, sh + 40, 0, 7, 0, 0, note, 52, 0, 0, 16, 0)
+        r = self.execute(image)
+        self.assertEqual((r.returncode, r.stdout, r.stderr.strip()),
+                         (1, "", "spu-elf: unsupported section type or attributes (index 1)"))
+        expected = self.execute(spu_image())
+        r = self.execute(image, "--spu-elf-legacy-name")
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual(r.returncode, 0)
+        image[note + 21] = 0xff
+        r = self.execute(image, "--spu-elf-legacy-name")
+        self.assertEqual((r.returncode, r.stdout, r.stderr.strip()),
+                         (1, "", "spu-elf: unsupported section type or attributes (index 1)"))
+
     def test_elf_cannot_be_executed_as_raw_guest_bytes(self):
         r = self.execute(spu_image(), mode="--spu")
         self.assertEqual(r.returncode, 1, r.stderr)

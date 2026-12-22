@@ -123,7 +123,8 @@ int usage() {
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
-              << "       cellseed --lv2-cell-thread FILE [budget] | --lv2-cell-page[-ramfs] FILE [budget] | --lv2-imports[-v1] FILE [budget] | --lv2 FILE [budget] | --lv2-v1 FILE [budget] | --spu-elf FILE [budget]\n";
+              << "       cellseed --lv2-cell-page-thread-pair FILE [budget] (opt-in one joinable worker, bounded TLS; no event/device queues)\n"
+              << "       cellseed --lv2-cell-thread FILE [budget] | --lv2-cell-page[-ramfs] FILE [budget] | --lv2-imports[-v1] FILE [budget] | --lv2 FILE [budget] | --lv2-v1 FILE [budget] | --spu-elf FILE [budget] | --spu-elf-legacy-name FILE [budget]\n";
     return 2;
 }
 
@@ -308,7 +309,8 @@ int main(int argc, char** argv) {
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
         const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
-        const bool default_page=gcm_first_segment || page_event_flags || command=="--lv2-cell-page" || page_ramfs;
+        const bool thread_pair=command=="--lv2-cell-page-thread-pair";
+        const bool default_page=thread_pair || gcm_first_segment || page_event_flags || command=="--lv2-cell-page" || page_ramfs;
         const bool ramfs=command=="--lv2-ramfs" || page_ramfs;
         const bool cell_thread=default_page || command=="--lv2-cell-thread";
         const bool imported=cell_thread || command=="--lv2-imports" || command=="--lv2-imports-v1";
@@ -331,6 +333,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
+                if(thread_pair && !process.enable_thread_pair()){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
                 if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
@@ -375,7 +378,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     std::cout << "prx.imports=" << process.imports().count()
-                              << " supported=" << process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry,sysutil_pending,flip_waiting,flip_append) << '\n';
+                              << " supported=" << (thread_pair?process.imports().thread_pair_known_count():process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry,sysutil_pending,flip_waiting,flip_append)) << '\n';
                 }
                 auto r = process.run(ppu, mem, budget);
                 auto total = r.cpu.retired;
@@ -391,6 +394,13 @@ int main(int argc, char** argv) {
                 }
                 r.cpu.retired = total;
                 print(r.cpu);
+                if(const auto* st=process.thread_pair_stats()) {
+                    std::cout<<"lv2.thread_pair main="<<st->main_retired<<" worker="<<st->worker_retired
+                             <<" creates="<<st->creates<<" joins="<<st->joins<<" blocked_joins="<<st->blocked_joins
+                             <<" exits="<<st->exits<<" identities="<<st->identities
+                             <<" worker_live="<<process.thread_pair_worker_live()
+                             <<" main_waiting="<<process.thread_pair_main_waiting()<<'\n';
+                }
                 if(rsx_mapped_fifo || gcm_first_segment) {
                     const auto& s=process.rsx_fifo_stats();
                     std::cout<<"rsx.mapped_fifo maps="<<s.maps<<" unmaps="<<s.unmaps<<" resets="<<s.resets
@@ -603,10 +613,11 @@ int main(int argc, char** argv) {
             std::cout << "ppu.r3=" << ppu.gpr[3] << '\n';
             return r.reason == Stop::syscall ? 0 : 1;
         }
-        if (command == "--spu-elf") {
+        if (command == "--spu-elf" || command == "--spu-elf-legacy-name") {
             const auto data = read_file(input_path(argv[2]), 4 * 1024 * 1024);
             Spu spu;
-            const auto elf = load_spu_elf(data, spu.local);
+            const auto elf = load_spu_elf(data, spu.local, command == "--spu-elf-legacy-name"
+                ? SpuElfNoteProfile::legacy_fixed32 : SpuElfNoteProfile::strict);
             if (!elf) {
                 std::cerr << "spu-elf: " << name(elf.status);
                 if (elf.index) std::cerr << " (index " << *elf.index << ')';

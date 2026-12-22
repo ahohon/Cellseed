@@ -38,7 +38,8 @@ def main():
     expect=('entry=0xd0 CWD_address=0x3cdb0 prefix=51\n'
             'CWD real mask=000102031415161718191a1b1c1d1e1f state=exact local_store=unchanged\n'
             'stop=unsupported-instruction pc=0x1b0 opcode=0x3b810102 retired=72')
-    if r.returncode or r.stderr or r.stdout.strip()!=expect:
+    boundary=expect.replace('stop=unsupported-instruction pc=0x1b0', 'boundary pc=0x1b0')
+    if r.returncode or r.stderr or r.stdout.strip() not in (expect,boundary):
         raise ValueError('candidate diagnostic changed: '+r.stderr+r.stdout)
     print('candidate '+r.stdout.strip().replace('\n','; '))
     negative=run([observer,elf,'--bad-oracle'])

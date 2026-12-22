@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.46
+
+- Three actual original graphics prefixes write 2,269 cumulative lit guest VRAM pixels; stops at next smooth LINE_LOOP. No full frame or flip.
+- Separate original LINE_LOOP CPU/Vulkan and depth exact reference; 1,174 lit pixels.
+- Explicit production PPU one-worker profile, bounded TLS and real join/exit; 203 retired instructions in the owned fixture, no general event queues.
+- Opt-in legacy fixed32 SPUNAME ELF note; ROTQBY. Original public SPU ALU/FPU natural stop at 127/40 instructions, neither completes.
+- Integrated Linux Release, targeted ASan/UBSan, five Vulkan/CPU references, 301/301 Linux QA, Windows cross-build and archive verification passed. Native Windows QA and GitHub CI pending.
+
 ## 0.45
 
 - First two successful real original homebrew FIFO prefixes write cumulative 184 pixels into guest VRAM; GET advances only at validated draw end, next mode4 remains unsupported. No flip or full frame.
 - Separate exact original wide LINE_STRIP CPU/Vulkan reference, 2,085 lit pixels and independent depth oracle.
 - Standalone two-context worker TLS/BSS isolation and guarded 4 KiB NX stack, actual join/exit/reap; production thread service still unsupported.
 - Eight precise SPU generate-control instructions and original public SPU ALU read-only PT_LOAD diagnostic progress to ROTQBY; default CLI note validation unchanged.
-- Integrated Linux Release, targeted ASan/UBSan, four reference Vulkan diagnostics, 281/281 standalone Linux QA, 12,976,780 original draw-prefix checks and package tests passed. Windows x64 cross-build and native Windows QA pending.
+- Integrated Linux/ASan/UBSan, 281/281 Linux/native Windows QA and original native observer passed. Both GitHub Actions passed at `cec8f7d`.
 
 ## 0.44
 

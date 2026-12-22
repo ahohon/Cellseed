@@ -75,11 +75,11 @@ struct HeadlessFlipState {
     std::array<std::uint8_t,64*64*4> front_pixels{};
     std::uint64_t submitted=0,completed=0;
 };
-// Separate host-only incremental puller: at most two fully validated
+// Separate host-only incremental puller: at most three fully validated
 // draw scopes, each with its own atomic A/Z and GET/REF commit.
 struct RsxDrawPrefixState {
     std::uint32_t committed=0;
-    std::array<std::uint32_t,2> end{},mode{};
+    std::array<std::uint32_t,3> end{},mode{};
 };
 struct FlipAppendState {
     std::uint64_t commands=0;
@@ -166,6 +166,9 @@ struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
     std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0,cancels=0;
 };
+struct PpuThreadPairStats {
+    std::uint64_t main_retired=0,worker_retired=0,creates=0,joins=0,blocked_joins=0,exits=0,identities=0;
+};
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
     std::uint64_t syscall = 0; // original r11 for exit or unhandled syscall
@@ -229,7 +232,7 @@ private:
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
-    RsxPointRenderer prefix_line_renderer_=nullptr;
+    RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr;
     std::optional<RsxDrawPrefixState> rsx_draw_prefix_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
@@ -264,6 +267,20 @@ private:
     PrxImports imports_;
     std::uint64_t import_calls_=0, libc_bytes_=0;
     [[nodiscard]] Stop dispatch_import(PrxKind kind, Ppu& ppu, Memory& memory) noexcept;
+    // Distinct opt-in scheduler. Never combine with the legacy single-context
+    // wait/lock/device profiles; admitted CPUs share only the guest process.
+    struct PpuThreadPair {
+        enum class Child { absent,runnable,exited,reaped } child=Child::absent;
+        Ppu worker{};
+        std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
+        std::uint64_t join_out=0,exit_value=0;
+        bool main_wait=false,choose_worker=false,initialized=false;
+        PpuThreadPairStats stats{};
+    };
+    static constexpr std::uint64_t pair_worker_id=0x1000002;
+    std::optional<PpuThreadPair> thread_pair_;
+    [[nodiscard]] Lv2Result run_thread_pair(Ppu&,Memory&,std::uint64_t);
+    [[nodiscard]] Stop initialize_main_tls(Ppu&,Memory&) noexcept;
     std::optional<CellTls> tls_;
     bool tls_ready_=false;
     std::optional<Lv2Result> terminal_;
@@ -272,10 +289,25 @@ private:
 public:
     explicit Lv2Process(std::optional<CellTls> tls={}) : tls_(tls) {}
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
+    [[nodiscard]] bool enable_thread_pair() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
+           tls_->filesz>tls_->memsz || event_flags_enabled_ || ram_output_ || tty_large_capture_ || rsx_resources_)return false;
+        thread_pair_.emplace();return true;
+    }
+    [[nodiscard]] const PpuThreadPairStats* thread_pair_stats() const noexcept {
+        return thread_pair_?&thread_pair_->stats:nullptr;
+    }
+    [[nodiscard]] bool thread_pair_worker_live() const noexcept {
+        return thread_pair_ && (thread_pair_->child==PpuThreadPair::Child::runnable ||
+                                thread_pair_->child==PpuThreadPair::Child::exited);
+    }
+    [[nodiscard]] bool thread_pair_main_waiting() const noexcept {
+        return thread_pair_ && thread_pair_->main_wait;
+    }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
     bool enable_event_flags(bool immediate=false,bool timed=false,bool cancel=false) noexcept {
-        if(main_cpu_ || event_flags_enabled_ || (timed && !immediate) || (cancel && !timed))return false;
+        if(main_cpu_ || thread_pair_ || event_flags_enabled_ || (timed && !immediate) || (cancel && !timed))return false;
         event_flags_enabled_=true;event_flag_immediate_=immediate;event_flag_timed_=timed;event_flag_cancel_=cancel;return true;
     }
     [[nodiscard]] const EventFlagStats& event_flag_stats() const noexcept {return event_flag_stats_;}
@@ -283,22 +315,22 @@ public:
         return {event_flags_.data(),event_flag_count_};
     }
     bool enable_large_tty(){
-        if(main_cpu_ || tty_large_capture_)return false;
+        if(main_cpu_ || thread_pair_ || tty_large_capture_)return false;
         tty_large_capture_=std::make_unique<TtyByte[]>(tty_large_capture_limit);return true;
     }
     [[nodiscard]] std::size_t tty_capacity() const noexcept {
         return tty_large_capture_?tty_large_capture_limit:tty_capture_limit;
     }
     bool enable_ram_output(){
-        if(main_cpu_ || ram_output_)return false;
+        if(main_cpu_ || thread_pair_ || ram_output_)return false;
         ram_output_=std::make_unique<RamOutput>();return true;
     }
     bool enable_rsx_resources() noexcept {
-        if(main_cpu_ || rsx_resources_)return false;
+        if(main_cpu_ || thread_pair_ || rsx_resources_)return false;
         rsx_resources_=true;return true;
     }
     bool enable_rsx_idle_context() noexcept {
-        if(main_cpu_ || rsx_resources_)return false;
+        if(main_cpu_ || thread_pair_ || rsx_resources_)return false;
         rsx_resources_=true;rsx_idle_context_=true;return true;
     }
     bool enable_rsx_mapped_fifo() noexcept {
@@ -385,11 +417,11 @@ public:
     }
     [[nodiscard]] bool latch_headless_flip(Memory&) noexcept;
     [[nodiscard]] const auto& headless_flip() const noexcept {return headless_flip_;}
-    // Separate profile for the two independently validated original-sized
-    // POINTS and stippled LINES reference adapters. No headless flip.
-    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines) noexcept {
+    // Separate profile for independently validated original-sized POINTS,
+    // stippled LINES and optional wide LINE_STRIP. No headless flip.
+    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines,RsxPointRenderer strip=nullptr) noexcept {
         if(!points || !lines || !enable_rsx_point_bridge(points))return false;
-        prefix_line_renderer_=lines;rsx_draw_prefix_.emplace();return true;
+        prefix_line_renderer_=lines;prefix_strip_renderer_=strip;rsx_draw_prefix_.emplace();return true;
     }
     [[nodiscard]] const auto& rsx_draw_prefix() const noexcept {return rsx_draw_prefix_;}
     [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}

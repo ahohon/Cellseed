@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.45 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.46 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.46
+
+- The next actual wide LINE_STRIP now commits in the original guest's A/Z buffer: 2,269 cumulative lit pixels, three committed prefixes, GET 0x12b0, PUT 0x1554, REF unchanged. The optional host-side observer checks all color/depth words and refusal preservation, 24,077,364 checks. Stops before smooth LINE_LOOP, no frame or flip.
+- Separate isolated smooth LINE_LOOP scope: 921,600 exact CPU/Vulkan RGBA pixels and independent depth oracle; 1,174 lit pixels and eight rejected mutations. Physical RSX coverage equivalence is not established.
+- Opt-in production Lv2Process one-worker PPU thread pair with bounded TLS, real guest worker identity, blocking join, exit and stack lifetime. Owned fixture: 203 retired instructions (main 117, worker 86), guest exit 0. Default profiles remain unchanged, no event-flag queues or general scheduling support.
+- Explicit opt-in legacy fixed32 SPUNAME note profile, strict default preserved; ROTQBY supported with 1,280 full-state checks. Pinned original public SPU ALU and FPU reach 127 and 40 instructions respectively before natural unsupported stops; they do not finish. External binaries are not shipped.
+- Integrated Linux Release, targeted ASan/UBSan, five independent Vulkan/CPU reference targets, the original three-prefix observer, 301/301 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA and GitHub CI pending; no game frame or measured gameplay FPS.
+
 ## New in 0.45
 
 - A separate host-installed bounded prefix renderer now consumes two real draw commands from the unchanged public graphics homebrew: POINTS and stippled LINES, 100 then 184 cumulative lit pixels in the original guest A/Z buffer at 1280×720. GET advances from 0x1000 to 0x1238 then 0x1278, PUT remains 0x1554, REF remains all ones. The next unsupported BEGIN_END mode 4 stops after 18,575 guest instructions; there is no complete frame or flip. Each accepted prefix has an independent complete color/depth oracle, later rejected work preserves completed prefixes, and the previous whole-batch atomicity is retained. The physical RSX rasterization tie convention is not established.
 - The next actual wide LINE_STRIP scope separately matches Vulkan for 921,600/921,600 color pixels and a complete independent CPU depth oracle: 2,085 lit pixels. This scope is not yet accepted by the live original prefix path.
 - Standalone verified thread-pair scheduler with two genuine PPU TLS data/BSS instances and guard-protected 4 KiB worker stack. Both contexts execute 120 instructions total; raw exit/join and worker cleanup verified across slice sizes. Parent TLS/BSS remains isolated. The production LV2 thread-create path is still unsupported; the TCB system area is deliberately incomplete.
 - Eight SPU generate-control instructions (CBD/CBX, CHD/CHX, CWD/CWX, CDD/CDX), 27,713 independent state cases. Read-only PT_LOAD observer from the unchanged public SPU ALU ELF advances from CWD at 51 instructions to ROTQBY after 72; control vector and all local-store bytes checked. The default CLI still rejects the original ELF's non-terminated SPUNAME note; no original CLI compatibility claim.
-- Integrated Linux Release, targeted ASan/UBSan, four independent Vulkan/CPU reference targets, the original draw-prefix observer (12,976,780 checks), 281/281 standalone Linux QA and deterministic package tests passed. Windows x64 cross-build and native Windows QA are pending; no game frame or measured gameplay FPS.
+- Integrated Linux Release, targeted ASan/UBSan, four independent Vulkan/CPU reference targets, 281/281 Linux and native Windows QA passed. Native Windows original observer: 12,976,780 checks, exit 0. Both GitHub Actions passed at `cec8f7d`. No game frame or measured gameplay FPS.
 
 ## New in 0.44
 

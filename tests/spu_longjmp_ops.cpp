@@ -44,6 +44,43 @@ int main(){
         s.gpr[127]=pack(bytes);run(s,rr(0x1fc,dst,127,i7));
         CHECK(s.gpr[dst]==pack(rotated));
     }
+    // Register-count rotation: independent byte-array oracle, all counts,
+    // unrelated high and lane bits, all source/destination alias patterns.
+    unsigned rotate_cases=0;
+    Spu seed;seed.local=Memory(64);
+    for(unsigned i=0;i<64;i+=4)seed.local.write(i,4,0xdeadbeefu+i);
+    for(unsigned n=0;n<128;++n)for(unsigned j=0;j<4;++j)
+        seed.gpr[n][j]=0x12345678u*n+0x9abcdef0u*j;
+    seed.gpr[7]={0x0f07,0x3f07,0x3f07,0x0f07};
+    run(seed,0x77400380u); // FSCRWR
+    CHECK(seed.floating_status()==seed.gpr[7]);
+    for(unsigned count=0;count<16;++count)for(unsigned salt=0;salt<16;++salt)
+        for(unsigned alias=0;alias<5;++alias){
+            auto initial=seed;
+            unsigned a=76,b=77,dst=3;
+            if(alias==1)dst=a;
+            if(alias==2)dst=b;
+            if(alias==3)b=a;
+            if(alias==4)b=dst=a;
+            initial.gpr[b]={((salt*0x12345670u) | count),~count,salt+7,count^9};
+            auto old=initial.gpr;
+            auto oracle=bytes;
+            for(unsigned k=0;k<16;++k)
+                oracle[k]=static_cast<std::uint8_t>(old[a][k/4]>>(24-8*(k%4)));
+            std::rotate(oracle.begin(),oracle.begin()+count,oracle.end());
+            old[dst]=pack(oracle);
+            const auto code=rr(0x1dc,dst,a,b);
+            initial.pc=0;initial.local.write(0,4,code);
+            for(bool single:{false,true}){
+                auto m=initial;
+                const auto res=single?m.step():m.run(1);
+                CHECK(res.reason==(single?Stop::running:Stop::budget)&&res.retired==1&&m.pc==4);
+                CHECK(m.gpr==old && m.floating_status()==initial.floating_status());
+                for(unsigned pos=0;pos<64;pos+=4)CHECK(m.local.read(pos,4)==initial.local.read(pos,4));
+            }
+            ++rotate_cases;
+        }
+    std::cout<<"SPU ROTQBY: "<<rotate_cases<<" full-state cases passed (step/run, all counts, aliases)\n";
     for(unsigned mask=0;mask<=0xffff;++mask){
         run(s,0x32800000u|(mask<<7)|3u);
         // Reconstruct the mask in architectural (MSB byte first) order.
@@ -55,8 +92,8 @@ int main(){
         }
         CHECK(recovered==mask);
     }
-    // Neighbouring nonimplemented opcode (register-count ROTQBY) must not be accepted.
-    s.pc=0;s.local.write(0,4,rr(0x1dc,3,76,77));auto before=s.gpr;
+    // Neighbouring nonimplemented opcode (bit-shift-count ROTQBYBI) must not be accepted.
+    s.pc=0;s.local.write(0,4,rr(0x1cc,3,76,77));auto before=s.gpr;
     auto r=s.step();CHECK(r.reason==Stop::unsupported && !r.retired && s.pc==0 && s.gpr==before);
     std::cout<<"SPU six-op regression: all FSMBI masks, all I7/I10 fields, aliases and overflow passed\n";
 }

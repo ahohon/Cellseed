@@ -1288,6 +1288,8 @@ $(BUILD)/spu_controls_045_tests: tests/spu_controls_045_tests.cpp $(OBJ) | $(BUI
 
 $(BUILD)/inspect_public_spu_controls_045: tools/inspect_public_spu_controls_045.cpp $(OBJ) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_legacy_046: tools/inspect_public_spu_legacy_046.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
 
 
 $(BUILD)/inspect_ppu_thread_tls: tools/inspect_ppu_thread_tls.cpp $(OBJ) | $(BUILD)
@@ -1299,3 +1301,17 @@ test: test-ppu-thread-tls
 test-ppu-thread-tls: $(BUILD)/inspect_ppu_thread_tls $(BUILD)/ppu_worker_memory_tests
 	$(BUILD)/ppu_worker_memory_tests
 	$(PYTHON) tests/test_ppu_thread_tls.py $(BUILD)/inspect_ppu_thread_tls -v
+
+# Third prefix oracle uses independent Vulkan actual guest-input raw RGBA,
+# not the renderer under test. Reference artifact is external; hash checked.
+.PHONY: test-public-draw-prefix-three
+test-public-draw-prefix-three: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b"; assert hashlib.sha256(open(sys.argv[2],"rb").read()).hexdigest()=="bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401"' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)"
+
+.PHONY: test-lv2-thread-pair
+test: test-lv2-thread-pair
+$(BUILD)/lv2_thread_pair_tests: tests/lv2_thread_pair_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-thread-pair: $(APP) $(BUILD)/lv2_thread_pair_tests
+	$(PYTHON) -B tests/test_lv2_thread_pair.py $(APP) $(BUILD)/lv2_thread_pair_tests

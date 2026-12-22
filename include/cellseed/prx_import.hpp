@@ -55,6 +55,7 @@ public:
     [[nodiscard]] const PrxImport* at_trap(std::uint64_t pc) const noexcept;
     [[nodiscard]] std::size_t count() const noexcept { return entries_.size(); }
     [[nodiscard]] std::size_t known_count(bool cell_thread=false,bool gcm_first_segment=false,bool virtual_video=false,bool display_setup=false,bool sysutil_registry=false,bool sysutil_poll=false,bool flip_waiting=false,bool flip_append=false) const noexcept;
+    [[nodiscard]] std::size_t thread_pair_known_count() const noexcept;
     [[nodiscard]] std::uint32_t producer_sdk() const noexcept {return producer_sdk_;}
     // Reserved arena is disjoint from all validated ELF segments.
     [[nodiscard]] std::optional<std::uint32_t> spare_slot() const noexcept {

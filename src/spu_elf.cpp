@@ -36,7 +36,7 @@ std::string_view name(SpuElfStatus status) {
     return "unknown";
 }
 
-SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local) {
+SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local, SpuElfNoteProfile profile) {
     using S = SpuElfStatus;
     if (file.size() < ehsize || file[0] != 0x7f || file[1] != 'E' || file[2] != 'L' || file[3] != 'F') {
         return {S::not_elf};
@@ -64,9 +64,9 @@ SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local) {
     const auto shstrndx = be(50, 2);
     // GNU spu-ld emits a non-allocated name record even for static executables.
     // Accept its single known, bounded representation; never interpret its descriptor as a path.
-    struct NameNote { unsigned index; std::uint32_t off, size; };
+    struct NameNote { unsigned index; std::uint32_t off, size; bool legacy; };
     std::optional<NameNote> section_note;
-    const auto valid_name = [&](std::size_t off, std::uint32_t size) {
+    const auto valid_name = [&](std::size_t off, std::uint32_t size, bool& legacy) {
         if (size < 24 || !fits(off, size, file.size())) return false;
         const auto n = be(off + 4, 4);
         if (be(off, 4) != 8 || be(off + 8, 4) != 1 || n < 2 || n > 4096 ||
@@ -74,6 +74,14 @@ SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local) {
         constexpr char owner[] = "SPUNAME"; // including its terminating zero
         for (unsigned k = 0; k < sizeof(owner); ++k) {
             if (file[off + 12 + k] != static_cast<std::uint8_t>(owner[k])) return false;
+        }
+        // Observed historical variant: exact fixed 32 printable ASCII bytes,
+        // no NUL, no path semantics, only in explicitly selected legacy profile.
+        if (profile == SpuElfNoteProfile::legacy_fixed32 && n == 32 && size == 52 &&
+            std::all_of(file.subspan(off + 20, n).begin(), file.subspan(off + 20, n).end(),
+                        [](std::uint8_t b) { return b >= 0x20 && b <= 0x7e; })) {
+            legacy = true;
+            return true;
         }
         for (unsigned k = 0; k < n - 1; ++k) if (!file[off + 20 + k]) return false;
         // Final string terminator and any padding must all be zero.
@@ -91,11 +99,20 @@ SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local) {
             const auto flags = be(offset + 8, 4);
             if (type == 7) { // SHT_NOTE: require an exact matching, non-loadable PT_NOTE below
                 const auto off = be(offset + 16, 4), size = be(offset + 20, 4);
+                bool legacy = false;
                 if (section_note || flags != 0 || be(offset + 12, 4) != 0 ||
                     be(offset + 24, 4) != 0 || be(offset + 28, 4) != 0 || be(offset + 36, 4) != 0 ||
-                    be(offset + 32, 4) != 16 || (off & 15u) || !valid_name(off, size))
+                    be(offset + 32, 4) != 16 || (off & 15u) || !valid_name(off, size, legacy))
                     return {S::unsupported_section, 0, i};
-                section_note = NameNote{i, off, size};
+                if (legacy) {
+                    const auto overlap = [&](std::uint64_t begin, std::uint64_t length) {
+                        return off < begin + length && begin < std::uint64_t{off} + size;
+                    };
+                    if (overlap(0, ehsize) || overlap(phoff, std::uint64_t{phnum} * phentsize) ||
+                        overlap(shoff, std::uint64_t{shnum} * shentsize))
+                        return {S::unsupported_section, 0, i};
+                }
+                section_note = NameNote{i, off, size, legacy};
                 continue;
             }
             // Section metadata is never loaded; other special types remain unsupported.
@@ -120,7 +137,7 @@ SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local) {
         if (type == 4) { // PT_NOTE, not a local-store segment
             if (saw_program_note || !section_note || section_note->off != be(p + 4, 4) ||
                 section_note->size != be(p + 16, 4) || be(p + 8, 4) || be(p + 12, 4) ||
-                be(p + 20, 4) != 0 || flags != 4 || be(p + 28, 4) != 16)
+                be(p + 20, 4) != (section_note->legacy ? section_note->size : 0u) || flags != 4 || be(p + 28, 4) != 16)
                 return {S::unsupported_program_header, 0, i};
             saw_program_note = true;
             continue;

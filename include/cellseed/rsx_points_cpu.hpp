@@ -14,4 +14,8 @@ bool render_rsx_stippled_horizontal_lines(const RsxPointDraw&,std::span<std::uin
 // installed in the live consumer or a general line backend.
 bool render_rsx_wide_line_strip(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                                std::span<std::uint8_t> depth_be) noexcept;
+// Optional bounded original width-one smooth LINE_LOOP host reference.
+// Zero guest alpha only; no generalized smooth coverage policy.
+bool render_rsx_smooth_line_loop(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                                std::span<std::uint8_t> depth_be) noexcept;
 }

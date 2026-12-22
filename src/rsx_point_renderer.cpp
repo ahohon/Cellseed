@@ -42,7 +42,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -52,13 +52,17 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         // Do not change the original owned small-target subpixel guard.
         const bool lines=topology==PrivateTopology::stippled_horizontal_lines;
         const bool strip=topology==PrivateTopology::wide_line_strip;
+        const bool loop=topology==PrivateTopology::smooth_line_loop;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
                          s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==4&&
                          (lines?d.first==4&&d.primitive.point_size==bits(1):
-                          strip?d.first==8&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
+                          strip?d.first==8&&d.primitive.point_size==bits(1):
+                          loop?d.first==12&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
         if(strip&&(!large||d.primitive.line_width!=40||d.primitive.line_stipple!=0))return false;
+        if(loop&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
+                  d.primitive.line_smooth!=1))return false;
         if(!d.count||d.count>4||d.first>0xffffffu||d.count>0x1000000u-d.first||
            !s.complete||!s.width||!s.height||(!large&&(s.width>64||s.height>64))||
            s.target!=1||s.window_offset!=0||
@@ -70,7 +74,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
            r.viewport_horizontal!=(s.width<<16)||r.viewport_vertical!=(s.height<<16)||
            r.clip_min!=0||r.clip_max!=0x3f800000u||r.depth_test!=1||r.depth_func!=0x201||
            d.clear.depth_mask!=1||!d.primitive.point_size||
-           d.primitive.line_smooth.value_or(0)||(!lines&&d.primitive.line_stipple.value_or(0))||
+           (!loop&&d.primitive.line_smooth.value_or(0))||(!lines&&d.primitive.line_stipple.value_or(0))||
            d.primitive.polygon_smooth.value_or(0)||d.primitive.polygon_stipple.value_or(0))return false;
         for(unsigned i=0;i<5;++i){
             if(s.dma[i]!=0xfeed0000u||!s.offset[i]||!s.pitch[i]||
@@ -170,7 +174,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 const auto ix=std::round(px),iy=std::round(py);
                 if(std::abs(px-ix)>=1.0/512||std::abs(py-iy)>=1.0/512||
                    !(ix>=3&&ix<=s.width-2&&iy>=3&&iy<=s.height-2))return false;
-                center_x=static_cast<int>(ix)-(lines||strip?0:1);center_y=static_cast<int>(iy)-(strip?0:1);
+                center_x=static_cast<int>(ix)-(lines||strip||loop?0:1);center_y=static_cast<int>(iy)-(strip||loop?0:1);
             }else{
                 // Preserve exact half-integer owned-fixture centers.
                 if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
@@ -178,6 +182,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             }
             unsigned rgba[4]{};
             for(unsigned j=0;j<4;++j)if(!byte_lane(f32(out[1].bits[j]),rgba[j]))return false;
+            if(loop&&rgba[3]!=0)return false; // no approximation of nonzero AA coverage alpha
             points[i]={center_x,center_y,
                        (rgba[3]<<24)|(rgba[0]<<16)|(rgba[1]<<8)|rgba[2]};
         }
@@ -235,6 +240,43 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             }
             if(strip_samples.size()!=2120)return false;
         }
+        // The original smooth loop's four directed segments use exactly
+        // the pinned host width-one AA geometry: .5px axial extension
+        // and 1px perpendicular half-width. Source alpha is zero, so
+        // coverage modulation preserves zero; nonzero alpha is refused.
+        // Precompute all samples before touching either private target.
+        std::vector<Point> loop_samples;
+        if(loop){
+            const int dxs[]={128,-128,128,-128},dys[]={0,-108,0,108};
+            loop_samples.reserve(1192);
+            for(unsigned i=0;i<4;++i){
+                const auto a=points[i],b=points[(i+1)%4];
+                const int dx=b.x-a.x,dy=b.y-a.y;
+                if(dx!=dxs[i]||dy!=dys[i])return false;
+                const int L2=dx*dx+dy*dy,D=2*L2;
+                const double L=std::sqrt(double(L2));
+                for(int y=std::min(a.y,b.y)-2;y<=std::max(a.y,b.y)+2;++y)
+                    for(int x=std::min(a.x,b.x)-2;x<=std::max(a.x,b.x)+2;++x){
+                        const int X=2*x+1-2*a.x,Y=2*y+1-2*a.y;
+                        const int dot=X*dx+Y*dy,cross=X*dy-Y*dx;
+                        // Along interval [-.5,L+.5), nearest horizontal
+                        // endpoint tie left-inclusive; diagonal has no tie.
+                        if(double(dot)<-L||double(dot)>=double(D)+L||
+                           std::int64_t(cross)*cross>=4*L2)continue;
+                        if(loop_samples.size()>=1192)return false;
+                        const double t=(double(dot)/(2*L)+.5)/(L+1);
+                        std::uint32_t argb=0;
+                        for(unsigned shift=0;shift<32;shift+=8){
+                            const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u;
+                            const double real=(1-t)*av+t*bv;
+                            if(real<0||real>255||std::abs(real-std::floor(real)-.5)<1e-8)return false;
+                            argb|=static_cast<std::uint32_t>(std::floor(real+.5))<<shift;
+                        }
+                        loop_samples.push_back({x,y,argb});
+                    }
+            }
+            if(loop_samples.size()!=1192)return false;
+        }
         // Every input/profile check has now passed. No operation below
         // allocates, throws or touches real guest memory; caller still owns
         // private work buffers and decides if the entire FIFO can commit.
@@ -269,6 +311,8 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             }
         }else if(strip){
             for(const auto sample:strip_samples)paint(sample.x,sample.y,sample.argb);
+        }else if(loop){
+            for(const auto sample:loop_samples)paint(sample.x,sample.y,sample.argb);
         }else for(unsigned i=0;i<d.count;++i){
             const auto q=points[i];
             for(int y=std::max(q.y-radius,static_cast<int>(sy));y<=std::min(q.y+radius,static_cast<int>(sy+sh-1));++y)
@@ -290,5 +334,9 @@ bool render_rsx_stippled_horizontal_lines(const RsxPointDraw& d,std::span<std::u
 bool render_rsx_wide_line_strip(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                                std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::wide_line_strip);
+}
+bool render_rsx_smooth_line_loop(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                                std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::smooth_line_loop);
 }
 }

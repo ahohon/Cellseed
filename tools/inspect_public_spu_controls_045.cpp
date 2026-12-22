@@ -70,9 +70,9 @@ int main(int argc,char** argv)try{
     std::cout<<"CWD real mask=";
     for(auto byte:ctrl)std::cout<<std::hex<<std::setw(2)<<std::setfill('0')<<unsigned(byte);
     std::cout<<std::dec<<" state=exact local_store=unchanged\n";
-    const auto next=spu.run(21);
-    if(next.reason!=Stop::unsupported||next.retired!=20||next.pc!=0x1b0||next.opcode!=0x3b810102)
-        throw std::runtime_error("next natural stop changed");
-    std::cout<<"stop=unsupported-instruction pc=0x1b0 opcode=0x3b810102 retired=72\n";
+    const auto next=spu.run(20);
+    if(next.reason!=Stop::budget||next.retired!=20||next.pc!=0x1b0||spu.local.read(0x1b0,4)!=0x3b810102)
+        throw std::runtime_error("next natural boundary changed");
+    std::cout<<"boundary pc=0x1b0 opcode=0x3b810102 retired=72\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

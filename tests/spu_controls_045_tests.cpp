@@ -73,7 +73,7 @@ int main()try{
             check(p,rr(0x1d4u+width,127,127,127),127,oracle(width,(2*x)%16));
         }
     }
-    // Still-unsupported neighbour 0x1dc (ROTQBY) is not accepted.
-    check(seed,rr(0x1dc,3,4,5),3,seed.gpr[3],true);
+    // Still-unsupported neighbour 0x1cc (ROTQBYBI) is not accepted.
+    check(seed,rr(0x1cc,3,4,5),3,seed.gpr[3],true);
     std::cout<<"SPU insertion controls: "<<cases<<" cases passed (all I7, addresses, aliases, full state)\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
