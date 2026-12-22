@@ -3,7 +3,7 @@
 ## 0.34
 
 - Added bounded transactional raster state, eight VMX rounding/conversion operations, and independent actual-input triangle topology probes.
-- Integrated Linux Release, targeted ASan/UBSan and 117/117 standalone Linux QA passed.
+- Integrated Linux Release, targeted ASan/UBSan and 117/117 standalone QA on Linux and native Windows passed. Both GitHub Actions workflows passed at release commit `e462ea4`.
 - Add the missing MSYS2 diffutils tool required by the scheduler byte-comparison test.
 - The full guest framebuffer and flip remain unsupported.
 

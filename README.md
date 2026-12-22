@@ -18,7 +18,7 @@
 - Eight additional VMX floating-point rounding/conversion operations, including VRFIN, with 65,540 independently checked states. Hardware estimate instructions remain unsupported.
 - Standalone Vulkan probes of three more actual public-homebrew draw scopes: TRIANGLES, TRIANGLE_STRIP and TRIANGLE_FAN. The probes use 24 original guest vertices, actual shaders and guest runtime constants, independently validating 2,764,800 bounded pixels and 74,780 strict-nearest interior pixels. Together with POINTS, four of 14 scopes are independently rendered under documented assumptions, not as one integrated guest framebuffer.
 
-The integrated 0.34 Linux release and targeted ASan/UBSan tests passed. Standalone Linux QA passed 117/117 cases. The previous 0.32 build passed 103/103 QA on native Windows. Native Windows 0.34 validation is pending. The original VPU produced 8,091,783 matching bytes before encountering the hardware-estimate instruction VREFP; it did not terminate successfully.
+The integrated 0.34 Linux release and targeted ASan/UBSan tests passed. Standalone Linux QA passed 117/117 cases. Native Windows QA also passed 117/117 cases on an Intel Core i5-14600KF and NVIDIA GeForce RTX 4070, with the original homebrew reproducing the same rejected raster transaction. Linux and Windows UCRT64 GitHub Actions both passed at release commit `e462ea4`. The original VPU produced 8,091,783 matching bytes before encountering the hardware-estimate instruction VREFP; it did not terminate successfully.
 
 ## Verified milestones (0.32)
 
