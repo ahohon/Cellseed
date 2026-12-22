@@ -1,5 +1,6 @@
 #include "cellseed/mfc.hpp"
 #include <stdexcept>
+#include <limits>
 
 namespace cellseed {
 namespace {
@@ -24,6 +25,57 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,InboundMailboxProfile inbound,Outb
     if(!outbound.capacity||outbound.capacity>max_outbound_capacity_)
         throw std::invalid_argument("outbound mailbox capacity must be 1..4");
     outbound_capacity_=outbound.capacity;
+}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,InterruptMailboxProfile profile)
+    : ram_(ram),spu_(spu),interrupt_capacity_(profile.capacity) {
+    if(!interrupt_capacity_||interrupt_capacity_>max_interrupt_capacity_)
+        throw std::invalid_argument("interrupt mailbox capacity must be 1..4");
+}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,InboundMailboxProfile inbound,OutboundMailboxProfile outbound,
+                         InterruptMailboxProfile interrupt)
+    : MfcChannels(ram,spu,inbound,outbound) {
+    if(!interrupt.capacity||interrupt.capacity>max_interrupt_capacity_)
+        throw std::invalid_argument("interrupt mailbox capacity must be 1..4");
+    interrupt_capacity_=interrupt.capacity;
+}
+void MfcChannels::refresh_class2_m() noexcept {
+    // CBEA 21.5.3: M is a level source when the outbound interrupt
+    // queue is nonempty. 21.7: status is sticky/W1C, one eligible
+    // request per class-status-store epoch. Record requests only;
+    // no packet routing, external device or PPE execution.
+    if(interrupt_count_)class2_m_.status=true;
+    if(class2_m_.status&&class2_m_.mask&&!class2_m_.request_issued){
+        class2_m_.request_issued=true;
+        if(class2_m_.request_count!=std::numeric_limits<std::uint64_t>::max())
+            ++class2_m_.request_count;
+    }
+}
+bool MfcChannels::push_interrupt_outbound(std::uint32_t value) noexcept {
+    if(!interrupt_capacity_||interrupt_count_==interrupt_capacity_)return false;
+    interrupt_outbound_[(interrupt_head_+interrupt_count_)%interrupt_capacity_]=value;
+    ++interrupt_count_;
+    refresh_class2_m();
+    return true;
+}
+std::optional<std::uint32_t> MfcChannels::host_read_interrupt_outbound() noexcept {
+    if(!interrupt_count_)return std::nullopt;
+    const auto value=interrupt_outbound_[interrupt_head_];
+    interrupt_head_=(interrupt_head_+1)%interrupt_capacity_;
+    --interrupt_count_;
+    return value; // host drain frees slot, M status is sticky
+}
+bool MfcChannels::host_set_class2_mailbox_mask(bool enabled) noexcept {
+    if(!interrupt_capacity_)return false;
+    class2_m_.mask=enabled;
+    refresh_class2_m();
+    return true;
+}
+bool MfcChannels::host_write_class2_mailbox_status(bool clear_m) noexcept {
+    if(!interrupt_capacity_)return false;
+    if(clear_m)class2_m_.status=false;
+    class2_m_.request_issued=false;
+    refresh_class2_m(); // nonempty level source reasserts after W1C
+    return true;
 }
 bool MfcChannels::push_outbound(std::uint32_t value) noexcept {
     if(!outbound_capacity_||outbound_count_==outbound_capacity_)return false;

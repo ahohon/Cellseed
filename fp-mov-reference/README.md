@@ -1,5 +1,10 @@
 # RSX fragment programs with MOV, TEX, and bounded MUL chains
 
+## Cellseed 0.60: bounded D8R8G8B8 TEX/MOV
+
+Adds the no-alpha D8RGB888 byte-routing profile, ignoring the dummy byte.
+No arithmetic precision claim. See [public observable and pairwise GPU proof](../docs/RSX-D8RGB888-060.md).
+
 ## Cellseed 0.59: bounded D1R5G5B5 TEX/MOV
 
 Adds the no-alpha D1RGB555 byte-routing profile, ignoring the dummy high bit.

@@ -17,6 +17,7 @@ def main():
     parser.add_argument('emulator', type=Path)
     parser.add_argument('fpu', type=Path)
     parser.add_argument('--observer', type=Path)
+    parser.add_argument('--boundary', action='store_true', help='verify the preserved 0.51 prefix in a later emulator')
     args = parser.parse_args()
     observer = args.observer or args.emulator.with_name('inspect_public_spu_frds_canonical_051' + args.emulator.suffix)
     path = args.fpu.resolve(strict=True)
@@ -34,10 +35,10 @@ def main():
     if (strict.returncode, strict.stdout, strict.stderr.strip()) != (
             1, '', 'spu-elf: unsupported section type or attributes (index 18)'):
         raise ValueError('strict loader boundary changed')
-    actual = run(args.emulator, '--spu-elf-legacy-name', path, '100000')
+    actual = run(args.emulator, '--spu-elf-legacy-name', path, '225' if args.boundary else '100000')
     stop = 'stop=unsupported-instruction pc=0x408 opcode=0x77000107 retired=225'
     if actual.returncode != 1 or actual.stderr or actual.stdout.splitlines() != [
-            stop, 'spu.r3=260512,241040,260512,260512']:
+            'stop=budget pc=0x408 opcode=0x00000000 retired=225' if args.boundary else stop, 'spu.r3=260512,241040,260512,260512']:
         raise ValueError(f'actual CLI prefix changed: {actual.stderr}{actual.stdout}')
     nan, zero = 0x7ff8000000000000, 0
     out0, flags0 = round_canonical(nan)
@@ -49,7 +50,9 @@ def main():
                 f' result={out0:08x}00000000{out1:08x}00000000 FPSCR=0000000000002c000000000000000000'
                 ' sticky-only state=exact local_store=unchanged', stop,
                 'FESD explicitly refused, full state unchanged']
-    if proof.returncode or proof.stderr or proof.stdout.splitlines() != expected:
+    bounded = expected[:-2] + [stop.replace('stop=unsupported-instruction', 'boundary'),
+                              'FESD observed at historical boundary, not executed']
+    if proof.returncode or proof.stderr or proof.stdout.splitlines() not in (expected, bounded):
         raise ValueError(f'canonical FRDS state proof changed: {proof.stderr}{proof.stdout}')
     negative = run(observer, path, '--bad-oracle')
     if negative.returncode != 1 or negative.stderr.strip() != 'FRDS canonical real-state oracle mismatch':

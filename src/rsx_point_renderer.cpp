@@ -42,7 +42,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip, quads };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip, quads, polygon_fill };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -57,12 +57,14 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const bool tri_fan=topology==PrivateTopology::triangle_fan;
         const bool quad_strip=topology==PrivateTopology::quad_strip;
         const bool quads=topology==PrivateTopology::quads;
+        const bool poly_fill=topology==PrivateTopology::polygon_fill;
         const bool tris=topology==PrivateTopology::triangle_list||tri_strip||tri_fan||quad_strip||quads;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
-                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(tris?8u:4u)&&
+                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(poly_fill?6u:tris?8u:4u)&&
                          (lines?d.first==4&&d.primitive.point_size==bits(1):
                           strip?d.first==8&&d.primitive.point_size==bits(1):
                           loop?d.first==12&&d.primitive.point_size==bits(1):
+                          poly_fill?d.first==78&&d.primitive.point_size==bits(1):
                           tris?d.first==(quads?48u:quad_strip?40u:tri_fan?32u:tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
@@ -72,7 +74,11 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         if(tris&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
                   d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
                   d.primitive.back_polygon_mode))return false;
-        if(!d.count||d.count>(tris?8u:4u)||d.first>0xffffffu||d.count>0x1000000u-d.first||
+        if(poly_fill&&(!large||d.primitive.line_width!=8||d.primitive.line_stipple!=0||
+                       d.primitive.line_smooth!=0||d.primitive.front_polygon_mode||
+                       d.primitive.back_polygon_mode!=0x1b02u||d.primitive.polygon_smooth||
+                       d.primitive.polygon_stipple))return false;
+        if(!d.count||d.count>(poly_fill?6u:tris?8u:4u)||d.first>0xffffffu||d.count>0x1000000u-d.first||
            !s.complete||!s.width||!s.height||(!large&&(s.width>64||s.height>64))||
            s.target!=1||s.window_offset!=0||
            s.shader_window!=(0x1000u|s.height)||s.clip_h!=(s.width<<16)||s.clip_v!=(s.height<<16)||
@@ -174,7 +180,16 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             if(!(x>-1&&x<1&&y>-1&&y<1))return false;
             const double px=double(half_w)*(1+double(x)),py=double(half_h)*(1-double(y));
             int center_x=0,center_y=0;
-            if(large){
+            if(poly_fill){
+                // The original convex hexagon includes fractional x
+                // = integer plus .4/.6. Preserve tenth-pixel reference
+                // coordinates for interpolation; the measured coverage
+                // has no sample ties. Not a general subpixel policy.
+                const auto ix=std::round(px*10),iy=std::round(py*10);
+                if(std::abs(px-ix/10)>=1.0/65536||std::abs(py-iy/10)>=1.0/65536||
+                   !(ix>=30&&ix<=10*(s.width-2)&&iy>=30&&iy<=10*(s.height-2)))return false;
+                center_x=static_cast<int>(ix);center_y=static_cast<int>(iy);
+            }else if(large){
                 // Constrained software reference to the independently
                 // measured llvmpipe 8-subpixel-bit point rasterization.
                 // Integer-centered square ties choose left/top edges:
@@ -345,6 +360,45 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             }
             if(triangle_samples.size()!=max_samples)return false;
         }
+        // The observed BACK FILL hexagon is strictly convex, clockwise
+        // in guest clip space (positive turns on the y-down target).
+        // The reference assumes initial CCW front-face and no culling.
+        // Only this tenth-pixel shape and vertex-zero fan are admitted.
+        std::vector<Point> polygon_samples;
+        if(poly_fill){
+            const int dxs[]={0,1920,2304,1920,0,-384},dys[]={0,0,540,1080,1080,540};
+            const auto edge=[](const Point a,const Point b,int X,int Y){
+                return (b.x-a.x)*(Y-a.y)-(b.y-a.y)*(X-a.x);
+            };
+            for(unsigned i=0;i<6;++i){
+                if(points[i].x-points[0].x!=dxs[i]||points[i].y-points[0].y!=dys[i])return false;
+                const auto next=points[(i+2)%6];
+                if(edge(points[i],points[(i+1)%6],next.x,next.y)<=0)return false;
+            }
+            polygon_samples.reserve(24880);
+            const int observed_areas[]={1036800,1451520,2073600,414720};
+            for(unsigned i=1;i<5;++i){
+                const auto a=points[0],b=points[i],c=points[i+1];
+                const int area=edge(a,b,c.x,c.y);
+                if(area!=observed_areas[i-1])return false;
+                for(int y=std::min({a.y,b.y,c.y})/10;y<(std::max({a.y,b.y,c.y})+9)/10;++y)
+                    for(int x=std::min({a.x,b.x,c.x})/10;x<(std::max({a.x,b.x,c.x})+9)/10;++x){
+                        const int X=10*x+5,Y=10*y+5;
+                        const int wa=edge(b,c,X,Y),wb=edge(c,a,X,Y),wc=edge(a,b,X,Y);
+                        if(wa<0||wb<0||wc<0)continue;
+                        if(!wa||!wb||!wc||wa+wb+wc!=area||polygon_samples.size()>=24880)return false;
+                        std::uint32_t argb=0;
+                        for(unsigned shift=0;shift<32;shift+=8){
+                            const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u,cv=(c.argb>>shift)&255u;
+                            const auto numerator=std::uint64_t(wa)*av+std::uint64_t(wb)*bv+std::uint64_t(wc)*cv;
+                            if(numerator%static_cast<unsigned>(area)==static_cast<unsigned>(area/2))return false;
+                            argb|=static_cast<std::uint32_t>((numerator+static_cast<unsigned>(area/2))/static_cast<unsigned>(area))<<shift;
+                        }
+                        polygon_samples.push_back({x,y,argb});
+                    }
+            }
+            if(polygon_samples.size()!=24880)return false;
+        }
         // Every input/profile check has now passed. No operation below
         // allocates, throws or touches real guest memory; caller still owns
         // private work buffers and decides if the entire FIFO can commit.
@@ -383,6 +437,8 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             for(const auto sample:loop_samples)paint(sample.x,sample.y,sample.argb);
         }else if(tris){
             for(const auto sample:triangle_samples)paint(sample.x,sample.y,sample.argb);
+        }else if(poly_fill){
+            for(const auto sample:polygon_samples)paint(sample.x,sample.y,sample.argb);
         }else for(unsigned i=0;i<d.count;++i){
             const auto q=points[i];
             for(int y=std::max(q.y-radius,static_cast<int>(sy));y<=std::min(q.y+radius,static_cast<int>(sy+sh-1));++y)
@@ -428,5 +484,9 @@ bool render_rsx_quad_strip(const RsxPointDraw& d,std::span<std::uint8_t> color_b
 bool render_rsx_quads(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                       std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::quads);
+}
+bool render_rsx_polygon_fill(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                             std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::polygon_fill);
 }
 }

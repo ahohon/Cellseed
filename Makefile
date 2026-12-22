@@ -1474,3 +1474,42 @@ $(BUILD)/lv2_third_sibling_tests: tests/lv2_third_sibling_tests.cpp $(OBJ) | $(B
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
 test-lv2-third-sibling: $(APP) $(BUILD)/lv2_third_sibling_tests
 	$(PYTHON) -B tests/test_lv2_third_sibling.py $(APP) $(BUILD)/lv2_third_sibling_tests
+# Ninth original QUADS prefix, independent exact raw RGBA reference.
+# Full default includes all earlier controls. Set PREFIX_SANITIZER_SUBSET=1
+# for explicitly reported narrower sanitizer suite (not full coverage).
+.PHONY: test-public-draw-prefix-nine
+test-public-draw-prefix-nine: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4","336e55722247349945ba51a2344efdece6bab1524fa6ecc32d6789509847343b","99b5f05fff1e3566bf5403c049e18227eea611bfada5ad9226ee6395284adf34","77aa7c6deed50c04a625347808e29324b49369edf0fddc611cbe91c60d8d73d5","01170365e1cfa26b38584e8906d5342cb3b85afc330b72c04d2a5fc992c4210f"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)" "$(TRIANGLE_STRIP_RGBA)" "$(TRIANGLE_FAN_RGBA)" "$(QUAD_STRIP_RGBA)" "$(QUADS_RGBA)" $(if $(filter 1,$(PREFIX_SANITIZER_SUBSET)),--sanitizer-subset)
+.PHONY: test-public-fourth-sibling-sync test-lv2-fourth-sibling
+test: test-lv2-fourth-sibling
+$(BUILD)/inspect_public_fourth_sibling_sync: tools/inspect_public_fourth_sibling_sync.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-fourth-sibling-sync: $(APP) $(BUILD)/inspect_public_fourth_sibling_sync
+	$(PYTHON) -B tools/verify_public_fourth_sibling_sync.py $(APP) "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)" --observer $(BUILD)/inspect_public_fourth_sibling_sync
+$(BUILD)/lv2_fourth_sibling_tests: tests/lv2_fourth_sibling_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-fourth-sibling: $(APP) $(BUILD)/lv2_fourth_sibling_tests
+	$(PYTHON) -B tests/test_lv2_fourth_sibling.py $(APP) $(BUILD)/lv2_fourth_sibling_tests
+
+
+.PHONY: test-spu-fesd-052
+test: test-spu-fesd-052
+test-spu-fesd-052: $(BUILD)/spu_fesd_052_driver
+	$(PYTHON) tests/test_spu_fesd_052.py $(BUILD)/spu_fesd_052_driver
+$(BUILD)/spu_fesd_052_driver: tests/spu_fesd_052_driver.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_fesd_052: tools/inspect_public_spu_fesd_052.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-interrupt-mailbox-052
+test: test-spu-interrupt-mailbox-052
+test-spu-interrupt-mailbox-052: $(BUILD)/spu_interrupt_mailbox_052
+	$(BUILD)/spu_interrupt_mailbox_052
+$(BUILD)/spu_interrupt_mailbox_052: tests/spu_interrupt_mailbox_052.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_interrupt_052: tools/inspect_public_spu_interrupt_052.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_fpu_host_052: tools/inspect_public_spu_fpu_host_052.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@

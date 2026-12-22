@@ -38,4 +38,8 @@ bool render_rsx_quad_strip(const RsxPointDraw&,std::span<std::uint8_t> color_be,
 // with measured diagonals and order, no general quad-list policy.
 bool render_rsx_quads(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                       std::span<std::uint8_t> depth_be) noexcept;
+// Optional original BACK FILL convex hexagon; fixed fan pivot and
+// tenth-pixel geometry, no broad polygon/facing/culling policy.
+bool render_rsx_polygon_fill(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                             std::span<std::uint8_t> depth_be) noexcept;
 }

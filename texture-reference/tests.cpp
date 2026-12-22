@@ -93,5 +93,30 @@ int main() {
     auto trunc555=packed555;trunc555.pop_back();rejects(dummy,trunc555);
     auto absent555=dummy;absent555.resize(dummy.size()-8);rejects(absent555,packed555);
     std::cout<<"D1RGB555: 3x2 padded BE packed pixels, high dummy-bit invariance, payload mutation, 19 negative states PASS\n";
+    auto dummy888=packet;put(dummy888,2,0x0001be29);
+    auto packed888=memory();
+    const std::array<Pixel,4> expected888{{{0xc0,0x14,0xef,255},{0xf2,0x81,0x07,255},
+                                         {0x65,0xee,0x3e,255},{0x28,0x47,0x99,255}}};
+    const auto t888=Texture::decode(dummy888,packed888);
+    CHECK(t888.width()==2 && t888.height()==2);
+    CHECK(std::equal(t888.texels().begin(),t888.texels().end(),expected888.begin()));
+    CHECK(t888.nearest(-1,-1)==expected888[0] && t888.nearest(65536,65536)==expected888[3]);
+    auto flip888=packed888;
+    for(unsigned i:{4u,8u,16u,20u})flip888[i]^=255;
+    flip888[0]^=255;flip888[12]^=255;
+    const auto flipped888=Texture::decode(dummy888,flip888);
+    CHECK(std::equal(flipped888.texels().begin(),flipped888.texels().end(),expected888.begin()));
+    auto changed888=packed888;changed888[23]^=1;
+    const auto mutated888=Texture::decode(dummy888,changed888);
+    CHECK(mutated888.texels()[3]==Pixel(0x28,0x47,0x98,255));
+    CHECK(std::equal(mutated888.texels().begin(),mutated888.texels().begin()+3,expected888.begin()));
+    for (auto [i,v] : std::array<std::array<unsigned,2>,17>{{{0,0x00081a20},{1,2},
+           {1,0xfffffffcu},{2,0x00019e29},{2,0x0002be29},{2,0x0001bf29},
+           {2,0x0001be2a},{2,0x0001be69},{4,0},{6,0x00000102},{6,0x01010002},
+           {8,0x00100004},{8,0x00100006},{8,0x00200008},{10,0},{12,0x02022000},
+           {14,0x010101}}}) {auto wrong=dummy888;put(wrong,i,v);rejects(wrong,packed888);}
+    auto trunc888=packed888;trunc888.pop_back();rejects(dummy888,trunc888);
+    auto absent888=dummy888;absent888.resize(dummy888.size()-8);rejects(absent888,packed888);
+    std::cout<<"D8RGB888: 2x2 padded BE packed pixels, dummy-byte/padding invariance, payload mutation, 19 negatives PASS\n";
     std::cout<<"texture reference: PPU FIFO, ARGB bytes to RGBA, nearest/clamp 2x2 -> 4x4; padded pitch, probes and rejection PASS\n";
 }

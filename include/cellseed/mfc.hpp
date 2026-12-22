@@ -18,6 +18,14 @@ struct MfcDiagnostic {
 // limit (1..4), not a claim about a physical console's implementation.
 struct InboundMailboxProfile { unsigned capacity; };
 struct OutboundMailboxProfile { unsigned capacity; };
+// Explicit privileged caller-only interrupt-mailbox profile. Other
+// class-2 sources, SPU event channels, routing and PPE delivery unmodeled.
+struct InterruptMailboxProfile { unsigned capacity; };
+struct Class2MailboxState {
+    bool mask=false,status=false,request_issued=false;
+    std::uint64_t request_count=0; // host-visible eligible request epochs, not delivered IRQs
+    bool operator==(const Class2MailboxState&) const = default;
+};
 enum class InboundWriteStatus { accepted, disabled, full };
 struct MfcCounters {
     std::uint64_t gets = 0;
@@ -43,11 +51,17 @@ class MfcChannels {
     std::array<std::uint32_t,max_outbound_capacity_> outbound_{};
     unsigned outbound_capacity_=0,outbound_head_=0,outbound_count_=0;
     [[nodiscard]] bool push_outbound(std::uint32_t value) noexcept;
+    static constexpr unsigned max_interrupt_capacity_=4;
+    std::array<std::uint32_t,max_interrupt_capacity_> interrupt_outbound_{};
+    unsigned interrupt_capacity_=0,interrupt_head_=0,interrupt_count_=0;
+    Class2MailboxState class2_m_{};
+    void refresh_class2_m() noexcept;
+    [[nodiscard]] bool push_interrupt_outbound(std::uint32_t value) noexcept;
     // This bounded MFC profile performs every accepted DMA/command
-    // synchronously; only admitted outbound words await host acknowledgment.
+    // synchronously; only admitted ordinary/interrupt outbound words await host acknowledgment.
     // No claim about asynchronous MFC or external-memory ordering.
     [[nodiscard]] bool synchronous_dsync_ready() const noexcept {
-        return outbound_capacity_ && !outbound_count_;
+        return outbound_capacity_ && !outbound_count_ && !interrupt_count_;
     }
     bool issue(std::uint32_t word) noexcept;
     bool write(unsigned channel, std::uint32_t value) noexcept;
@@ -59,6 +73,9 @@ public:
     MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile profile);
     MfcChannels(Memory& ram, Spu& spu, OutboundMailboxProfile profile);
     MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile inbound, OutboundMailboxProfile outbound);
+    MfcChannels(Memory& ram, Spu& spu, InterruptMailboxProfile profile);
+    MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile inbound, OutboundMailboxProfile outbound,
+                InterruptMailboxProfile interrupt);
     // Single-threaded host lifecycle calls between run() slices. Explicit
     // writes only; no automatic producer or guest-visible fake response.
     [[nodiscard]] InboundWriteStatus host_write_inbound(std::uint32_t value) noexcept;
@@ -81,6 +98,25 @@ public:
         if(!outbound_capacity_)return std::nullopt;
         return outbound_capacity_;
     }
+    // Explicit privileged host operations, serialized between run slices.
+    // Read/drain acknowledges data but does not clear the Class-2 M status.
+    [[nodiscard]] std::optional<std::uint32_t> host_read_interrupt_outbound() noexcept;
+    [[nodiscard]] std::optional<unsigned> interrupt_outbound_count() const noexcept {
+        if(!interrupt_capacity_)return std::nullopt;
+        return interrupt_count_;
+    }
+    [[nodiscard]] std::optional<unsigned> interrupt_outbound_capacity() const noexcept {
+        if(!interrupt_capacity_)return std::nullopt;
+        return interrupt_capacity_;
+    }
+    [[nodiscard]] std::optional<Class2MailboxState> host_class2_mailbox_state() const noexcept {
+        if(!interrupt_capacity_)return std::nullopt;
+        return class2_m_;
+    }
+    [[nodiscard]] bool host_set_class2_mailbox_mask(bool enabled) noexcept;
+    // A status store opens a new request epoch. W1C clears M only
+    // if level source is no longer set; a zero write does not clear M.
+    [[nodiscard]] bool host_write_class2_mailbox_status(bool clear_m) noexcept;
     MfcChannels(const MfcChannels&) = delete;
     MfcChannels& operator=(const MfcChannels&) = delete;
     [[nodiscard]] Result run(std::uint64_t budget);

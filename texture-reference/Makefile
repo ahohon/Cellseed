@@ -48,3 +48,11 @@ test-d1rgb555-vulkan: $(BUILD)/texture-vulkan $(BUILD)/d1rgb555.spv
 $(BUILD)/d1rgb555.spv: d1rgb555.comp
 	mkdir -p "$(BUILD)"
 	"$(GLSLANG)" -V --target-env vulkan1.0 "$<" -o "$@"
+
+.PHONY: test-d8rgb888-vulkan
+test-d8rgb888-vulkan: $(BUILD)/texture-vulkan $(BUILD)/d8rgb888.spv
+	"$(SPIRV_VAL)" --target-env vulkan1.0 "$(BUILD)/d8rgb888.spv"
+	"$(BUILD)/texture-vulkan" $(DEVICE_ARG) --d8rgb888 "$(BUILD)/d8rgb888.spv"
+$(BUILD)/d8rgb888.spv: d8rgb888.comp
+	mkdir -p "$(BUILD)"
+	"$(GLSLANG)" -V --target-env vulkan1.0 "$<" -o "$@"

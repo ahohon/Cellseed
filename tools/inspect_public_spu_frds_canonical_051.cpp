@@ -55,22 +55,16 @@ int main(int argc,char** argv)try{
     for(;;){
         if(retired>225)throw std::runtime_error("next natural stop changed");
         const auto opcode=static_cast<U>(spu.local.read(spu.pc,4));
+        if(retired==225){
+            if(spu.pc!=0x408||opcode!=0x77000107)throw std::runtime_error("next natural boundary changed");
+            break;
+        }
         if((opcode>>21)==0x3b9)throw std::runtime_error("unexpected additional FRDS requires proof");
         const auto follow=spu.step();
         if(follow.reason==Stop::running){++retired;continue;}
-        if(follow.reason!=Stop::unsupported||follow.retired||follow.pc!=0x408||
-           follow.opcode!=0x77000107||retired!=225)
-            throw std::runtime_error("next natural stop changed");
-        break;
+        throw std::runtime_error("unexpected stop before historical boundary");
     }
-    const auto blocked_regs=spu.gpr;const auto blocked_flags=spu.floating_status();
-    for(unsigned k=0;k<memory.size();++k)memory[k]=static_cast<std::uint8_t>(spu.local.read(k,1));
-    const auto retry=spu.step();
-    if(retry.reason!=Stop::unsupported||retry.retired||spu.pc!=0x408||spu.gpr!=blocked_regs||spu.floating_status()!=blocked_flags)
-        throw std::runtime_error("FESD rejection not atomic");
-    for(unsigned k=0;k<memory.size();++k)if(spu.local.read(k,1)!=memory[k])
-        throw std::runtime_error("FESD rejection changed memory");
-    std::cout<<"stop=unsupported-instruction pc=0x408 opcode=0x77000107 retired=225\n";
-    std::cout<<"FESD explicitly refused, full state unchanged\n";
+    std::cout<<"boundary pc=0x408 opcode=0x77000107 retired=225\n";
+    std::cout<<"FESD observed at historical boundary, not executed\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

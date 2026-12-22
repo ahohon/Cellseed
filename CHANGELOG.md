@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.52
+
+- Ninth original QUADS commits: 131,275 lit pixels, next POLYGON; no flip.
+- Separate actual BACK FILL polygon reference: 24,880 lit pixels.
+- Opt-in sixth PPU context and ordered multiwait; 18,438 checks. Original event-flag TTY 1,881/2,790 exact, five actual creates, two pending flag waiters and a pending sleep.
+- FESD independent 34,838 vectors; explicit interrupt mailbox 16,384 checks. Original strict FPU reaches 254; host-only ALU/FPU 186/277 at actual RDCH29 waits, no fabricated response.
+- Separate D8R8G8B8 CPU/Vulkan texture and TEX/MOV reference with 131,072 raw words and 48 shader pixels exact.
+- Integrated Linux Release, 430/430 standalone Linux QA, ten original primitive CPU/Vulkan references, full nine-prefix original graphics and original PPU/SPU observers passed. Independent ASan/UBSan passed (graphics subset 14 runs / 124,386,106 checks, full normal controls). Windows native and CI validation tracked separately.
+
 ## 0.51
 
 - Eighth original QUAD_STRIP commits: 110,539 lit pixels, 208,980,591 exact checks, next QUADS; no flip.
@@ -7,7 +16,7 @@
 - Opt-in fifth real PPU context and bounded virtual sleep; 27,803 checks. Original event-flag TTY 1,881/2,790 exact, four creates and one pending timer, next create refused.
 - SPU DSYNC with explicit host drain and bounded canonical QNaN FRDS; authentic ALU 185 and FPU 225 retired, neither completes.
 - Separate RGB565 and D1R5G5B5 CPU/Vulkan texture and TEX/MOV references; 65,536 codes and 48 shader pixels per format exact.
-- Integrated Linux Release, 408/408 Linux QA, nine primitive CPU/Vulkan references, and focused CPU/Vulkan texture tests passed. Native Windows and CI validation tracked separately.
+- Integrated Linux Release and focused CPU/Vulkan texture tests passed. Native Windows QA 408/408, both original observers and both GitHub Actions passed at `5dabd25`.
 
 ## 0.50
 
@@ -15,7 +24,7 @@
 - Separate actual QUAD_STRIP color/depth reference: 32,256 lit pixels, alternative diagonal mismatch verified.
 - Opt-in four real PPU contexts with two nested siblings. Original event-flag homebrew has actual three creates, 1,881/2,790 exact TTY bytes, explicit refusal of next create.
 - Explicit SPU outbound host mailbox and bounded DFM invalid infinity-times-zero. Original explicit-host ALU reaches 184, FPU 86, no completed guest execution.
-- Integrated Linux Release, nine Vulkan/CPU references, 381/381 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated sanitizer underway; native Windows 381/381 and both original observers passed. Both GitHub Actions passed at `35d5782`.
+- Integrated Linux Release, nine Vulkan/CPU references, 381/381 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated targeted ASan/UBSan passed; native Windows 381/381 and both original observers passed. Both GitHub Actions passed at `35d5782`.
 
 ## 0.49
 

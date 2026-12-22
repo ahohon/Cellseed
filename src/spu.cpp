@@ -3,6 +3,7 @@
 #include "spu_positive_dfa.hpp"
 #include "spu_dfm.hpp"
 #include "spu_frds.hpp"
+#include "spu_fesd.hpp"
 #include "spu_single_sum.hpp"
 #include "spu_single_convert.hpp"
 #include <bit>
@@ -202,12 +203,14 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             }
             if (decoded) break;
             switch (w >> 21) {
-            case 0x00f: { // rchcnt: only explicitly modeled ordinary mailboxes
+            case 0x00f: { // rchcnt: only explicitly modeled mailboxes
                 if(rb||!channels)return {Stop::unsupported,0,cia,w};
                 if(ra==29&&channels->inbound_capacity_)
                     gpr[rt]={channels->inbound_count_,0,0,0};
                 else if(ra==28&&channels->outbound_capacity_)
                     gpr[rt]={channels->outbound_capacity_-channels->outbound_count_,0,0,0};
+                else if(ra==30&&channels->interrupt_capacity_)
+                    gpr[rt]={channels->interrupt_capacity_-channels->interrupt_count_,0,0,0};
                 else return {Stop::unsupported,0,cia,w};
                 break;
             }
@@ -231,6 +234,11 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                         // drain acknowledges the pending word and frees it.
                         if(!channels->push_outbound(gpr[rt][0]))
                             return {Stop::channel_wait,0,cia,w,ra};
+                    }else if(ra==30&&channels->interrupt_capacity_){
+                        // Privileged host profile; queue admission raises
+                        // M status/request state, no actual PPE IRQ delivery.
+                        if(!channels->push_interrupt_outbound(gpr[rt][0]))
+                            return {Stop::channel_wait,0,cia,w,ra};
                     }else if (!channels->write(ra, gpr[rt][0])) return {Stop::channel_fault, 0, cia, w, ra};
                 }
                 break;
@@ -246,7 +254,7 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 // A conservative host-profile barrier also requires every
                 // pending ordinary outbound word to have been drained.
                 if(!channels->synchronous_dsync_ready())
-                    return {Stop::channel_wait,0,cia,w,28};
+                    return {Stop::channel_wait,0,cia,w,channels->outbound_count_?28u:30u};
                 break;
             case 0x040: // sf: RB minus RA, modulo 2^32 independently in each word
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[rb][i] - gpr[ra][i];
@@ -379,6 +387,19 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                     const bool condition = equal ? a == b : sp_order_key(a) > sp_order_key(b);
                     gpr[rt][i] = condition ? 0xffffffffu : 0u;
                 }
+                break;
+            }
+            case 0x3b8: { // fesd: bounded exact IEEE binary32->binary64
+                if(rb)return {Stop::unsupported,0,cia,w};
+                Quad out{};
+                for(unsigned i=0;i<2;++i){
+                    // Ignore the right source words, even arbitrary raw bits.
+                    const auto value=spu_fp::extend_single(gpr[ra][2*i]);
+                    if(!value)return {Stop::unsupported,0,cia,w};
+                    out[2*i]=static_cast<std::uint32_t>(*value>>32);
+                    out[2*i+1]=static_cast<std::uint32_t>(*value);
+                }
+                gpr[rt]=out; // exact widening: no FPSCR changes, any RN fields
                 break;
             }
             case 0x3b9: { // frds: bounded binary64->binary32, left word each slice

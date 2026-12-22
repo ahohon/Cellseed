@@ -204,9 +204,66 @@ int main(int argc,char** argv){
     i+=cpu;
     const bool rgb=i<argc && std::string_view(argv[i])=="--rgb565";
     const bool rgb555=i<argc && std::string_view(argv[i])=="--d1rgb555";
-    i+=rgb || rgb555;
+    const bool rgb888=i<argc && std::string_view(argv[i])=="--d8rgb888";
+    i+=rgb || rgb555 || rgb888;
     if(argc!=i+1)return 2;
     try {
+        if(rgb888) {
+            // Orthogonal byte-pair matrix over GF(256): all six channel pairs
+            // visit every possible combination. Complementing the dummy byte
+            // exercises a second 65536-word matrix with identical RGB.
+            constexpr unsigned w=256,h=256,pitch=1032,offset=4;
+            const auto packet=depth_fixture::via_ppu(words({0x00081a00,offset,0x0001be29,0x00041a10,0xaae4,
+                 0x00041a18,0x01000100,0x00041840,0x00100408,0x00041a0c,0x80000000,
+                 0x00041a14,0x01012000,0x00041a08,0x00030303}));
+            std::vector<std::vector<bool>> pairs(6,std::vector<bool>(65536));
+            std::vector<Pixel> first;
+            for(unsigned pass=0;pass<2;++pass) {
+                Bytes guest(offset+pitch*h,0xcd),raw(guest.size(),0xda);
+                for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                    const unsigned twice=((y*2)&255)^((y&128)?0x1b:0);
+                    const std::array<unsigned,4> chan{{(x^twice)^(pass?255:0),x,y,x^y}};
+                    const auto p=offset+y*pitch+4*x;
+                    unsigned k=0;
+                    for(unsigned a=0;a<4;++a)for(unsigned b=a+1;b<4;++b,++k) {
+                        if(!pass) {
+                            const unsigned pair=chan[a]*256+chan[b];
+                            CHECK(!pairs[k][pair]);pairs[k][pair]=true;
+                        }
+                    }
+                    for(unsigned c=0;c<4;++c)guest[p+c]=std::uint8_t(chan[c]);
+                    // Only endian-convert the 32-bit raw word, not channels.
+                    const std::uint32_t native=(std::uint32_t(guest[p])<<24)|
+                        (std::uint32_t(guest[p+1])<<16)|(std::uint32_t(guest[p+2])<<8)|guest[p+3];
+                    std::memcpy(raw.data()+p,&native,4);
+                }
+                const auto tex=Texture::decode(packet,guest);
+                if(!pass)first.assign(tex.texels().begin(),tex.texels().end());
+                else CHECK(std::equal(first.begin(),first.end(),tex.texels().begin()));
+                Gpu vk;vk.extent={w,h,1};vk.format=VK_FORMAT_R32_UINT;vk.upload_size=raw.size();
+                vk.result_size=(w*h+48)*4;vk.source_offset=offset;vk.source_row_length=pitch/4;
+                vk.groups={32,32,1};vk.select(cpu);vk.resources(raw);
+                const auto result=vk.execute(vk.setup(argv[i]));
+                for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                    const auto p=tex.nearest(int(x*256+128),int(y*256+128));
+                    CHECK(p==Pixel(std::uint8_t(x),std::uint8_t(y),std::uint8_t(x^y),255));
+                    const auto v=result[y*w+x];
+                    CHECK(p==Pixel(std::uint8_t(v),std::uint8_t(v>>8),std::uint8_t(v>>16),std::uint8_t(v>>24)));
+                }
+                for(int plane=0;plane<3;++plane)for(int y=0;y<4;++y)for(int x=0;x<4;++x) {
+                    int u=x*16384+8192,v=y*16384+8192;
+                    if(plane==1){u=x*32768-16384;v=y*32768-16384;}
+                    if(plane==2){const auto orig=u;u=65536-v;v=orig;}
+                    const auto p=tex.nearest(u,v);
+                    const auto q=result[w*h+plane*16+y*4+x];
+                    CHECK(p==Pixel(std::uint8_t(q),std::uint8_t(q>>8),std::uint8_t(q>>16),std::uint8_t(q>>24)));
+                }
+                std::cout<<"texture-vulkan D8RGB888 "<<(pass?"complemented dummy matrix":"pairwise-complete matrix")
+                         <<": 65536/65536 raw words + 48/48 nearest/clamp/rotate samples exact RGBA8; "<<vk.name<<"\n";
+            }
+            for(const auto& seen:pairs)CHECK(std::all_of(seen.begin(),seen.end(),[](bool v){return v;}));
+            return 0;
+        }
         if(rgb || rgb555) {
             constexpr unsigned w=256,h=256,pitch=516,offset=4;
             const auto packet=depth_fixture::via_ppu(words({0x00081a00,offset,rgb555?0x0001bd29u:0x0001a429u,0x00041a10,0xaae4,

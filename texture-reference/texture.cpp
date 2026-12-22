@@ -11,7 +11,7 @@ using R=rsxseed::WriteResult;
 struct Slot0 final : rsxseed::MethodSink {
     std::optional<std::uint32_t> offset,pitch,width,height;
     unsigned bytes_per_texel=0;
-    bool dummy_rgb555=false;
+    bool dummy_rgb555=false,dummy_rgb888=false;
     bool remap=false,filter=false,wrap=false,enabled=false;
     const char* error=nullptr;
     R bad(const char* msg) { error=msg; return R::unsupported_value; }
@@ -25,9 +25,10 @@ struct Slot0 final : rsxseed::MethodSink {
         case 0x1a04:
             // Count=1, SDK bit 15, LIN+A8R8G8B8, 2D, no border, DMA0.
             dummy_rgb555=(w==0x0001bd29u);
-            if (w==0x0001a529u) bytes_per_texel=4;
+            dummy_rgb888=(w==0x0001be29u);
+            if (w==0x0001a529u || dummy_rgb888) bytes_per_texel=4;
             else if (w==0x0001a429u || dummy_rgb555) bytes_per_texel=2;
-            else return bad("need local linear normalized 2D A8R8G8B8, R5G6B5 or D1R5G5B5, one level");
+            else return bad("need local linear normalized 2D A8R8G8B8, R5G6B5, D1R5G5B5 or D8R8G8B8, one level");
             return R::ok;
         case 0x1a10:
             if (w!=0xaae4) return bad("need identity channel remap");
@@ -81,7 +82,7 @@ Texture Texture::decode(const Bytes& fifo,std::span<const std::uint8_t> memory) 
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
         const auto i=std::size_t{offset}+std::size_t{y}*stride+x*bpp;
         if (bpp==4) {
-            pixels.push_back({memory[i+1],memory[i+2],memory[i+3],memory[i]});
+            pixels.push_back({memory[i+1],memory[i+2],memory[i+3],s.dummy_rgb888?std::uint8_t(255):memory[i]});
         } else {
             // The public texture-format fixture corroborates bit replication,
             // not ideal UNORM scaling; see the separately pinned RGB565 test.

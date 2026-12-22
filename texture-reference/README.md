@@ -1,5 +1,7 @@
 # Texture reference: unit 0, ARGB8 / RGB565, point sampling
 
+0.60 adds [D8R8G8B8 dummy-byte packed RGB](../docs/RSX-D8RGB888-060.md).
+
 0.59 adds [D1R5G5B5 dummy-bit packed RGB](../docs/RSX-D1RGB555-059.md).
 
 0.58 adds a separately bounded packed RGB565 path; see [observable reference and independent all-code GPU proof](../docs/RSX-RGB565-058.md). The text below describes the original ARGB8 profile.
