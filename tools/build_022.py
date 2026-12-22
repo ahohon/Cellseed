@@ -1,0 +1,98 @@
+"""Build a standalone Cellseed CLI and optionally run native tests (Python 3.9+)."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
+    parser.add_argument("--build", type=Path, default=ROOT / "build-022")
+    parser.add_argument("--test", action="store_true")
+    parser.add_argument("--menu", action="store_true", help="also build the Windows menu and RSX demo")
+    parser.add_argument("-j", type=int, default=4)
+    args = parser.parse_args()
+    build = args.build.resolve()
+    build.mkdir(exist_ok=True, parents=True)
+    zig = Path(args.cxx).stem.lower() == "zig"
+    compiler = [args.cxx] + (["c++"] if zig else [])
+    suffix = ".exe" if os.name == "nt" else ""
+    flags = ["-std=c++20", "-O2", "-UNDEBUG", "-Iinclude", "-Wall", "-Wextra"]
+    link = []
+    if os.name == "nt":
+        link = ["-lshell32"]
+        if not zig:
+            link.extend(["-static", "-Wl,--stack,16777216"])
+
+    def run(*cmd):
+        subprocess.run(cmd, check=True, cwd=ROOT)
+
+    def compile_one(src):
+        obj = build / (src.stem + ".o")
+        run(*compiler, *flags, "-c", src, "-o", obj)
+        return obj
+
+    with ThreadPoolExecutor(args.j) as pool:
+        core = list(pool.map(compile_one, sorted(s for s in (ROOT / "src").glob("*.cpp")
+                                                 if s.stem not in ("main", "demo_scheduler"))))
+        app = build / ("cellseed" + suffix)
+        run(*compiler, *flags, "src/main.cpp", "src/demo_scheduler.cpp", *core, *link, "-o", app)
+        print("Built", app, flush=True)
+        if args.menu:
+            if os.name != "nt":
+                parser.error("--menu requires Windows")
+            run(*compiler, *flags, "launcher/src/menu.cpp", "-municode", "-Wl,--subsystem,windows",
+                "-luser32", "-lgdi32", "-lcomdlg32", *link, "-o", build / "CellseedMenu.exe")
+            run(*compiler, *flags, "-Irsx-draw-seed/include", "-Irsxseed/include",
+                "-Iraster-seed/include", "rsx-draw-seed/src/main.cpp", "rsx-draw-seed/src/draw.cpp",
+                "rsxseed/src/fifo.cpp", "raster-seed/src/raster.cpp", *link, "-o", build / "rsx-draw.exe")
+            with tempfile.TemporaryDirectory() as tmp:
+                captures = [Path(tmp) / ("synthetic-" + name + ".bin") for name in ("fifo", "positions")]
+                run(sys.executable, "-B", "rsx-draw-seed/examples/make_fixture.py", *captures)
+                for f in captures:
+                    shutil.copyfile(f, build / f.name)
+        if not args.test:
+            return
+        run(*compiler, *flags, "tools/inspect_cpu_output.cpp", *core, *link,
+            "-o", build / ("inspect_cpu_output" + suffix))
+        tests = sorted((ROOT / "tests").glob("*_tests.cpp"))
+        tests += [ROOT / "tests" / (name + ".cpp") for name in ("ppu_022", "spu_022")]
+        tests += sorted((ROOT / "launcher/tests").glob("*_test.cpp"))
+
+        def link_test(src):
+            exe = build / (src.stem + suffix)
+            run(*compiler, *flags, src, *core, *link, "-o", exe)
+            return exe
+
+        dfa = link_test(ROOT / "tests/spu_dfa_driver.cpp")
+        with tempfile.TemporaryDirectory() as tmp:
+            def fixture(name, *options):
+                path = Path(tmp) / (name + ("-v4" if options else "") + ".elf")
+                run(sys.executable, "-B", f"tools/make_{name}_fixture.py", *options, path)
+                return path
+
+            for exe in pool.map(link_test, tests):
+                print("Testing", exe.stem, flush=True)
+                if exe.stem == "cell_thread_tests":
+                    run(exe, fixture("cell_thread"), fixture("cell_thread", "--prx-v4"))
+                elif exe.stem.startswith("prx_"):
+                    name = exe.stem[4:-6]
+                    run(exe, fixture(name + "_import" if name in ("runtime", "libc") else name))
+                else:
+                    run(exe)
+    run(sys.executable, "-B", "tests/test_ram_output.py", app)
+    run(sys.executable, "-B", "tests/test_spu_dfa.py", dfa)
+    for script in ("tests.py", "test_tex.py"):
+        subprocess.run([sys.executable, "-B", script], cwd=ROOT / "fp-mov-reference", check=True)
+    print(f"PASS: {len(tests)} native binaries, RAMFS CLI and RSX reference tests")
+
+
+if __name__ == "__main__":
+    main()

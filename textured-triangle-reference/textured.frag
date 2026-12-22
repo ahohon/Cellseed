@@ -1,0 +1,5 @@
+#version 450
+layout(binding=0) uniform sampler2D source_texture;
+layout(location=0) in vec2 uv;
+layout(location=0) out vec4 paint;
+void main(){ paint=textureLod(source_texture,uv,0.0); }

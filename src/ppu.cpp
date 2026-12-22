@@ -1,0 +1,940 @@
+#include "cellseed/cpu.hpp"
+
+#include <bit>
+#include <stdexcept>
+
+namespace cellseed {
+namespace {
+// Return the sign extension in unsigned representation; additions wrap modulo 2^64.
+constexpr std::uint64_t sext(std::uint32_t word, unsigned bits) {
+    const auto sign = std::uint64_t{1} << (bits - 1);
+    const auto mask = (sign << 1) - 1;
+    return ((word & mask) ^ sign) - sign;
+}
+// Upper half of unsigned 64x64 product, using only portable 32x32 -> 64 limbs.
+constexpr std::uint64_t mul_high(std::uint64_t a, std::uint64_t b) {
+    const auto al = a & UINT32_MAX, ah = a >> 32;
+    const auto bl = b & UINT32_MAX, bh = b >> 32;
+    const auto middle = ah * bl + ((al * bl) >> 32);
+    const auto cross = al * bh + (middle & UINT32_MAX);
+    return ah * bh + (middle >> 32) + (cross >> 32);
+}
+// Power ISA 2.03 Book I, 4.6.2: LFS promotes binary32 to binary64 without
+// arithmetic or quieting signaling NaNs. Never convert through host FP.
+constexpr std::uint64_t fp_load_single(std::uint32_t word) {
+    const auto sign = std::uint64_t{word >> 31} << 63;
+    const auto exp = (word >> 23) & 255u;
+    const auto frac = word & 0x7fffffu;
+    if (exp == 255) return sign | (std::uint64_t{2047} << 52) | (std::uint64_t{frac} << 29);
+    if (exp) return sign | (std::uint64_t{exp + 896} << 52) | (std::uint64_t{frac} << 29);
+    if (!frac) return sign;
+    // Normalize single subnormal into exact, representable double normal.
+    const unsigned shift = static_cast<unsigned>(std::countl_zero(frac)) - 8u;
+    return sign | (std::uint64_t{897u - shift} << 52) | ((std::uint64_t{frac} << (29u + shift)) & 0x000fffffffffffffull);
+}
+// Book I, 4.6.3: STFS is a bit conversion, not round-to-single. The
+// unrepresentably tiny magnitude case has undefined result; explicitly stop.
+constexpr std::optional<std::uint32_t> fp_store_single(std::uint64_t bits) {
+    const unsigned exp = static_cast<unsigned>((bits >> 52) & 2047u);
+    if (exp > 896 || (bits << 1) == 0)
+        return static_cast<std::uint32_t>(((bits >> 32) & 0xc0000000u) | ((bits >> 29) & 0x3fffffffu));
+    if (exp >= 874) {
+        const auto frac = (bits & 0x000fffffffffffffull) | 0x0010000000000000ull;
+        return static_cast<std::uint32_t>(((bits >> 32) & 0x80000000u) | (frac >> (926u - exp)));
+    }
+    return std::nullopt;
+}
+// Restricted FMULS: round-to-nearest/even, IEEE mode, all exceptions disabled.
+// Exactly representable binary32 operands only; compute 24x24 in integers.
+struct FpResult { std::uint32_t word, exceptions; bool rounded, inexact; };
+constexpr FpResult fp_muls(std::uint32_t a, std::uint32_t b) {
+    constexpr std::uint32_t ox=0x10000000u, ux=0x08000000u, xx=0x02000000u;
+    constexpr std::uint32_t snan=0x01000000u, imz=0x00100000u;
+    constexpr std::uint32_t sign_mask=0x80000000u, inf=0x7f800000u, frac_mask=0x7fffffu, quiet=0x400000u;
+    const auto am=a & ~sign_mask, bm=b & ~sign_mask, sign=(a ^ b) & sign_mask;
+    const auto ae=am>>23, be=bm>>23;
+    if (am>inf || bm>inf) {
+        const bool signaling=(am>inf && !(a&quiet)) || (bm>inf && !(b&quiet));
+        return {(am>inf?a:b)|quiet, signaling?snan:0u, false, false};
+    }
+    if ((am==inf && bm==0) || (bm==inf && am==0)) return {inf|quiet, imz, false, false};
+    if (am==inf || bm==inf) return {sign|inf, 0, false, false};
+    if (!am || !bm) return {sign, 0, false, false};
+    const std::uint64_t af=(am&frac_mask)|(ae?0x800000u:0), bf=(bm&frac_mask)|(be?0x800000u:0);
+    const auto product=af*bf;
+    // value = product * 2^scale; find leading exponent before rounding.
+    const int scale=static_cast<int>(ae?ae:1u)+static_cast<int>(be?be:1u)-300;
+    const int top=63-static_cast<int>(std::countl_zero(product));
+    int exp=scale+top;
+    const bool tiny=exp < -126;
+    const int shift=tiny ? -149-scale : top-23;
+    std::uint64_t q=0;
+    bool inexact=false, rounded=false;
+    if (shift <= 0) q=product<<(-shift);
+    else if (shift >= 64) inexact=true;
+    else {
+        q=product>>shift;
+        const auto half=std::uint64_t{1}<<(shift-1), rem=product&((half<<1)-1);
+        inexact=rem!=0;
+        rounded=rem>half || (rem==half && (q&1));
+        if (rounded) ++q;
+    }
+    if (tiny) {
+        // q is the subnormal's integer fraction; rounding may produce smallest normal.
+        return {sign | static_cast<std::uint32_t>(q), inexact?(ux|xx):0u, rounded, inexact};
+    }
+    if (q==(std::uint64_t{1}<<24)) {q>>=1; ++exp;}
+    if (exp>127) return {sign|inf, ox|xx, false, true}; // FR architecturally undefined, choose zero.
+    return {sign | (static_cast<std::uint32_t>(exp+127)<<23) | (static_cast<std::uint32_t>(q)&frac_mask),
+            inexact?xx:0u, rounded, inexact};
+}
+// Restricted scalar add/subtract and conversion, nearest-even IEEE with disabled exceptions.
+// Keep integer significands and sticky information; never use host floating arithmetic.
+struct FpFormat {
+    unsigned fraction, exponent_bits;
+    int bias;
+    constexpr std::uint64_t hidden() const {return std::uint64_t{1}<<fraction;}
+    constexpr std::uint64_t sign() const {return std::uint64_t{1}<<(fraction+exponent_bits);}
+    constexpr std::uint64_t infinity() const {return sign()-hidden();}
+};
+constexpr FpFormat binary32{23,8,127}, binary64{52,11,1023};
+struct FpRawResult {std::uint64_t bits; std::uint32_t exceptions; bool rounded, inexact;};
+constexpr std::uint64_t right_jam(std::uint64_t x,unsigned n) {
+    if (!n) return x;
+    if (n>=64) return x!=0;
+    return (x>>n)|std::uint64_t((x&((std::uint64_t{1}<<n)-1))!=0);
+}
+struct RoundInt {std::uint64_t value;bool rounded,inexact;};
+// Round an exact unsigned magnitude divided by 2^shift, or shifted left if shift<=0.
+// Callers ensure any left shift fits (sig width is at most the target precision).
+constexpr RoundInt fp_round_int(std::uint64_t magnitude,int shift,bool toward_zero=false) {
+    if (shift<=0) return {magnitude<<(-shift),false,false};
+    const auto q=shift>=64?0:magnitude>>shift;
+    const auto rem=shift>=64?magnitude:magnitude&((std::uint64_t{1}<<shift)-1);
+    bool inc=false;
+    if(!toward_zero && shift<=64){
+        const auto half=std::uint64_t{1}<<(shift-1);
+        inc=rem>half||(rem==half&&(q&1u)!=0);
+    }
+    return {q+unsigned(inc),inc,rem!=0};
+}
+// value = (-1)^negative * sig * 2^scale. If sig carries an aligned jam
+// bit, the final precision reduction has guard/round/sticky information.
+constexpr FpRawResult fp_round_format(std::uint64_t sig,int scale,bool negative,FpFormat fmt) {
+    const auto sign=negative?fmt.sign():0;
+    if(!sig)return {sign,0,false,false};
+    const int top=63-static_cast<int>(std::countl_zero(sig));
+    int exp=scale+top;
+    const bool tiny=exp<1-fmt.bias;
+    const int shift=tiny?1-fmt.bias-static_cast<int>(fmt.fraction)-scale:top-static_cast<int>(fmt.fraction);
+    auto rounded=fp_round_int(sig,shift);
+    if(tiny) return {sign|rounded.value,rounded.inexact?0x0a000000u:0u,rounded.rounded,rounded.inexact};
+    if(rounded.value==fmt.hidden()*2u){rounded.value>>=1;++exp;}
+    // FR is undefined for disabled overflow. Choose magnitude increase to infinity.
+    if(exp>fmt.bias)return {sign|fmt.infinity(),0x12000000u,true,true};
+    return {sign|(std::uint64_t(exp+fmt.bias)<<fmt.fraction)|(rounded.value&(fmt.hidden()-1u)),
+            rounded.inexact?0x02000000u:0u,rounded.rounded,rounded.inexact};
+}
+constexpr FpRawResult fp_add(std::uint64_t a,std::uint64_t b,FpFormat fmt,bool subtract) {
+    const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
+    const auto orig_a=a&~sign,orig_b=b&~sign;
+    // Rule for NaN propagation applies before negating FRB during subtraction.
+    if(orig_a>inf||orig_b>inf){
+        const bool signaling=(orig_a>inf&&!(a&quiet))||(orig_b>inf&&!(b&quiet));
+        return {(orig_a>inf?a:b)|quiet,signaling?0x01000000u:0u,false,false};
+    }
+    if(subtract)b^=sign;
+    if(orig_a==inf||orig_b==inf){
+        if(orig_a==inf&&orig_b==inf&&((a^b)&sign))return {inf|quiet,0x00800000u,false,false};
+        return {orig_a==inf?a:b,0,false,false};
+    }
+    if(!orig_a&&!orig_b)return {a&b&sign,0,false,false};
+    if(!orig_a)return {b,0,false,false};
+    if(!orig_b)return {a,0,false,false};
+    // Align smaller magnitude using three guard bits and right-jam. Sorting by
+    // positive IEEE encoding also sorts finite magnitudes, including subnormals.
+    if(orig_a<orig_b){const auto t=a;a=b;b=t;}
+    const auto ma=a&~sign,mb=b&~sign;
+    const auto field_a=static_cast<int>(ma>>fmt.fraction),field_b=static_cast<int>(mb>>fmt.fraction);
+    const int ea=field_a?field_a:1,eb=field_b?field_b:1;
+    const auto sa=((ma&(fmt.hidden()-1))|(field_a?fmt.hidden():0))<<3;
+    const auto sb=right_jam(((mb&(fmt.hidden()-1))|(field_b?fmt.hidden():0))<<3,static_cast<unsigned>(ea-eb));
+    const auto sum=((a^b)&sign)?sa-sb:sa+sb;
+    if(!sum)return {0,0,false,false}; // exact cancellation in RN nearest
+    return fp_round_format(sum,ea-fmt.bias-static_cast<int>(fmt.fraction)-3,(a&sign)!=0,fmt);
+}
+constexpr FpRawResult fp_div(std::uint64_t a,std::uint64_t b,FpFormat fmt) {
+    const auto sign=fmt.sign(),inf=fmt.infinity(),quiet=fmt.hidden()/2;
+    const auto ma=a&~sign,mb=b&~sign,out_sign=(a^b)&sign;
+    if(ma>inf||mb>inf){
+        const bool signaling=(ma>inf&&!(a&quiet))||(mb>inf&&!(b&quiet));
+        return {(ma>inf?a:b)|quiet,signaling?0x01000000u:0u,false,false};
+    }
+    if(ma==inf&&mb==inf)return {inf|quiet,0x00400000u,false,false};
+    if(!ma&&!mb)return {inf|quiet,0x00200000u,false,false};
+    if(ma==inf)return {out_sign|inf,0,false,false};
+    if(!mb)return {out_sign|inf,0x04000000u,false,false};
+    if(!ma||mb==inf)return {out_sign,0,false,false};
+    const auto field_a=static_cast<int>(ma>>fmt.fraction),field_b=static_cast<int>(mb>>fmt.fraction);
+    auto sa=(ma&(fmt.hidden()-1u))|(field_a?fmt.hidden():0u);
+    auto sb=(mb&(fmt.hidden()-1u))|(field_b?fmt.hidden():0u);
+    const int shift_a=static_cast<int>(fmt.fraction)-(63-static_cast<int>(std::countl_zero(sa)));
+    const int shift_b=static_cast<int>(fmt.fraction)-(63-static_cast<int>(std::countl_zero(sb)));
+    sa<<=shift_a;sb<<=shift_b;
+    int exp=(field_a?field_a:1)-(field_b?field_b:1)-shift_a+shift_b;
+    if(sa<sb){sa<<=1;--exp;}
+    // Restoring long division of normalized significands, keeping exactly
+    // target precision + guard/round/sticky; remainder determines sticky.
+    std::uint64_t quotient=1, remainder=sa-sb;
+    for(unsigned i=0;i<fmt.fraction+3u;++i){
+        remainder<<=1;quotient<<=1;
+        if(remainder>=sb){remainder-=sb;quotient|=1;}
+    }
+    if(remainder)quotient|=1;
+    return fp_round_format(quotient,exp-static_cast<int>(fmt.fraction)-3,out_sign!=0,fmt);
+}
+constexpr FpRawResult fp_mul_double(std::uint64_t a,std::uint64_t b) {
+    constexpr auto fmt=binary64;
+    const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
+    const auto ma=a&~sign,mb=b&~sign;
+    const auto out_sign=(a^b)&sign;
+    if(ma>inf||mb>inf){
+        const bool signaling=(ma>inf&&!(a&quiet))||(mb>inf&&!(b&quiet));
+        return {(ma>inf?a:b)|quiet,signaling?0x01000000u:0u,false,false};
+    }
+    if((ma==inf&&!mb)||(mb==inf&&!ma))return {inf|quiet,0x00100000u,false,false};
+    if(ma==inf||mb==inf)return {out_sign|inf,0,false,false};
+    if(!ma||!mb)return {out_sign,0,false,false};
+    const int ea=static_cast<int>(ma>>52),eb=static_cast<int>(mb>>52);
+    const auto sa=(ma&(fmt.hidden()-1u))|(ea?fmt.hidden():0u);
+    const auto sb=(mb&(fmt.hidden()-1u))|(eb?fmt.hidden():0u);
+    const auto lo=sa*sb,hi=mul_high(sa,sb);
+    const int top=hi?127-static_cast<int>(std::countl_zero(hi)):63-static_cast<int>(std::countl_zero(lo));
+    // Keep 53 significant bits + 3 guard/round/sticky bits of exact 106-bit product.
+    const unsigned shift=top>55?static_cast<unsigned>(top-55):0;
+    const auto sig=shift?((hi<<(64u-shift))|(lo>>shift)|std::uint64_t((lo&((std::uint64_t{1}<<shift)-1))!=0)):lo;
+    const int scale=(ea?ea:1)+(eb?eb:1)-2*(fmt.bias+52)+static_cast<int>(shift);
+    return fp_round_format(sig,scale,out_sign!=0,fmt);
+}
+constexpr FpRawResult fp_round_single(std::uint64_t value) {
+    const bool negative=(value>>63)!=0;
+    const auto mag=value&~binary64.sign();
+    const auto sign=negative?binary32.sign():0;
+    if(mag>=binary64.infinity()){
+        if(mag==binary64.infinity())return {sign|binary32.infinity(),0,false,false};
+        const auto payload=(mag&(binary64.hidden()-1u))>>29;
+        return {sign|binary32.infinity()|payload|binary32.hidden()/2,
+                (mag&(binary64.hidden()/2))?0u:0x01000000u,false,false};
+    }
+    const int field=static_cast<int>(mag>>52), exp=field?field:1;
+    const auto sig=(mag&(binary64.hidden()-1u))|(field?binary64.hidden():0u);
+    return fp_round_format(sig,exp-1023-52,negative,binary32);
+}
+constexpr FpRawResult fp_from_int(std::uint64_t bits) {
+    const bool negative=(bits>>63)!=0;
+    return fp_round_format(negative?-bits:bits,0,negative,binary64);
+}
+constexpr FpRawResult fp_to_int(std::uint64_t bits,bool word,bool toward_zero) {
+    const bool negative=(bits>>63)!=0;
+    const unsigned width=word?32u:64u;
+    const auto sign=std::uint64_t{1}<<(width-1u), mag=bits&~binary64.sign();
+    // Undefined upper word of FCTIW is model-defined sign extension; FPRF
+    // is undefined for all integer conversions and handled by the caller.
+    const auto finish=[word,sign](std::uint64_t result,std::uint32_t exc,bool fr,bool fi) {
+        if(word){result &= UINT32_MAX;if(result&sign)result|=0xffffffff00000000ull;}
+        return FpRawResult{result,exc,fr,fi};
+    };
+    if(mag>=binary64.infinity()){
+        const auto exc=0x100u|((mag>binary64.infinity()&&!(mag&(binary64.hidden()/2)))?0x01000000u:0u);
+        return finish(mag>binary64.infinity()||negative?sign:sign-1u,exc,false,false);
+    }
+    const int field=static_cast<int>(mag>>52), exp=field?field-1023:-1022;
+    const auto sig=(mag&(binary64.hidden()-1u))|(field?binary64.hidden():0u);
+    if(!sig)return finish(0,0,false,false);
+    if(exp>static_cast<int>(width-1u))return finish(negative?sign:sign-1u,0x100u,false,false);
+    const auto rounded=fp_round_int(sig,52-exp,toward_zero);
+    if(rounded.value>(negative?sign:sign-1u))return finish(negative?sign:sign-1u,0x100u,false,false);
+    return finish(negative?-rounded.value:rounded.value,rounded.inexact?0x02000000u:0u,rounded.rounded,rounded.inexact);
+}
+constexpr unsigned fp_result_class_raw(std::uint64_t bits,FpFormat fmt) {
+    const bool neg=(bits&fmt.sign())!=0;
+    const auto mag=bits&~fmt.sign();
+    if(mag>fmt.infinity())return 17u;
+    if(mag==fmt.infinity())return neg?9u:5u;
+    if(!mag)return neg?18u:2u;
+    if(mag<fmt.hidden())return neg?24u:20u;
+    return neg?8u:4u;
+}
+// FEX and VX are derived summaries, never independently writable. Reserved bit 52 is zero.
+constexpr std::uint32_t fp_status_summary(std::uint32_t fpscr) {
+    fpscr &= ~0x60000800u;
+    if (fpscr & 0x01f80700u) fpscr |= 0x20000000u;
+    const auto flags = (fpscr >> 22) & 0xf8u; // VX/OX/UX/ZX/XX -> VE/OE/UE/ZE/XE
+    if (flags & fpscr) fpscr |= 0x40000000u;
+    return fpscr;
+}
+constexpr std::uint32_t fp_apply_result(std::uint32_t fpscr,FpRawResult r,unsigned classification) {
+    if(r.exceptions&~fpscr)fpscr|=0x80000000u;
+    fpscr|=r.exceptions;
+    return fp_status_summary((fpscr&~0x0007f000u)|(unsigned(r.rounded)<<18)|(unsigned(r.inexact)<<17)|(classification<<12));
+}
+constexpr std::uint32_t vector_get(const Ppu::Vector& v, unsigned off, unsigned bytes) {
+    std::uint32_t out=0;
+    for (unsigned j=0;j<bytes;++j)out=(out<<8)|v[off+j];
+    return out;
+}
+constexpr void vector_put(Ppu::Vector& v, unsigned off, unsigned bytes, std::uint32_t x) {
+    for (unsigned j=bytes;j!=0;--j) {v[off+j-1]=static_cast<std::uint8_t>(x); x>>=8;}
+}
+constexpr std::int64_t vector_signed(std::uint32_t x, unsigned bytes) {
+    const auto modulus=std::int64_t{1}<<(bytes*8u);
+    return x>=modulus/2?std::int64_t{x}-modulus:std::int64_t{x};
+}
+template<class T> constexpr std::uint32_t comparison(T a, T b) {
+    return a < b ? 8u : a > b ? 4u : 2u;  // CR field LT, GT, EQ, SO
+}
+constexpr std::uint32_t swap_spr_halves(std::uint32_t field) {
+    return ((field & 31u) << 5) | (field >> 5);
+}
+// Keep fetch/decode/retire inside a budgeted loop instead of materializing
+// a multiword Result and crossing the step() ABI on every instruction.
+// This does not cache instruction bytes: every iteration sees current memory.
+template<bool single>
+Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
+    auto& pc = cpu.pc;
+    auto& gpr = cpu.gpr;
+    auto& fpr = cpu.fpr;
+    auto& vr = cpu.vr;
+    auto& vscr = cpu.vscr;
+    auto& lr = cpu.lr;
+    auto& ctr = cpu.ctr;
+    auto& cr = cpu.cr;
+    auto& xer = cpu.xer;
+    auto& fpscr = cpu.fpscr;
+    std::uint64_t retired = 0;
+    while (retired < budget) {
+        const auto cia = pc;
+        if (cia & 3u) return {Stop::alignment, retired, cia, 0};
+        std::uint32_t w;
+        if (!mem.fetch32(cia, w)) return {Stop::memory, retired, cia, 0};
+        const auto op = w >> 26;
+        const auto rt = (w >> 21) & 31u;
+        const auto ra = (w >> 16) & 31u;
+        const auto rb = (w >> 11) & 31u;
+        const auto xo = (w >> 1) & 1023u;
+        const auto ui = w & 0xffffu;
+        const auto si = sext(w, 16);
+        const auto base = ra ? gpr[ra] : 0;
+        const bool rc = (w & 1u) != 0;
+        auto next = cia + 4;
+        const Result unsupported{Stop::unsupported, retired, cia, w};
+
+        const auto set_field = [&](std::uint32_t field, std::uint32_t value) {
+            const auto shift = 28u - 4u * field;
+            cr = (cr & ~(15u << shift)) | ((value | (xer >> 31)) << shift);
+        };
+        const auto record = [&](std::uint64_t value) {
+            set_field(0, comparison(std::bit_cast<std::int64_t>(value), std::int64_t{0}));
+        };
+        const auto branch_condition = [&](std::uint32_t bo, std::uint32_t bi) {
+            if (!(bo & 4u)) --ctr;
+            const bool ctr_ok = (bo & 4u) || ((ctr != 0) != ((bo & 2u) != 0));
+            const bool cond_ok = (bo & 16u) || (((cr >> (31u - bi)) & 1u) == ((bo >> 3) & 1u));
+            return ctr_ok && cond_ok;
+        };
+
+        try {
+            switch (op) {
+            case 4: { // VMX logical operations use full 11-bit XO; bit zero is not Rc.
+                const auto vx=w&2047u;
+                if (vx==1028 || vx==1092 || vx==1156 || vx==1220 || vx==1284) {
+                    const auto a=vr[ra], b=vr[rb];
+                    for (unsigned i=0;i<16;++i) {
+                        const unsigned x=a[i],y=b[i];
+                        vr[rt][i]=static_cast<std::uint8_t>(vx==1028?x&y:vx==1092?x&~y:vx==1156?x|y:vx==1220?x^y:~(x|y));
+                    }
+                } else if (vx<1024 && (vx&63u)==8u && (vx&192u)<=64u) {
+                    // Odd/even signed/unsigned byte and halfword multiply, full widened product.
+                    const unsigned bytes=1u<<((vx>>6)&1u), stride=bytes*2u;
+                    const unsigned select=(vx&512u)?0u:bytes;
+                    const auto a=vr[ra], b=vr[rb];
+                    for (unsigned i=0;i<16;i+=stride) {
+                        const auto x=vector_get(a,i+select,bytes), y=vector_get(b,i+select,bytes);
+                        const auto lhs=(vx&256u)?vector_signed(x,bytes):std::int64_t{x};
+                        const auto rhs=(vx&256u)?vector_signed(y,bytes):std::int64_t{y};
+                        vector_put(vr[rt],i,stride,static_cast<std::uint32_t>(lhs*rhs));
+                    }
+                } else if (vx==1928 || vx==1672 || vx==1544 || vx==1800 || vx==1608) {
+                    // Saturating sums across all, half, or quarter of a vector (SAT is sticky).
+                    const unsigned group=vx==1928?16u:vx==1672?8u:4u;
+                    const unsigned width=vx==1928||vx==1672?4u:vx==1608?2u:1u;
+                    const bool unsigned_sum=vx==1544;
+                    const auto a=vr[ra], b=vr[rb];
+                    vr[rt]={};
+                    for (unsigned i=0;i<16;i+=group) {
+                        const auto dst=i+group-4u;
+                        const auto bv=vector_get(b,dst,4);
+                        auto sum=unsigned_sum?std::int64_t{bv}:vector_signed(bv,4);
+                        for(unsigned j=i;j<i+group;j+=width) {
+                            const auto x=vector_get(a,j,width);
+                            sum+=unsigned_sum?std::int64_t{x}:vector_signed(x,width);
+                        }
+                        const std::int64_t lo=unsigned_sum?0:INT32_MIN, hi=unsigned_sum?std::int64_t{UINT32_MAX}:INT32_MAX;
+                        if(sum<lo){sum=lo;vscr|=1;}
+                        else if(sum>hi){sum=hi;vscr|=1;}
+                        vector_put(vr[rt],dst,4,static_cast<std::uint32_t>(sum));
+                    }
+                } else if (vx<1536 && (vx&63u)==2u && (vx&192u)<=128u) {
+                    // Per-lane extrema and rounded averages; signed average rounds toward +infinity.
+                    const unsigned bytes=1u<<((vx>>6)&3u);
+                    const auto a=vr[ra], b=vr[rb];
+                    for (unsigned i=0;i<16;i+=bytes) {
+                        const auto x=vector_get(a,i,bytes), y=vector_get(b,i,bytes);
+                        const auto lhs=(vx&256u)?vector_signed(x,bytes):std::int64_t{x};
+                        const auto rhs=(vx&256u)?vector_signed(y,bytes):std::int64_t{y};
+                        const auto z=(vx&1024u)?(lhs+rhs+1)>>1:(vx&512u)?(lhs<rhs?lhs:rhs):(lhs>rhs?lhs:rhs);
+                        vector_put(vr[rt],i,bytes,static_cast<std::uint32_t>(z));
+                    }
+                } else if ((vx&63u)==6u && (vx&192u)<=128u && (vx&768u)!=256u) {
+                    // Integer lane comparison; VC Rc is bit 10 of the low 11 bits, not bit 0.
+                    const unsigned bytes=1u<<((vx>>6)&3u);
+                    const auto a=vr[ra], b=vr[rb];
+                    bool all=true, none=true;
+                    for(unsigned i=0;i<16;i+=bytes) {
+                        const auto x=vector_get(a,i,bytes), y=vector_get(b,i,bytes);
+                        const bool pred=!(vx&512u)?x==y:(vx&256u)?vector_signed(x,bytes)>vector_signed(y,bytes):x>y;
+                        vector_put(vr[rt],i,bytes,pred?UINT32_MAX:0u);
+                        all &= pred; none &= !pred;
+                    }
+                    if (vx&1024u) cr=(cr&~0xf0u)|(all?0x80u:none?0x20u:0u);
+                } else if (vx<1024 && (vx&63u)==4u && (vx&192u)<=128u) {
+                    // Per-lane rotate/shift: count masked to log2(lane width) bits.
+                    const unsigned bytes=1u<<((vx>>6)&3u), bits=bytes*8u;
+                    const auto a=vr[ra], b=vr[rb];
+                    for(unsigned i=0;i<16;i+=bytes) {
+                        const auto x=vector_get(a,i,bytes), y=vector_get(b,i,bytes)&(bits-1u);
+                        const auto z=(vx&768u)==0?static_cast<std::uint32_t>((std::uint64_t{x}<<y)|(std::uint64_t{x}>>(bits-y))):
+                            (vx&768u)==256?x<<y:(vx&768u)==512?x>>y:static_cast<std::uint32_t>(vector_signed(x,bytes)>>y);
+                        vector_put(vr[rt],i,bytes,z);
+                    }
+                } else if (vx==1540) { // MFVSCR
+                    if (ra||rb) return unsupported;
+                    vr[rt]={}; vector_put(vr[rt],12,4,vscr);
+                } else if (vx==1604) { // MTVSCR
+                    if (rt||ra) return unsupported;
+                    vscr=vector_get(vr[rb],12,4)&0x00010001u;
+                } else if (vx==384 || vx==1408 || (vx%64u==0 && (vx&0xffu)<=128u && (vx&768u)!=256u)) {
+                    const unsigned kind=vx&768u;
+                    const bool sub=(vx&1024u)!=0, carry=vx==384 || vx==1408;
+                    const unsigned bytes=carry?4u:1u<<((vx>>6)&3u);
+                    // Each lane uses exact integer arithmetic with a separate carry or saturation.
+                    const std::int64_t modulus=std::int64_t{1}<<(bytes*8u), half=modulus/2;
+                    const auto a=vr[ra], b=vr[rb];
+                    for (unsigned i=0;i<16;i+=bytes) {
+                        const auto x=vector_get(a,i,bytes), y=vector_get(b,i,bytes);
+                        std::int64_t lhs=x, rhs=y;
+                        if (kind==768u) {if(lhs>=half)lhs-=modulus;if(rhs>=half)rhs-=modulus;}
+                        auto r=sub?lhs-rhs:lhs+rhs;
+                        if (carry) r=sub?x>=y:r>=modulus;
+                        else if (kind==512u || kind==768u) {
+                            const auto min=kind==768u?-half:0, max=kind==768u?half-1:modulus-1;
+                            if (r<min) {r=min;vscr|=1;}
+                            else if (r>max) {r=max;vscr|=1;}
+                        }
+                        vector_put(vr[rt],i,bytes,static_cast<std::uint32_t>(r));
+                    }
+                } else return unsupported;
+                break;
+            }
+            case 7: gpr[rt] = gpr[ra] * si; break; // mulli
+            case 8: { // subfic RT,RA,SI: CA means no unsigned borrow (in 64-bit mode).
+                const auto a = gpr[ra];
+                gpr[rt] = si - a;
+                xer = (xer & ~(1u<<29)) | (si >= a ? 1u<<29 : 0u);
+                break;
+            }
+            case 10: case 11: { // cmpli / cmpi
+                if (w & (1u << 22)) return unsupported;
+                const auto v = gpr[ra];
+                const bool wide = (w & (1u << 21)) != 0;
+                const auto value = op == 10
+                    ? (wide ? comparison(v, std::uint64_t{ui}) : comparison(static_cast<std::uint32_t>(v), ui))
+                    : (wide ? comparison(std::bit_cast<std::int64_t>(v), std::bit_cast<std::int64_t>(si))
+                            : comparison(std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(v)),
+                                         std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(si))));
+                set_field(w >> 23 & 7u, value);
+                break;
+            }
+            case 12: case 13: { // addic / addic.
+                const auto a = gpr[ra];
+                const auto sum = a + si;
+                xer = (xer & ~(1u << 29)) | (sum < a ? 1u << 29 : 0u);
+                gpr[rt] = sum;
+                if (op == 13) record(sum);
+                break;
+            }
+            case 14: gpr[rt] = base + si; break; // addi
+            case 15: gpr[rt] = base + (si << 16); break; // addis
+            case 16: // bc
+                if (branch_condition(rt, ra)) next = (w & 2u ? 0 : cia) + sext(w & 0xfffcu, 16);
+                if (rc) lr = cia + 4;
+                break;
+            case 17:
+                if (w != 0x44000002u) return unsupported;
+                pc = next;
+                return {Stop::syscall, retired + 1, cia, w};
+            case 18: // b
+                next = (w & 2u ? 0 : cia) + sext(w & 0x03fffffcu, 26);
+                if (rc) lr = cia + 4;
+                break;
+            case 19: { // bclr / bcctr
+                if ((xo != 16u && xo != 528u) || (w & 0x0000e000u)) return unsupported;
+                if (xo == 528u && !(rt & 4u)) return unsupported;
+                const auto target = (xo == 16u ? lr : ctr) & ~std::uint64_t{3};
+                if (branch_condition(rt, ra)) next = target;
+                if (rc) lr = cia + 4;
+                break;
+            }
+            case 20: case 21: case 23: { // rlwimi / rlwinm / rlwnm: replicated ROTL32, circular 64-bit MASK.
+                const auto mb=(w>>6)&31u, me=(w>>1)&31u;
+                const auto sh = op == 23 ? static_cast<unsigned>(gpr[rb] & 31u) : rb;
+                const auto r=std::rotl(static_cast<std::uint32_t>(gpr[rt]),static_cast<int>(sh));
+                const auto dup=(std::uint64_t{r}<<32)|r;
+                const auto hi=UINT64_MAX>>(32u+mb), lo=UINT64_MAX<<(31u-me);
+                const auto mask = mb<=me ? hi&lo : hi|lo;
+                const auto insert = dup & mask;
+                gpr[ra] = op == 20 ? (gpr[ra] & ~mask) | insert : insert;
+                if(rc) record(gpr[ra]);
+                break;
+            }
+            case 24: gpr[ra] = gpr[rt] | ui; break;
+            case 25: gpr[ra] = gpr[rt] | (std::uint64_t{ui} << 16); break;
+            case 26: gpr[ra] = gpr[rt] ^ ui; break;
+            case 27: gpr[ra] = gpr[rt] ^ (std::uint64_t{ui} << 16); break;
+            case 28: gpr[ra] = gpr[rt] & ui; record(gpr[ra]); break;
+            case 29: gpr[ra] = gpr[rt] & (std::uint64_t{ui} << 16); record(gpr[ra]); break;
+            case 30: { // MD forms: rldicl (0), rldicr (1), rldic (2), rldimi (3)
+                const auto kind=(w>>2)&7u;
+                if (kind > 3) { // MDS forms: rldcl (8), rldcr (9), all other XO reserved.
+                    const unsigned mds = (w >> 1) & 15u;
+                    if (mds != 8 && mds != 9) return unsupported;
+                    const unsigned edge = ((w >> 6) & 31u) | (w & 32u);
+                    const auto mask = mds == 8 ? UINT64_MAX >> edge : UINT64_MAX << (63u - edge);
+                    const auto sh = static_cast<int>(gpr[rb] & 63u);
+                    gpr[ra] = std::rotl(gpr[rt], sh) & mask;
+                    if (rc) record(gpr[ra]);
+                    break;
+                }
+                const unsigned sh = rb | ((w & 2u) << 4);
+                const unsigned mb = ((w >> 6) & 31u) | (w & 32u);
+                constexpr auto ones = ~std::uint64_t{0};
+                const auto from_mb = ones >> mb, through_me = ones << sh;
+                // rldicl clears only bits left of MB (IBM numbering). The rotate
+                // wraps; unlike rldic, this mask always ends at bit 63.
+                const auto mask = kind==0 ? from_mb : kind==1 ? (ones << (63u - mb)) :
+                                  ((mb <= 63u - sh) ? (from_mb & through_me) : (from_mb | through_me));
+                const auto insert = std::rotl(gpr[rt], static_cast<int>(sh)) & mask;
+                gpr[ra] = kind == 3 ? (gpr[ra] & ~mask) | insert : insert;
+                if (rc) record(gpr[ra]);
+                break;
+            }
+            case 31: {
+                // Canonical heavyweight sync only; this PPU executes memory operations in order.
+                if (w == 0x7c0004acu) break;
+                if (xo == 278u) { // dcbt TH=0: user prefetch hint, no cache/TLB in this model.
+                    if (rt != 0 || rc) return unsupported;
+                    break; // No guest load, protection fault or architectural register write.
+                }
+                if (xo == 144u) { // Classic mtcrf (L=0) or single-field mtocrf (L=1).
+                    const auto fxm = (w >> 12) & 255u;
+                    if ((w & (1u<<11)) || rc) return unsupported;
+                    std::uint32_t mask = 0;
+                    if (w & (1u<<20)) {
+                        if (!std::has_single_bit(fxm)) return unsupported;
+                        mask = 15u << (4 * std::countr_zero(fxm));
+                    } else {
+                        for (unsigned i=0;i<8;++i)
+                            if (fxm & (1u<<i)) mask |= 15u << (4*i);
+                    }
+                    cr = (cr & ~mask) | (static_cast<std::uint32_t>(gpr[rt]) & mask);
+                    break;
+                }
+                if (xo == 19u) { // mfcr RT: classic full-register XFX form only.
+                    if (ra != 0 || rb != 0 || rc) return unsupported;
+                    gpr[rt] = cr; // Zero-extend all eight CR fields into GPR bits 32..63.
+                    break;
+                }
+                if (xo==0u || xo==32u) { // cmp or cmpl: BF, reserved bit, L, RA, RB (Rc reserved).
+                    if(rc || (w&(1u<<22))) return unsupported;
+                    const bool wide=(w&(1u<<21))!=0;
+                    const auto a=gpr[ra], b=gpr[rb];
+                    const auto aw=static_cast<std::uint32_t>(a), bw=static_cast<std::uint32_t>(b);
+                    const auto value=xo==32u ? (wide?comparison(a,b):comparison(aw,bw)) :
+                        (wide?comparison(std::bit_cast<std::int64_t>(a),std::bit_cast<std::int64_t>(b)):
+                              comparison(std::bit_cast<std::int32_t>(aw),std::bit_cast<std::int32_t>(bw)));
+                    set_field((w>>23)&7u,value);
+                    break;
+                }
+                if (xo==7 || xo==39 || xo==71 || xo==135 || xo==167 || xo==199) { // vector element load/store
+                    if (rc) return unsupported;
+                    const unsigned bytes=1u<<((xo>>5)&3u);
+                    const auto ea=(base+gpr[rb])&~std::uint64_t{bytes-1};
+                    const auto index=static_cast<unsigned>(ea&15u);
+                    if (xo<128) {
+                        const auto x=static_cast<std::uint32_t>(mem.read(ea,bytes));
+                        vr[rt]={}; // remaining bytes architecturally undefined: choose zero.
+                        vector_put(vr[rt],index,bytes,x);
+                    } else mem.write(ea,bytes,vector_get(vr[rt],index,bytes));
+                    break;
+                }
+                if (xo==103 || xo==359 || xo==231 || xo==487) { // LVX/LVXL/STVX/STVXL
+                    if (rc) return unsupported;
+                    const auto ea = (base + gpr[rb]) & ~std::uint64_t{15};
+                    if (!mem.covers(ea,16)) return {Stop::memory, retired, cia, w};
+                    if (xo==103 || xo==359) {
+                        auto data=vr[rt];
+                        for (unsigned i=0;i<16;++i)data[i]=static_cast<std::uint8_t>(mem.read(ea+i,1));
+                        vr[rt]=data;
+                    } else mem.copy(ea,vr[rt]);
+                    break;
+                }
+                if (xo == 535 || xo == 567 || xo == 599 || xo == 631 ||
+                    xo == 663 || xo == 695 || xo == 727 || xo == 759 || xo == 983) {
+                    const bool update = xo == 567 || xo == 631 || xo == 695 || xo == 759;
+                    if (rc || (update && ra == 0)) return unsupported;
+                    const auto ea = base + gpr[rb];
+                    if (xo == 535 || xo == 567) fpr[rt] = fp_load_single(static_cast<std::uint32_t>(mem.read(ea, 4)));
+                    else if (xo == 599 || xo == 631) fpr[rt] = mem.read(ea, 8);
+                    else if (xo == 663 || xo == 695) {
+                        const auto bits = fp_store_single(fpr[rt]);
+                        if (!bits) return {Stop::model_limit, retired, cia, w};
+                        mem.write(ea, 4, *bits);
+                    } else mem.write(ea, xo == 983 ? 4u : 8u, fpr[rt]);
+                    if (update) gpr[ra] = ea;
+                    break;
+                }
+                if (xo == 21u || xo == 23u || xo == 149u) { // ldx, lwzx or stdx (no update); Rc reserved
+                    if (rc) return unsupported;
+                    const auto ea = base + gpr[rb];
+                    if (xo == 149u) mem.write(ea, 8, gpr[rt]);
+                    else gpr[rt] = mem.read(ea, xo == 23u ? 4u : 8u);
+                    break;
+                }
+                const auto spr = swap_spr_halves((w >> 11) & 1023u);
+                if (xo == 339 || xo == 467) { // mfspr / mtspr
+                    if (rc) return unsupported;
+                    if (spr == 1) {
+                        if (xo == 339) gpr[rt] = xer;
+                        else xer = static_cast<std::uint32_t>(gpr[rt]) & 0xe000007fu;
+                    } else if (spr == 8 || spr == 9) {
+                        auto& reg = spr == 8 ? lr : ctr;
+                        if (xo == 339) gpr[rt] = reg;
+                        else reg = gpr[rt];
+                    } else return unsupported;
+                    break;
+                }
+                std::uint64_t out;
+                auto dest = ra;
+                switch (xo) {
+                case 104: case 616: { // neg[.] / nego[.] RT, RA; RB is reserved.
+                    if (rb != 0) return unsupported;
+                    const auto a = gpr[ra];
+                    dest = rt; out = std::uint64_t{0} - a;
+                    if (xo == 616)
+                        xer = (xer & ~(1u<<30)) | (a == (std::uint64_t{1}<<63) ? 0xc0000000u : 0u);
+                    break;
+                }
+                case 28: out = gpr[rt] & gpr[rb]; break;
+                case 60: out = gpr[rt] & ~gpr[rb]; break; // andc
+                case 954: case 922: case 986: // extsb[.] / extsh[.] / extsw[.]: sign-extend into the entire GPR.
+                    if (rb != 0) return unsupported; // reserved X-form field
+                    out = sext(static_cast<std::uint32_t>(gpr[rt]), xo == 954 ? 8 : xo == 922 ? 16 : 32);
+                    break;
+                case 24: case 536: { // slw[.] / srw[.] RA,RS,RB
+                    const auto n = gpr[rb] & 63u;
+                    const auto x = static_cast<std::uint32_t>(gpr[rt]);
+                    out = n >= 32 ? 0u : (xo == 24 ? std::uint32_t(x << n) : x >> n);
+                    break;
+                }
+                case 27: case 539: { // sld[.] / srd[.]: count is seven bits, not six
+                    const auto n = gpr[rb] & 127u;
+                    out = n >= 64 ? 0 : (xo == 27 ? gpr[rt] << n : gpr[rt] >> n);
+                    break;
+                }
+                case 233: case 745: { // mulld / mulldo
+                    const auto a = gpr[ra], b = gpr[rb];
+                    out = a * b; // low doubleword, defined modulo 2^64
+                    dest = rt;
+                    if (xo == 745) {
+                        constexpr auto sign = std::uint64_t{1} << 63;
+                        const auto ma = (a & sign) ? -a : a, mb = (b & sign) ? -b : b;
+                        const auto limit = ((a ^ b) & sign) ? sign : sign - 1;
+                        const bool overflow = ma != 0 && mb > limit / ma;
+                        // OV is replaced; SO is sticky. Record the updated SO below.
+                        xer = (xer & ~(1u << 30)) | (overflow ? 0xc0000000u : 0u);
+                    }
+                    break;
+                }
+                case 9: case 73: { // mulhdu[.] / mulhd[.]
+                    const auto a = gpr[ra], b = gpr[rb];
+                    out = mul_high(a, b);
+                    // Signed high half: subtract each opposite operand if its partner is negative.
+                    if (xo == 73) {
+                        if (a >> 63) out -= b;
+                        if (b >> 63) out -= a;
+                    }
+                    dest = rt;
+                    break;
+                }
+                case 11: case 75: { // mulhwu[.] / mulhw[.]
+                    const auto a = static_cast<std::uint32_t>(gpr[ra]);
+                    const auto b = static_cast<std::uint32_t>(gpr[rb]);
+                    const auto product = xo == 11 ? std::uint64_t{a} * b : sext(a, 32) * sext(b, 32);
+                    const auto high = static_cast<std::uint32_t>(product >> 32);
+                    out = xo == 11 ? high : sext(high, 32);
+                    dest = rt;
+                    break;
+                }
+                case 235: { // mullw[.] RT,RA,RB (OE=0); full signed 32x32 -> 64.
+                    const auto a=sext(static_cast<std::uint32_t>(gpr[ra]),32);
+                    const auto b=sext(static_cast<std::uint32_t>(gpr[rb]),32);
+                    dest=rt; out=a*b; // unsigned representation, no host signed-overflow UB
+                    break;
+                }
+                case 489: case 1001: { // divd[.] / divdo[.], signed quotient toward zero
+                    const auto a = std::bit_cast<std::int64_t>(gpr[ra]);
+                    const auto b = std::bit_cast<std::int64_t>(gpr[rb]);
+                    const bool overflow = b == 0 || (a == INT64_MIN && b == -1);
+                    // RT is architecturally undefined on overflow. Choose zero, as for divdu.
+                    dest = rt;
+                    out = overflow ? 0 : static_cast<std::uint64_t>(a / b);
+                    if (xo == 1001)
+                        xer = (xer & ~(1u << 30)) | (overflow ? 0xc0000000u : 0u);
+                    break;
+                }
+                case 457: case 969: { // divdu[.] or divduo[.], full unsigned 64-bit operands
+                    const auto a=gpr[ra], b=gpr[rb];
+                    dest=rt;
+                    // The ISA leaves RT (and recorded LT/GT/EQ) undefined for divisor zero.
+                    // Choose zero deterministically, without evaluating a host division by zero.
+                    out=b ? a/b : 0;
+                    if (xo==969) xer=(xer & ~(1u<<30)) | (b ? 0u : 0xc0000000u);
+                    break;
+                }
+                case 459: case 971: // divwu[.] / divwuo[.]
+                case 491: case 1003: { // divw[.] / divwo[.]
+                    const auto a = static_cast<std::uint32_t>(gpr[ra]);
+                    const auto b = static_cast<std::uint32_t>(gpr[rb]);
+                    const bool signed_word = (xo & 511u) == 491;
+                    const auto sa = std::bit_cast<std::int32_t>(a), sb = std::bit_cast<std::int32_t>(b);
+                    const bool overflow = b == 0 || (signed_word && sa == INT32_MIN && sb == -1);
+                    dest = rt;
+                    // RT on overflow and the upper word of a valid quotient are undefined.
+                    // Choose the deterministic zero policy observed in pinned PS3 autotests.
+                    out = overflow ? 0u : (signed_word ? static_cast<std::uint32_t>(sa / sb) : a / b);
+                    if (xo & 512u)
+                        xer = (xer & ~(1u<<30)) | (overflow ? 0xc0000000u : 0u);
+                    break;
+                }
+                case 792: case 824: // sraw[.] / srawi[.]
+                case 794: case 826: case 827: { // srad[.] / sradi[.] (XS-form SH[5] in bit 1)
+                    const bool word = xo == 792 || xo == 824;
+                    const auto v = word ? sext(static_cast<std::uint32_t>(gpr[rt]), 32) : gpr[rt];
+                    const unsigned n = xo == 824 ? rb :
+                        xo >= 826 ? rb | ((w & 2u) << 4) :
+                        static_cast<unsigned>(gpr[rb] & (word ? 63u : 127u));
+                    const bool negative = (v >> 63) != 0;
+                    // C++20 specifies arithmetic signed right shift. Keep host counts below 64.
+                    out = n >= 64 ? (negative ? UINT64_MAX : 0) :
+                        static_cast<std::uint64_t>(std::bit_cast<std::int64_t>(v) >> n);
+                    const auto discarded = n >= 64 ? v : v & ((std::uint64_t{1} << n) - 1);
+                    xer = (xer & ~(1u<<29)) | (negative && discarded ? 1u<<29 : 0u);
+                    break;
+                }
+                case 26: case 58: // cntlzw[.] / cntlzd[.] RA,RS; zero has 32 / 64 leading zero bits.
+                    if (rb != 0) return unsupported;
+                    out = static_cast<std::uint64_t>(xo == 26 ? std::countl_zero(static_cast<std::uint32_t>(gpr[rt])) : std::countl_zero(gpr[rt]));
+                    break;
+                case 124: out = ~(gpr[rt] | gpr[rb]); break; // nor[.]
+                case 284: out = ~(gpr[rt] ^ gpr[rb]); break; // eqv[.]
+                case 412: out = gpr[rt] | ~gpr[rb]; break; // orc[.]
+                case 476: out = ~(gpr[rt] & gpr[rb]); break; // nand[.]
+                case 316: out = gpr[rt] ^ gpr[rb]; break;
+                case 444: out = gpr[rt] | gpr[rb]; break;
+                case 266: case 778: // add / addo
+                case 10: case 522: // addc / addco
+                case 138: case 650: // adde / addeo
+                case 234: case 746: // addme / addmeo
+                case 202: case 714: // addze / addzeo
+                case 40: case 552: // subf / subfo
+                case 8: case 520: // subfc / subfco
+                case 136: case 648: // subfe / subfeo
+                case 232: case 744: // subfme / subfmeo
+                case 200: case 712: { // subfze / subfzeo
+                    const unsigned kind = xo & 511u;
+                    const bool minus_one = kind == 234 || kind == 232;
+                    const bool zero = kind == 202 || kind == 200;
+                    if ((minus_one || zero) && rb != 0) return unsupported;
+                    const bool sub = kind == 40 || kind == 8 || kind == 136 || kind == 232 || kind == 200;
+                    const bool extended = kind == 138 || kind == 136 || minus_one || zero;
+                    const auto a = sub ? ~gpr[ra] : gpr[ra];
+                    const auto b = minus_one ? UINT64_MAX : zero ? std::uint64_t{0} : gpr[rb];
+                    const std::uint64_t carry = extended ? (xer >> 29) & 1u : unsigned(sub);
+                    const auto sum = a + b;
+                    out = sum + carry;
+                    dest = rt;
+                    if (kind != 266 && kind != 40) {
+                        const bool carry_out = sum < a || out < sum;
+                        xer = (xer & ~(1u<<29)) | (carry_out ? 1u<<29 : 0u);
+                    }
+                    if (xo & 512u) {
+                        const bool overflow = ((~(a ^ b) & (a ^ out)) >> 63) != 0;
+                        xer = (xer & ~(1u<<30)) | (overflow ? 0xc0000000u : 0u);
+                    }
+                    break;
+                }
+                default: return unsupported;
+                }
+                gpr[dest] = out;
+                if (rc) record(out);
+                break;
+            }
+            case 32: case 33: case 34: case 35: case 36: case 37:
+            case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: {
+                const bool update = (op & 1u) != 0;
+                const bool store = (op >= 36 && op <= 39) || op >= 44;
+                if (update && (ra == 0 || (!store && ra == rt))) return unsupported;
+                const auto ea = base + si;
+                const unsigned width = (op <= 33 || (op >= 36 && op <= 37)) ? 4
+                    : ((op >= 34 && op <= 35) || (op >= 38 && op <= 39)) ? 1 : 2;
+                if (store) mem.write(ea, width, gpr[rt]);
+                else {
+                    const auto value = mem.read(ea, width);
+                    gpr[rt] = (op == 42 || op == 43) ? sext(static_cast<std::uint32_t>(value), 16) : value;
+                }
+                if (update) gpr[ra] = ea;
+                break;
+            }
+            case 48: case 49: case 50: case 51:
+            case 52: case 53: case 54: case 55: { // lfs/lfd/stfs/stfd + update forms
+                const bool update = (op & 1u) != 0;
+                if (update && ra == 0) return unsupported;
+                const auto ea = base + si;
+                if (op < 50) fpr[rt] = fp_load_single(static_cast<std::uint32_t>(mem.read(ea, 4)));
+                else if (op < 52) fpr[rt] = mem.read(ea, 8);
+                else if (op < 54) {
+                    const auto bits = fp_store_single(fpr[rt]);
+                    if (!bits) return {Stop::model_limit, retired, cia, w};
+                    mem.write(ea, 4, *bits);
+                } else mem.write(ea, 8, fpr[rt]);
+                if (update) gpr[ra] = ea;
+                break;
+            }
+            case 59: { // Binary32 arithmetic; operands must be representable in binary32.
+                const auto kind=xo&31u, frc=(w>>6)&31u;
+                if ((kind!=25&&kind!=20&&kind!=21&&kind!=18)||(kind==25?rb!=0:frc!=0))return unsupported;
+                if (fpscr&0xffu)return {Stop::model_limit, retired, cia, w};
+                const auto rhs=kind==25?frc:rb;
+                const auto a=fp_store_single(fpr[ra]), b=fp_store_single(fpr[rhs]);
+                if(!a||!b||fp_load_single(*a)!=fpr[ra]||fp_load_single(*b)!=fpr[rhs])
+                    return {Stop::model_limit, retired, cia, w};
+                FpRawResult r{};
+                if(kind==25){const auto m=fp_muls(*a,*b);r={m.word,m.exceptions,m.rounded,m.inexact};}
+                else r=kind==18?fp_div(*a,*b,binary32):fp_add(*a,*b,binary32,kind==20);
+                fpscr=fp_apply_result(fpscr,r,fp_result_class_raw(r.bits,binary32));
+                fpr[rt]=fp_load_single(static_cast<std::uint32_t>(r.bits));
+                if(rc)cr=(cr&0xf0ffffffu)|((fpscr>>4)&0x0f000000u);
+                break;
+            }
+            case 63: {
+                if(xo==18||xo==20||xo==21||xo==12||xo==846||xo==14||xo==15||xo==814||xo==815||(xo&31u)==25){
+                    const bool div=xo==18, add=xo==20||xo==21, mul=(xo&31u)==25, single_result=xo==12;
+                    const bool to_int=xo==14||xo==15||xo==814||xo==815;
+                    if(mul?rb!=0:(!add&&!div&&ra!=0))return unsupported;
+                    if(fpscr&0xffu)return {Stop::model_limit,retired,cia,w};
+                    const auto r=div?fp_div(fpr[ra],fpr[rb],binary64):add?fp_add(fpr[ra],fpr[rb],binary64,xo==20):mul?fp_mul_double(fpr[ra],fpr[(w>>6)&31u]):single_result?fp_round_single(fpr[rb]):
+                        to_int?fp_to_int(fpr[rb],xo==14||xo==15,xo==15||xo==815):fp_from_int(fpr[rb]);
+                    // For floating-to-integer FPRF is undefined; choose zero.
+                    fpscr=fp_apply_result(fpscr,r,to_int?0u:fp_result_class_raw(r.bits,single_result?binary32:binary64));
+                    fpr[rt]=single_result?fp_load_single(static_cast<std::uint32_t>(r.bits)):r.bits;
+                    if(rc)cr=(cr&0xf0ffffffu)|((fpscr>>4)&0x0f000000u);
+                    break;
+                }
+                if (xo==0 || xo==32) { // FCMPU / FCMPO: ordered numeric comparison, NaNs unordered.
+                    if (rc || (rt&3u)) return unsupported;
+                    if (fpscr&0x84u) return {Stop::model_limit, retired, cia, w}; // enabled invalid exception or NI
+                    constexpr std::uint64_t sign=std::uint64_t{1}<<63, infinity=0x7ff0000000000000ull;
+                    const auto a=fpr[ra], b=fpr[rb], ma=a&~sign, mb=b&~sign;
+                    const bool nan=ma>infinity || mb>infinity;
+                    const bool snan=(ma>infinity && !(a&0x0008000000000000ull)) || (mb>infinity && !(b&0x0008000000000000ull));
+                    const unsigned c=nan?1u:(a==b||(!ma&&!mb))?2u:
+                        ((a^b)&sign)?((a&sign)?8u:4u):((a&sign)?(ma>mb?8u:4u):(ma<mb?8u:4u));
+                    const auto exc=(snan?0x01000000u:0u)|(xo==32&&nan?0x00080000u:0u);
+                    if (exc&~fpscr) fpscr|=0x80000000u;
+                    fpscr=fp_status_summary((fpscr&~0x0000f000u)|(c<<12)|exc);
+                    const auto shift=28u-4u*(rt>>2);
+                    cr=(cr&~(15u<<shift))|(c<<shift);
+                    break;
+                }
+                if (xo==134) { // MTFSFI
+                    if ((rt&3u)||ra||(rb&1u)) return unsupported;
+                    const auto shift=28u-4u*(rt>>2);
+                    fpscr=fp_status_summary((fpscr&~(15u<<shift))|((rb>>1)<<shift));
+                } else if (xo==711) { // MTFSF: FLM selects fields independently.
+                    if (w&0x02010000u) return unsupported;
+                    const auto flm=(w>>17)&255u;
+                    std::uint32_t mask=0;
+                    for (unsigned i=0;i<8;++i) if(flm&(1u<<i))mask|=15u<<(4u*i);
+                    fpscr=fp_status_summary((fpscr&~mask)|(static_cast<std::uint32_t>(fpr[rb])&mask));
+                } else if (xo==583) { // MFFS: choose a quiet-NaN marker for undefined upper word.
+                    if (ra||rb) return unsupported;
+                    fpr[rt]=0xfff8000000000000ull|fpscr;
+                } else if (xo==70 || xo==38) { // MTFSB0 / MTFSB1, set/clear FPSCR bit.
+                    if (ra||rb) return unsupported;
+                    const auto mask=1u<<(31u-rt);
+                    if (xo==38) {
+                        if (mask&0x1ff80700u&~fpscr)fpscr|=0x80000000u;
+                        fpscr|=mask;
+                    } else fpscr&=~mask;
+                    fpscr=fp_status_summary(fpscr);
+                } else { // Noncomputational FP moves: no FPSCR effects.
+                    if (ra != 0 || (xo != 72 && xo != 40 && xo != 264 && xo != 136)) return unsupported;
+                    const auto bits = fpr[rb];
+                    constexpr auto sign = std::uint64_t{1} << 63;
+                    fpr[rt] = xo == 72 ? bits : xo == 40 ? bits ^ sign : xo == 264 ? bits & ~sign : bits | sign;
+                }
+                if (rc) cr = (cr & 0xf0ffffffu) | ((fpscr >> 4) & 0x0f000000u);
+                break;
+            }
+            case 58: case 62: { // ld / ldu / lwa and std / stdu
+                const auto form = w & 3u;
+                if (form == 3 || (op == 62 && form == 2)) return unsupported;
+                const bool update = form == 1;
+                if (update && (ra == 0 || (op == 58 && ra == rt))) return unsupported;
+                const auto ea = base + sext(w & 0xfffcu, 16);
+                if (op == 62) mem.write(ea, 8, gpr[rt]);
+                else if (form == 2) gpr[rt] = sext(static_cast<std::uint32_t>(mem.read(ea, 4)), 32);
+                else gpr[rt] = mem.read(ea, 8);
+                if (update) gpr[ra] = ea;
+                break;
+            }
+            default: return unsupported;
+            }
+        } catch (const std::out_of_range&) {
+            return {Stop::memory, retired, cia, w};
+        }
+
+        pc = next;
+        ++retired;
+        if constexpr (single) return {Stop::running, retired, cia, w};
+    }
+    return {Stop::budget, retired, pc, 0};
+}
+} // namespace
+
+Result Ppu::step(Memory& mem) { return execute<true>(*this, mem, 1); }
+
+Result Ppu::run(Memory& mem, std::uint64_t budget) {
+    return execute<false>(*this, mem, budget);
+}
+} // namespace cellseed

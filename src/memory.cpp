@@ -1,0 +1,314 @@
+#include "cellseed/cpu.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+#include <utility>
+#include <new>
+
+namespace cellseed {
+bool Memory::covers_region(const std::vector<std::uint8_t>& region,std::uint64_t base,std::uint64_t a,std::uint64_t n) noexcept {
+    if(region.empty() || a<base) return false;
+    const auto offset=a-base;
+    return offset<=region.size() && n<=region.size()-offset;
+}
+void Memory::clear_rsx_io() noexcept {
+    rsx_ea_.fill(0);rsx_io_.fill(io_unmapped);
+}
+bool Memory::covers_1m_heap(std::uint64_t ea,std::uint64_t size) const noexcept {
+    if(!size || ea<arena_base || ea-arena_base>=page*pages ||
+       (ea|size)&(io_page-1) || size>page*pages-(ea-arena_base) ||
+       !covers_heap(ea,size)) return false;
+    const auto first=static_cast<std::size_t>((ea-arena_base)/page),count=static_cast<std::size_t>(size/page);
+    return std::all_of(ownership_1m_.begin()+static_cast<std::ptrdiff_t>(first),
+                       ownership_1m_.begin()+static_cast<std::ptrdiff_t>(first+count),[](bool x){return x;});
+}
+RsxIoResult Memory::map_rsx_io(std::uint64_t io,std::uint64_t ea,std::uint64_t size) noexcept {
+    if(!has_rsx_context() || !size || (io|ea|size)&(io_page-1) ||
+       io>=rsx_io_limit || size>rsx_io_limit-io || !covers_1m_heap(ea,size))
+        return RsxIoResult::invalid;
+    const auto io_first=static_cast<std::size_t>(io/io_page),ea_first=static_cast<std::size_t>((ea-arena_base)/io_page);
+    const auto count=static_cast<std::size_t>(size/io_page);
+    // Validate all associations before either direction changes. The model
+    // accepts new, disjoint pages and identical idempotent mappings only.
+    for(std::size_t i=0;i<count;++i) {
+        const auto addr=static_cast<std::uint32_t>(ea+i*io_page);
+        if((rsx_ea_[io_first+i] && rsx_ea_[io_first+i]!=addr) ||
+           (rsx_io_[ea_first+i]!=io_unmapped && rsx_io_[ea_first+i]!=io_first+i))
+            return RsxIoResult::conflict;
+    }
+    for(std::size_t i=0;i<count;++i) {
+        rsx_ea_[io_first+i]=static_cast<std::uint32_t>(ea+i*io_page);
+        rsx_io_[ea_first+i]=static_cast<std::uint16_t>(io_first+i);
+    }
+    return RsxIoResult::ready;
+}
+RsxIoResult Memory::unmap_rsx_io(std::uint64_t io,std::uint64_t size) noexcept {
+    if(!has_rsx_context() || !size || (io|size)&(io_page-1) ||
+       io>=rsx_io_limit || size>rsx_io_limit-io) return RsxIoResult::invalid;
+    const auto first=static_cast<std::size_t>(io/io_page),count=static_cast<std::size_t>(size/io_page);
+    for(std::size_t i=0;i<count;++i) {
+        const auto ea=rsx_ea_[first+i];
+        if(ea)rsx_io_[(ea-arena_base)/io_page]=io_unmapped;
+        rsx_ea_[first+i]=0;
+    }
+    return RsxIoResult::ready;
+}
+std::optional<std::uint32_t> Memory::read_rsx_io_word(std::uint64_t io) const noexcept {
+    if(!has_rsx_context() || io>=rsx_io_limit || (io&3))return {};
+    const auto slot=static_cast<std::size_t>(io/io_page);
+    const auto ea=rsx_ea_[slot];
+    if(!ea || rsx_io_[(ea-arena_base)/io_page]!=slot)return {};
+    const auto address=std::uint64_t{ea}+(io&(io_page-1));
+    if(!covers_heap(address,4))return {};
+    return static_cast<std::uint32_t>(read(address,4)); // live guest backing, no snapshot
+}
+std::optional<std::uint32_t> Memory::rsx_io_offset(std::uint64_t ea) const noexcept {
+    if(!has_rsx_context() || ea<arena_base || ea-arena_base>=page*pages || !covers_heap(ea,1))return {};
+    const auto slot=static_cast<std::size_t>((ea-arena_base)/io_page);
+    const auto io=rsx_io_[slot];
+    if(io==io_unmapped || rsx_ea_[io]!=arena_base+slot*io_page)return {};
+    return static_cast<std::uint32_t>(io*io_page+(ea&(io_page-1)));
+}
+bool Memory::rsx_io_pins_allocation(std::uint64_t start) const noexcept {
+    if(start<arena_base || start>=arena_base+page*pages || start%page)return false;
+    const auto i=static_cast<std::size_t>((start-arena_base)/page);
+    const auto n=ownership_[i];
+    if(!n || n==255)return false;
+    for(std::size_t j=i;j<i+n;++j)
+        if(rsx_io_[j/(io_page/page)]!=io_unmapped)return true;
+    return false;
+}
+bool Memory::map_rsx_context() {
+    static_assert(rsx_context_base>=rsx_device_base+rsx_device_bytes);
+    static_assert(rsx_context_base+rsx_context_bytes<=rsx_local_base);
+    if(bytes_.size()>arena_base || rsx_local_.empty() || !rsx_context_.empty()) return false;
+    try { rsx_context_.resize(rsx_context_bytes); } catch(const std::bad_alloc&) {return false;}
+    return true;
+}
+bool Memory::free_rsx_context() noexcept {
+    if(rsx_context_.empty())return false;
+    clear_rsx_io();std::vector<std::uint8_t>().swap(rsx_context_);return true;
+}
+bool Memory::map_rsx_device() {
+    if(bytes_.size()>arena_base) return false;
+    if(!rsx_device_.empty()) return true; // idempotent, preserve guest bytes
+    try { rsx_device_.resize(rsx_device_bytes); } catch(const std::bad_alloc&) { return false; }
+    return true;
+}
+bool Memory::allocate_rsx_local(std::uint64_t length) {
+    static_assert(std::uint64_t{rsx_local_base}+rsx_local_limit<=stack_begin-stack_guard);
+    static_assert(std::uint64_t{rsx_device_base}+rsx_device_bytes<=rsx_local_base);
+    static_assert(arena_base+page*pages<=rsx_device_base);
+    if(bytes_.size()>arena_base || !rsx_local_.empty() || !length ||
+       length%rsx_device_bytes || length>rsx_local_limit) return false;
+    try {rsx_local_.resize(static_cast<std::size_t>(length));} catch(const std::bad_alloc&) {return false;}
+    return true;
+}
+bool Memory::free_rsx_local() noexcept {
+    if(rsx_local_.empty() || !rsx_context_.empty()) return false;
+    std::vector<std::uint8_t>().swap(rsx_local_);
+    return true;
+}
+void Memory::close_rsx_resources() noexcept {
+    (void)free_rsx_context();
+    (void)free_rsx_local();
+    std::vector<std::uint8_t>().swap(rsx_device_);
+}
+bool Memory::map_main_stack() {
+    static_assert(stack_begin-stack_guard>arena_base+page*pages && !(initial_sp&15));
+    if(!main_stack_.empty() || bytes_.size()>arena_base) return false;
+    try { main_stack_.resize(stack_bytes); } catch (const std::bad_alloc&) { return false; }
+    minimum_data_address_=stack_guard;
+    return true;
+}
+bool Memory::covers_stack(std::uint64_t a,std::uint64_t n) const noexcept {
+    if(main_stack_.empty() || a<stack_begin) return false;
+    const auto offset=a-stack_begin;
+    return offset<=stack_bytes && n<=stack_bytes-offset;
+}
+bool Memory::covers_heap(std::uint64_t a, std::uint64_t n) const noexcept {
+    if (a < arena_base) return false;
+    const auto off = a - arena_base;
+    if (n == 0) { // empty ranges also fit at the exact end of a live span
+        if (off > heap_.size() || heap_.empty()) return false;
+        return (off < heap_.size() && ownership_[static_cast<std::size_t>(off / page)]) ||
+               (off && ownership_[static_cast<std::size_t>((off - 1) / page)]);
+    }
+    if (off >= heap_.size() || n > heap_.size() - off) return false;
+    for (auto i = off / page; i <= (off + n - 1) / page; ++i)
+        if (!ownership_[static_cast<std::size_t>(i)]) return false;
+    return true;
+}
+std::uint64_t Memory::data_prefix(std::uint64_t a, std::uint64_t limit, bool write) const noexcept {
+    if (!a || a<minimum_data_address_ || a > UINT32_MAX || !limit) return 0;
+    // The compact thread's primary stack is a guest-readable/writable data
+    // allocation and not executable. Never extend a buffer across its guard.
+    if (!main_stack_.empty() && a>=stack_begin && a<stack_end)
+        return std::min<std::uint64_t>(limit,stack_end-a);
+    if(covers_region(rsx_context_,rsx_context_base,a,1))
+        return std::min<std::uint64_t>(limit,rsx_context_.size()-(a-rsx_context_base));
+    if(covers_region(rsx_device_,rsx_device_base,a,1))
+        return std::min<std::uint64_t>(limit,rsx_device_.size()-(a-rsx_device_base));
+    if(covers_region(rsx_local_,rsx_local_base,a,1))
+        return std::min<std::uint64_t>(limit,rsx_local_.size()-(a-rsx_local_base));
+    limit=std::min<std::uint64_t>(limit, (std::uint64_t{1}<<32)-a);
+    if (a < bytes_.size()) {
+        limit=std::min<std::uint64_t>(limit, bytes_.size()-a);
+        const auto& segments=write?image_writable_:image_readable_;
+        auto cur=a;
+        for (const auto& seg : segments) {
+            if (seg.begin>cur) break;
+            if (cur-seg.begin>=seg.length) continue;
+            cur+=std::min(limit-(cur-a),seg.length-(cur-seg.begin));
+            if (cur-a==limit) break;
+        }
+        return cur-a;
+    }
+    if (a<arena_base || a-arena_base>=heap_.size()) return 0;
+    auto off=a-arena_base;
+    const auto stop=off+std::min<std::uint64_t>(limit,heap_.size()-off);
+    while (off<stop && ownership_[static_cast<std::size_t>(off/page)]!=0)
+        off+=std::min<std::uint64_t>(stop-off,page-off%page);
+    return off-(a-arena_base);
+}
+std::optional<std::uint64_t> Memory::nul_within(std::uint64_t a, std::uint64_t n) const noexcept {
+    if (!n || data_prefix(a,n,false)!=n) return {};
+    const auto* start=data_at(a);
+    const auto* found=static_cast<const std::uint8_t*>(std::memchr(start,0,static_cast<std::size_t>(n)));
+    return found?std::optional{static_cast<std::uint64_t>(found-start)}:std::nullopt;
+}
+bool Memory::valid_output(std::uint64_t a, unsigned width) const noexcept {
+    if (!a || (width != 4 && width != 8) || a % width || a > UINT32_MAX) return false;
+    if (a<minimum_data_address_) return false;
+    if (covers_heap(a, width) || covers_stack(a,width) ||
+        covers_region(rsx_context_,rsx_context_base,a,width) || covers_region(rsx_device_,rsx_device_base,a,width) || covers_region(rsx_local_,rsx_local_base,a,width)) return true;
+    if (a >= bytes_.size() || width > bytes_.size() - a) return false;
+    for (const auto& r : image_writable_) {
+        if (a >= r.begin && a - r.begin < r.length && width <= r.length - (a - r.begin)) return true;
+    }
+    return false;
+}
+std::uint32_t Memory::allocate_pages(std::uint64_t length, std::uint32_t alignment) {
+    if ((alignment != page && alignment != 16 * page) || !length || length % alignment ||
+        length > page * pages || bytes_.size() > arena_base) return 0;
+    const auto count = static_cast<std::uint32_t>(length / page);
+    for (std::uint32_t i = 0; i <= pages - count; i += alignment / page) {
+        const auto first = ownership_.begin() + i;
+        if (!std::all_of(first, first + count, [](auto mark) { return mark == 0; })) continue;
+        // A host allocation may fail, but not after the guest map has been committed.
+        if (heap_.empty()) {
+            try { heap_.resize(page * pages); }
+            catch (const std::bad_alloc&) { return 0; }
+        }
+        std::fill_n(heap_.begin() + i * page, static_cast<std::size_t>(length), 0);
+        std::fill(first + 1, first + count, 255);
+        *first = static_cast<std::uint8_t>(count);
+        std::fill_n(ownership_1m_.begin()+i,count,alignment==io_page);
+        return arena_base + i * page;
+    }
+    return 0;
+}
+void Memory::close_user_pages() noexcept {
+    clear_rsx_io();ownership_1m_.fill(false);
+    ownership_.fill(0);
+    std::vector<std::uint8_t>().swap(heap_);
+}
+UserMemorySize Memory::user_memory_size() const noexcept {
+    // Match the exact set of pages managed by allocate_pages/free_pages;
+    // baseline image, MMIO, thread-stack reservations and host memory are not here.
+    if (bytes_.size()>arena_base) return {};
+    const auto free=std::count(ownership_.begin(),ownership_.end(),std::uint8_t{0});
+    return {pages*page,static_cast<std::uint32_t>(free)*page};
+}
+bool Memory::free_pages(std::uint64_t start) noexcept {
+    if (start < arena_base || start >= arena_base + page * pages || start % page) return false;
+    const auto i = static_cast<std::size_t>((start - arena_base) / page);
+    const auto n = ownership_[i];
+    if (!n || n == 255 || rsx_io_pins_allocation(start)) return false;
+    std::fill_n(ownership_1m_.begin()+static_cast<std::ptrdiff_t>(i),n,false);
+    std::fill_n(ownership_.begin() + static_cast<std::ptrdiff_t>(i), n, 0);
+    return true;
+}
+const std::uint8_t* Memory::data_at(std::uint64_t a) const noexcept {
+    if(a<bytes_.size()) return bytes_.data()+static_cast<std::size_t>(a);
+    if(a>=stack_begin) return main_stack_.data()+static_cast<std::size_t>(a-stack_begin);
+    if(covers_region(rsx_local_,rsx_local_base,a,1)) return rsx_local_.data()+static_cast<std::size_t>(a-rsx_local_base);
+    if(covers_region(rsx_context_,rsx_context_base,a,1)) return rsx_context_.data()+static_cast<std::size_t>(a-rsx_context_base);
+    if(covers_region(rsx_device_,rsx_device_base,a,1)) return rsx_device_.data()+static_cast<std::size_t>(a-rsx_device_base);
+    return heap_.data()+static_cast<std::size_t>(a-arena_base);
+}
+std::uint8_t* Memory::data_at(std::uint64_t a) noexcept {
+    return const_cast<std::uint8_t*>(std::as_const(*this).data_at(a));
+}
+bool Memory::covers(std::uint64_t address, std::uint64_t count) const {
+    return (address>=minimum_data_address_ && address<=bytes_.size() && count<=bytes_.size()-address) ||
+           covers_heap(address,count) || covers_stack(address,count) ||
+           covers_region(rsx_context_,rsx_context_base,address,count) ||
+           covers_region(rsx_device_,rsx_device_base,address,count) ||
+           covers_region(rsx_local_,rsx_local_base,address,count);
+}
+namespace {
+void require_width(unsigned width) {
+    if (width != 1 && width != 2 && width != 4 && width != 8) {
+        throw std::invalid_argument("unsupported scalar width");
+    }
+}
+}
+std::uint64_t Memory::read(std::uint64_t address, unsigned width) const {
+    require_width(width);
+    if (!covers(address, width)) throw std::out_of_range("guest read");
+    const auto* p = data_at(address);
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < width; ++i) value = (value << 8) | p[i];
+    return value;
+}
+void Memory::write(std::uint64_t address, unsigned width, std::uint64_t value) {
+    require_width(width);
+    if (!covers(address, width)) throw std::out_of_range("guest write");
+    auto* p = data_at(address);
+    for (auto i = width; i != 0; --i) {
+        p[i - 1] = static_cast<std::uint8_t>(value);
+        value >>= 8;
+    }
+}
+void Memory::copy(std::uint64_t address, std::span<const std::uint8_t> data) {
+    if (!covers(address, data.size())) throw std::out_of_range("guest copy");
+    if (data.empty()) return;
+    std::copy(data.begin(), data.end(), data_at(address));
+}
+bool Memory::copy_from(std::uint64_t dst, const Memory& source,
+                       std::uint64_t src, std::uint64_t count) noexcept {
+    if (!covers(dst, count) || !source.covers(src, count)) return false;
+    if (count != 0) {
+        std::memmove(data_at(dst),
+                     source.data_at(src),
+                     static_cast<std::size_t>(count));
+    }
+    return true;
+}
+void Memory::clear(std::uint64_t address, std::uint64_t count) {
+    if (!covers(address, count)) throw std::out_of_range("guest clear");
+    if (count == 0) return;
+    std::fill_n(data_at(address), static_cast<std::size_t>(count), 0);
+}
+std::string_view name(Stop reason) {
+    switch (reason) {
+    case Stop::running: return "running";
+    case Stop::budget: return "budget";
+    case Stop::syscall: return "syscall";
+    case Stop::timer_wait: return "timer-wait";
+    case Stop::unhandled_import: return "unhandled-import";
+    case Stop::model_limit: return "model-limit";
+    case Stop::channel_fault: return "channel-fault";
+    case Stop::guest_exit: return "guest-exit";
+    case Stop::unhandled_syscall: return "unhandled-syscall";
+    case Stop::signal: return "stop-and-signal";
+    case Stop::unsupported: return "unsupported-instruction";
+    case Stop::memory: return "memory-fault";
+    case Stop::alignment: return "instruction-misaligned";
+    }
+    return "unknown";
+}
+} // namespace cellseed
+

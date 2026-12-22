@@ -1,0 +1,751 @@
+CXX ?= c++
+PYTHON ?= python3
+BUILD ?= build
+CPPFLAGS += -Iinclude
+CXXFLAGS ?= -O2
+CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -Wconversion -Wshadow
+CORE = src/ram_output.cpp src/gcm_user_fifo.cpp src/prx_import.cpp src/memory.cpp src/ppu.cpp src/spu.cpp src/elf.cpp src/lv2.cpp src/dma.cpp src/mfc.cpp src/spu_elf.cpp src/scheduler.cpp
+OBJ = $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE))
+APP = $(BUILD)/cellseed
+TEST = $(BUILD)/cpu_tests
+LV2_TEST = $(BUILD)/lv2_tests
+DMA_TEST = $(BUILD)/dma_tests
+MFC_TEST = $(BUILD)/mfc_tests
+SPU_ELF_TEST = $(BUILD)/spu_elf_tests
+SCHED_TEST = $(BUILD)/scheduler_tests
+PPU_BENCH = $(BUILD)/ppu_bench
+MEM_DIFF = $(BUILD)/memory_diff_tests
+
+FRAME = tools/frametrace
+FRAME_SMOKE = $(BUILD)/frametrace_smoke
+
+.PHONY: all test test-cpu test-lv2 test-dma test-mfc test-spu-elf test-scheduler test-ppu-perf test-cross-ppu test-frametrace bench bench-cpu-suite clean
+all: $(APP)
+.PHONY: test-022
+test: test-022
+test-022: $(BUILD)/ppu_022 $(BUILD)/spu_022
+	$(BUILD)/ppu_022
+	$(BUILD)/spu_022
+	$(MAKE) -C fp-mov-reference test
+$(BUILD)/inspect_cpu_output: tools/inspect_cpu_output.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/ppu_022 $(BUILD)/spu_022: $(BUILD)/%: tests/%.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD):
+	mkdir -p "$@"
+$(BUILD)/%.o: src/%.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(APP): $(OBJ) $(BUILD)/main.o $(BUILD)/demo_scheduler.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/cpu_tests.o: tests/cpu_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(TEST): $(OBJ) $(BUILD)/cpu_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/lv2_tests.o: tests/lv2_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(LV2_TEST): $(OBJ) $(BUILD)/lv2_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/dma_tests.o: tests/dma_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(DMA_TEST): $(OBJ) $(BUILD)/dma_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/mfc_tests.o: tests/mfc_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(MFC_TEST): $(OBJ) $(BUILD)/mfc_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_elf_tests.o: tests/spu_elf_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(SPU_ELF_TEST): $(OBJ) $(BUILD)/spu_elf_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/scheduler_tests.o: tests/scheduler_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(SCHED_TEST): $(OBJ) $(BUILD)/scheduler_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/memory_diff_tests.o: tests/memory_diff_tests.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(MEM_DIFF): $(BUILD)/memory.o $(BUILD)/memory_diff_tests.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/fixture.elf: tools/make_fixture.py | $(BUILD)
+	$(PYTHON) $< $@
+$(BUILD)/fixture-v1.elf: tools/make_fixture.py | $(BUILD)
+	$(PYTHON) $< $@ --elf-v1
+test: test-cpu test-lv2 test-dma test-mfc test-spu-elf test-scheduler test-ppu-perf test-frametrace
+test-cross-ppu: $(APP)
+	$(PYTHON) tools/test_cross_ppu.py --emulator $(APP) --out $(BUILD)/cross-ppu
+test-ppu-perf: $(MEM_DIFF) $(PPU_BENCH)
+	$(MEM_DIFF)
+	$(PPU_BENCH) compute 1000
+	$(PPU_BENCH) memory 1000
+test-scheduler: $(APP) $(SCHED_TEST)
+	$(SCHED_TEST)
+	$(APP) --demo-sched 1 > $(BUILD)/sched-1.txt
+	$(APP) --demo-sched 3 > $(BUILD)/sched-3.txt
+	$(APP) --demo-sched 64 > $(BUILD)/sched-64.txt
+	$(APP) --demo-sched 3 > $(BUILD)/sched-repeat.txt
+	grep -Fx 'mfc.get.commands=1 mfc.put.commands=2 ppu.r3=50' $(BUILD)/sched-1.txt
+	grep -Fx 'mfc.get.commands=1 mfc.put.commands=2 ppu.r3=50' $(BUILD)/sched-3.txt
+	grep -Fx 'mfc.get.commands=1 mfc.put.commands=2 ppu.r3=50' $(BUILD)/sched-64.txt
+	cmp $(BUILD)/sched-3.txt $(BUILD)/sched-repeat.txt
+test-spu-elf: $(APP) $(SPU_ELF_TEST) $(BUILD)/spu_longjmp_ops $(BUILD)/spu_memset_ops $(BUILD)/spu_memset_o2_ops $(BUILD)/spu_memcpy_ops $(BUILD)/spu_strlen_ops $(BUILD)/spu_strcmp_ops $(BUILD)/spu_widen_shift_ops $(BUILD)/spu_shlqbyi_ops $(BUILD)/spu_dfa_driver
+	$(SPU_ELF_TEST)
+	$(PYTHON) tests/spu_elf_cli.py $(APP) -v
+	$(PYTHON) tests/spu_bytes_cli.py $(APP) -v
+	$(BUILD)/spu_longjmp_ops
+	$(BUILD)/spu_memset_ops
+	$(BUILD)/spu_memset_o2_ops
+	$(BUILD)/spu_memcpy_ops
+	$(BUILD)/spu_strlen_ops
+	$(BUILD)/spu_strcmp_ops
+	$(BUILD)/spu_widen_shift_ops
+	$(BUILD)/spu_shlqbyi_ops
+	$(PYTHON) tests/test_spu_dfa.py $(BUILD)/spu_dfa_driver
+	$(PYTHON) tools/make_spu_dfa_fixture.py $(BUILD)/spu-dfa.elf
+	$(APP) --spu-elf $(BUILD)/spu-dfa.elf > $(BUILD)/spu-dfa.txt
+	grep -Fx 'stop=stop-and-signal pc=0x11c opcode=0x00002123 retired=8 signal=8483' $(BUILD)/spu-dfa.txt
+	grep -Fx 'spu.r3=0,2048,0,0' $(BUILD)/spu-dfa.txt
+	$(PYTHON) tools/make_spu_strip_tag_fixture.py $(BUILD)/spu-strip-tag.elf
+	$(APP) --spu-elf $(BUILD)/spu-strip-tag.elf > $(BUILD)/spu-strip-tag.txt
+	grep -Fx 'stop=stop-and-signal pc=0x114 opcode=0x00002123 retired=6 signal=8483' $(BUILD)/spu-strip-tag.txt
+	grep -Fx 'spu.r3=16716672,610839776,1522768128,0' $(BUILD)/spu-strip-tag.txt
+	$(PYTHON) tools/make_spu_scale_pack_fixture.py $(BUILD)/spu-scale-pack.elf
+	$(APP) --spu-elf $(BUILD)/spu-scale-pack.elf > $(BUILD)/spu-scale-pack.txt
+	grep -Fx 'stop=stop-and-signal pc=0x114 opcode=0x00002123 retired=6 signal=8483' $(BUILD)/spu-scale-pack.txt
+	grep -Fx 'spu.r3=591751051,1469832744,0,0' $(BUILD)/spu-scale-pack.txt
+	$(PYTHON) tools/make_spu_unsigned_filter_fixture.py $(BUILD)/spu-unsigned-filter.elf
+	$(APP) --spu-elf $(BUILD)/spu-unsigned-filter.elf > $(BUILD)/spu-unsigned-filter.txt
+	grep -Fx 'stop=stop-and-signal pc=0x128 opcode=0x00002123 retired=11 signal=8483' $(BUILD)/spu-unsigned-filter.txt
+	grep -Fx 'spu.r3=1090,0,0,0' $(BUILD)/spu-unsigned-filter.txt
+	$(PYTHON) tools/make_spu_prefix_scan_fixture.py $(BUILD)/spu-prefix-scan.elf
+	$(APP) --spu-elf $(BUILD)/spu-prefix-scan.elf > $(BUILD)/spu-prefix-scan.txt
+	grep -Fx 'stop=stop-and-signal pc=0x128 opcode=0x00002123 retired=11 signal=8483' $(BUILD)/spu-prefix-scan.txt
+	grep -Fx 'spu.r3=7,12,12,12' $(BUILD)/spu-prefix-scan.txt
+	$(PYTHON) tools/make_spu_overlap_fixture.py $(BUILD)/spu-overlap.elf
+	$(APP) --spu-elf $(BUILD)/spu-overlap.elf > $(BUILD)/spu-overlap.txt
+	grep -Fx 'stop=stop-and-signal pc=0x124 opcode=0x00002123 retired=10 signal=8483' $(BUILD)/spu-overlap.txt
+	grep -Fx 'spu.r3=66051,16909060,84281096,202182159' $(BUILD)/spu-overlap.txt
+	$(PYTHON) tools/make_spu_copy_mask_fixture.py $(BUILD)/spu-copy-mask.elf
+	$(APP) --spu-elf $(BUILD)/spu-copy-mask.elf > $(BUILD)/spu-copy-mask.txt
+	grep -Fx 'stop=stop-and-signal pc=0x118 opcode=0x00002123 retired=7 signal=8483' $(BUILD)/spu-copy-mask.txt
+	grep -Fx 'spu.r3=4294967295,4294967295,0,0' $(BUILD)/spu-copy-mask.txt
+	$(PYTHON) tools/make_spu_hint_shift_fixture.py $(BUILD)/spu-hint-shift.elf
+	$(APP) --spu-elf $(BUILD)/spu-hint-shift.elf > $(BUILD)/spu-hint-shift.txt
+	grep -Fx 'stop=stop-and-signal pc=0x120 opcode=0x00002123 retired=9 signal=8483' $(BUILD)/spu-hint-shift.txt
+	grep -Fx 'spu.r3=4294967295,0,0,4294967295' $(BUILD)/spu-hint-shift.txt
+	$(PYTHON) tools/make_spu_span_fixture.py $(BUILD)/spu-span.elf
+	$(APP) --spu-elf $(BUILD)/spu-span.elf > $(BUILD)/spu-span.txt
+	grep -Fx 'stop=stop-and-signal pc=0x138 opcode=0x00002123 retired=15 signal=8483' $(BUILD)/spu-span.txt
+	grep -Fx 'spu.r3=66051,77964709,2768833035,202182159' $(BUILD)/spu-span.txt
+	$(PYTHON) tools/make_spu_longjmp_ops_fixture.py $(BUILD)/spu-rotate-mask.elf
+	$(APP) --spu-elf $(BUILD)/spu-rotate-mask.elf > $(BUILD)/spu-rotate-mask.txt
+	grep -Fx 'stop=stop-and-signal pc=0x124 opcode=0x00002123 retired=10 signal=8483' $(BUILD)/spu-rotate-mask.txt
+	grep -Fx 'spu.r3=4278255360,0,4278190335,0' $(BUILD)/spu-rotate-mask.txt
+test-mfc: $(APP) $(MFC_TEST)
+	$(MFC_TEST)
+	$(APP) --demo-mfc > $(BUILD)/mfc-result.txt
+	grep -Fx 'mfc.get.commands=1 mfc.put.commands=1 mfc.tag.status=0x4,0x80000000' $(BUILD)/mfc-result.txt
+	grep -Fx 'ppu.r3=50' $(BUILD)/mfc-result.txt
+test-dma: $(APP) $(DMA_TEST)
+	$(DMA_TEST)
+	$(APP) --demo-dma > $(BUILD)/dma-result.txt
+	grep -Fx 'dma.get.bytes=16 dma.put.bytes=16' $(BUILD)/dma-result.txt
+	grep -Fx 'ppu.r3=50' $(BUILD)/dma-result.txt
+test-lv2: $(APP) $(LV2_TEST)
+	$(LV2_TEST)
+	$(PYTHON) tests/lv2_cli.py $(APP) -v
+test-cpu: $(APP) $(TEST) $(BUILD)/fixture.elf $(BUILD)/fixture-v1.elf
+	$(TEST)
+	$(APP) --demo-ppu
+	$(APP) --demo-spu
+	$(APP) --elf $(BUILD)/fixture.elf > $(BUILD)/elf-result.txt
+	grep -Fx 'ppu.r3=42' $(BUILD)/elf-result.txt
+	$(APP) --elf-v1 $(BUILD)/fixture-v1.elf > $(BUILD)/elf-v1-result.txt
+	grep -Fx 'ppu.r3=42' $(BUILD)/elf-v1-result.txt
+	! $(APP) --elf $(BUILD)/fixture.elf 1 > $(BUILD)/budget.txt
+	grep -q '^stop=budget ' $(BUILD)/budget.txt
+$(FRAME_SMOKE): $(FRAME)/tests/writer_smoke.cpp $(FRAME)/include/guest_flip_trace.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread $< $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/annotated_frametrace_smoke: $(FRAME)/tests/annotated_writer_smoke.cpp $(FRAME)/include/guest_flip_trace.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread $< $(LDFLAGS) $(LDLIBS) -o $@
+test-frametrace: $(FRAME_SMOKE) $(BUILD)/annotated_frametrace_smoke
+	$(PYTHON) -m unittest discover -s $(FRAME)/tests -v
+	$(FRAME_SMOKE) > $(BUILD)/frametrace-smoke.csv
+	$(PYTHON) $(FRAME)/frametrace.py guest $(BUILD)/frametrace-smoke.csv
+	$(BUILD)/annotated_frametrace_smoke > $(BUILD)/annotated-frametrace-smoke.csv
+	$(PYTHON) $(FRAME)/frametrace.py guest-window $(BUILD)/annotated-frametrace-smoke.csv --sample-ms 1
+$(BUILD)/ppu_bench.o: tools/ppu_bench.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(PPU_BENCH): $(BUILD)/memory.o $(BUILD)/ppu.o $(BUILD)/ppu_bench.o
+	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+bench-cpu-suite: $(PPU_BENCH)
+	$(PPU_BENCH) compute 25000000
+	$(PPU_BENCH) memory 7000000
+bench: $(APP)
+	$(APP) --cpu-bench
+clean:
+	$(RM) -r -- $(BUILD)
+
+-include $(OBJ:.o=.d) $(BUILD)/main.d $(BUILD)/cpu_tests.d $(BUILD)/lv2_tests.d $(BUILD)/dma_tests.d $(BUILD)/mfc_tests.d $(BUILD)/spu_elf_tests.d $(BUILD)/scheduler_tests.d $(BUILD)/demo_scheduler.d $(BUILD)/ppu_bench.d $(BUILD)/memory_diff_tests.d
+
+
+# Compare budgeted execution with the public single-instruction entry point.
+.PHONY: test-ppu-dispatch
+test: test-ppu-dispatch
+test-ppu-dispatch: $(BUILD)/ppu_dispatch_tests
+	$(BUILD)/ppu_dispatch_tests
+$(BUILD)/ppu_dispatch_tests: tests/ppu_dispatch_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-ppu-stack test-ppu-stack-isa
+test: test-ppu-stack-isa
+test-ppu-stack-isa: $(BUILD)/ppu_stack_tests
+	$(BUILD)/ppu_stack_tests
+$(BUILD)/ppu_stack_tests: tests/ppu_stack_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-ppu-stack: $(APP)
+	$(PYTHON) tools/test_ppu_stack.py --emulator $(APP) --out $(BUILD)/ppu-stack
+
+# Portable ISA vectors are required; real cross-GCC and QEMU are optional.
+.PHONY: test-ppu-integer test-ppu-compiler
+test: test-ppu-integer
+test-ppu-integer: $(BUILD)/ppu_integer_tests
+	$(BUILD)/ppu_integer_tests
+$(BUILD)/ppu_integer_tests: tests/ppu_integer_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-ppu-compiler: $(APP)
+	$(PYTHON) tools/test_ppu_compiler.py --emulator $(APP) --out $(BUILD)/ppu-compiler
+
+
+.PHONY: test-imports test-reference-workload
+test: test-imports
+test-imports:
+	$(PYTHON) tests/test_psl1ght_imports.py -v
+
+# Standalone reference markers are not emulated flip or monitor presentations.
+test-reference-workload:
+	$(MAKE) -C reference-workload test
+
+.PHONY: test-prx-runtime
+test: test-prx-runtime
+$(BUILD)/prx_runtime_tests: tests/prx_runtime_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-runtime: $(APP) $(BUILD)/prx_runtime_tests
+	$(PYTHON) tools/make_runtime_import_fixture.py $(BUILD)/prx-runtime.elf
+	$(BUILD)/prx_runtime_tests $(BUILD)/prx-runtime.elf
+	$(PYTHON) tests/test_prx_runtime.py $(APP) -v
+
+.PHONY: test-prx-libc
+test: test-prx-libc
+$(BUILD)/prx_libc_tests: tests/prx_libc_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-libc: $(APP) $(BUILD)/prx_libc_tests
+	$(PYTHON) tools/make_libc_import_fixture.py $(BUILD)/prx-libc.elf
+	$(BUILD)/prx_libc_tests $(BUILD)/prx-libc.elf
+	$(PYTHON) tests/test_prx_libc.py $(APP) -v
+
+.PHONY: test-cell-thread
+test: test-cell-thread
+$(BUILD)/cell_thread_tests: tests/cell_thread_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-cell-thread: $(APP) $(BUILD)/cell_thread_tests
+	$(PYTHON) tools/make_cell_thread_fixture.py $(BUILD)/cell-thread.elf
+	$(PYTHON) tools/make_cell_thread_fixture.py --prx-v4 $(BUILD)/cell-thread-v4.elf
+	$(BUILD)/cell_thread_tests $(BUILD)/cell-thread.elf $(BUILD)/cell-thread-v4.elf
+	$(PYTHON) tests/cell_thread_cli.py $(APP) -v
+.PHONY: test-prx-v4
+test: test-prx-v4
+test-prx-v4: $(APP)
+	$(PYTHON) tests/prx_v4_cli.py $(APP) -v
+
+.PHONY: test-tty
+test: test-tty
+$(BUILD)/lv2_tty_tests: tests/lv2_tty_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-tty: $(APP) $(BUILD)/lv2_tty_tests
+	$(BUILD)/lv2_tty_tests
+	$(PYTHON) tests/test_tty_cli.py $(APP) -v
+
+.PHONY: test-main-stack
+test: test-main-stack
+$(BUILD)/main_stack_tests: tests/main_stack_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-main-stack: $(APP) $(BUILD)/main_stack_tests
+	$(BUILD)/main_stack_tests
+	$(PYTHON) tests/main_stack_cli.py $(APP) -v
+
+
+.PHONY: test-prx-lwmutex
+test: test-prx-lwmutex
+$(BUILD)/prx_lwmutex_tests: tests/prx_lwmutex_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-lwmutex: $(APP) $(BUILD)/prx_lwmutex_tests
+	$(PYTHON) tools/make_lwmutex_fixture.py $(BUILD)/prx-lwmutex.elf
+	$(BUILD)/prx_lwmutex_tests $(BUILD)/prx-lwmutex.elf
+	$(PYTHON) tests/test_prx_lwmutex.py $(APP) -v
+
+.PHONY: test-lv2-meminfo
+test: test-lv2-meminfo
+$(BUILD)/lv2_meminfo_tests: tests/lv2_meminfo_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-meminfo: $(APP) $(BUILD)/lv2_meminfo_tests
+	$(BUILD)/lv2_meminfo_tests
+	$(PYTHON) tests/test_meminfo_cli.py $(APP) -v
+
+
+# Optional local GNU SPU + pinned plaintext Newlib source proof. No downloads.
+.PHONY: test-spu-newlib
+test-spu-newlib: $(APP) $(BUILD)/spu_newlib_state $(BUILD)/spu_longjmp_state
+	$(PYTHON) tools/test_spu_newlib.py --source "$(SPU_NEWLIB_SOURCE)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_newlib_state" --longjmp-check "$(BUILD)/spu_longjmp_state"
+$(BUILD)/spu_newlib_state: $(OBJ) tests/spu_newlib_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_newlib_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-prx-lock
+test: test-prx-lock
+$(BUILD)/prx_lock_tests: tests/prx_lock_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-lock: $(APP) $(BUILD)/prx_lock_tests
+	$(PYTHON) tools/make_lock_fixture.py $(BUILD)/prx-lock.elf
+	$(BUILD)/prx_lock_tests $(BUILD)/prx-lock.elf
+	$(PYTHON) tests/test_prx_lock.py $(APP) -v
+
+.PHONY: test-public-trace
+test: test-public-trace
+test-public-trace:
+	$(PYTHON) tests/test_public_trace.py -v
+
+
+$(BUILD)/spu_longjmp_ops: $(OBJ) tests/spu_longjmp_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_longjmp_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_longjmp_state: $(OBJ) tests/spu_longjmp_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_longjmp_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-prx-exithooks
+test: test-prx-exithooks
+$(BUILD)/prx_exithook_tests: tests/prx_exithook_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-exithooks: $(APP) $(BUILD)/prx_exithook_tests
+	$(PYTHON) tools/make_exithook_fixture.py $(BUILD)/prx-exithooks.elf
+	$(BUILD)/prx_exithook_tests $(BUILD)/prx-exithooks.elf
+	$(PYTHON) tests/test_prx_exithooks.py $(APP) -v
+
+# Optional evidence from the original public ELF, supplied locally; never download.
+.PHONY: test-public-puts-argument
+test-public-puts-argument: $(BUILD)/public-puts-argument
+	@test -n "$(BASIC_ELF)" || { echo "set BASIC_ELF to the pinned public basic.ppu.elf"; exit 2; }
+	@$(PYTHON) -c 'from pathlib import Path; import hashlib,sys; p=Path(sys.argv[1]); sys.exit(0 if p.stat().st_size==89100 and hashlib.sha256(p.read_bytes()).hexdigest()=="0151db76af99c9c90973f34c92ec38fb079307c0fb2c2a205b3ec3bf78396b4d" else "unexpected public ELF")' "$(BASIC_ELF)"
+	$(BUILD)/public-puts-argument "$(BASIC_ELF)"
+$(BUILD)/public-puts-argument: tests/optional/basic_puts_argument.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+
+# Offline, opt-in. The external compiler and original routine are not bundled.
+.PHONY: test-spu-memset
+test-spu-memset: $(APP) $(BUILD)/spu_memset_state
+	$(PYTHON) tools/test_spu_memset.py --source "$(SPU_MEMSET_SOURCE)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_memset_state"
+$(BUILD)/spu_memset_ops: $(OBJ) tests/spu_memset_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_memset_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_memset_state: $(OBJ) tests/spu_memset_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_memset_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-prx-thread-id
+test: test-prx-thread-id
+$(BUILD)/prx_thread_id_tests: tests/prx_thread_id_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-thread-id: $(APP) $(BUILD)/prx_thread_id_tests
+	$(PYTHON) tools/make_thread_id_fixture.py $(BUILD)/prx-thread-id.elf
+	$(BUILD)/prx_thread_id_tests $(BUILD)/prx-thread-id.elf
+	$(PYTHON) tests/test_prx_thread_id.py $(APP) -v
+
+$(BUILD)/spu_memset_o2_ops: $(OBJ) tests/spu_memset_o2_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_memset_o2_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-prx-destroy
+test: test-prx-destroy
+$(BUILD)/prx_destroy_tests: tests/prx_destroy_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-destroy: $(APP) $(BUILD)/prx_destroy_tests
+	$(PYTHON) tools/make_destroy_fixture.py $(BUILD)/prx-destroy.elf
+	$(BUILD)/prx_destroy_tests $(BUILD)/prx-destroy.elf
+	$(PYTHON) tests/test_prx_destroy.py $(APP) -v
+
+.PHONY: test-public-observer-unit
+test: test-public-observer-unit
+test-public-observer-unit:
+	$(PYTHON) tests/test_public_observer.py -v
+
+$(BUILD)/inspect-public-basic: tools/inspect_public_basic.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-memcpy
+test-spu-memcpy: $(APP) $(BUILD)/spu_memcpy_state
+	$(PYTHON) tools/test_spu_memcpy.py --source "$(SPU_MEMCPY_SOURCE)" --header "$(SPU_VEC_HEADER)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_memcpy_state"
+$(BUILD)/spu_memcpy_ops: $(OBJ) tests/spu_memcpy_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_memcpy_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_memcpy_state: $(OBJ) tests/spu_memcpy_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_memcpy_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-memmove
+test-spu-memmove: $(APP) $(BUILD)/spu_memcpy_state
+	$(PYTHON) tools/test_spu_memcpy.py --memmove --source "$(SPU_MEMMOVE_SOURCE)" --header "$(SPU_VEC_HEADER)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_memcpy_state"
+
+.PHONY: test-spu-strlen
+test-spu-strlen: $(APP) $(BUILD)/spu_strlen_state
+	$(PYTHON) tools/test_spu_memset.py --strlen --source "$(SPU_STRLEN_SOURCE)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_strlen_state"
+$(BUILD)/spu_strlen_ops: $(OBJ) tests/spu_strlen_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_strlen_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_strlen_state: $(OBJ) tests/spu_strlen_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_strlen_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-historical-stdout-oracle
+test: test-historical-stdout-oracle
+test-historical-stdout-oracle:
+	$(PYTHON) tests/test_historical_basic_oracle.py -v
+
+
+.PHONY: test-prx-process-exit
+test: test-prx-process-exit
+$(BUILD)/prx_process_exit_tests: tests/prx_process_exit_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-process-exit: $(APP) $(BUILD)/prx_process_exit_tests
+	$(PYTHON) tools/make_process_exit_fixture.py $(BUILD)/prx-process-exit.elf
+	$(BUILD)/prx_process_exit_tests $(BUILD)/prx-process-exit.elf
+	$(PYTHON) tests/test_prx_process_exit.py $(APP) -v
+
+.PHONY: test-public-entry-page
+$(BUILD)/public-page-heap: tests/optional/public_page_heap.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-public-entry-page: $(APP) $(BUILD)/public-page-heap
+	@$(PYTHON) tools/check_public_page.py $(APP) $(BUILD)/public-page-heap "$(BASIC_ELF)" "$(PRIMITIVES_ELF)"
+$(BUILD)/basic-write-routes: tests/optional/basic_write_routes.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-strcmp
+test-spu-strcmp: $(APP) $(BUILD)/spu_strcmp_state
+	$(PYTHON) tools/test_spu_memcpy.py --strcmp --source "$(SPU_STRCMP_SOURCE)" --header "$(SPU_VEC_HEADER)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_strcmp_state"
+$(BUILD)/spu_strcmp_ops: $(OBJ) tests/spu_strcmp_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_strcmp_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_strcmp_state: $(OBJ) tests/spu_strcmp_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_strcmp_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-prx-video-query
+test: test-prx-video-query
+$(BUILD)/prx_video_query_tests: tests/prx_video_query_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-video-query: $(APP) $(BUILD)/prx_video_query_tests
+	$(PYTHON) tools/make_video_query_fixture.py $(BUILD)/prx-video.elf
+	$(BUILD)/prx_video_query_tests $(BUILD)/prx-video.elf
+	$(PYTHON) tests/test_prx_video_query.py $(APP) -v
+
+$(BUILD)/primitives-video-route: tests/optional/primitives_video_route.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-u32-widen
+test-spu-u32-widen: $(APP) $(BUILD)/spu_u32_widen_state
+	$(PYTHON) tools/test_spu_u32_widen.py --source "$(SPU_U32_WIDEN_SOURCE)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_u32_widen_state"
+$(BUILD)/spu_widen_shift_ops: $(OBJ) tests/spu_widen_shift_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_widen_shift_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_u32_widen_state: $(OBJ) tests/spu_u32_widen_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_u32_widen_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-u64-prefix
+test-spu-u64-prefix: $(APP) $(BUILD)/spu_u64_prefix_state
+	$(PYTHON) tools/test_spu_u64_prefix.py --source "$(SPU_U64_WIDEN_SOURCE)" --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_u64_prefix_state"
+$(BUILD)/spu_shlqbyi_ops: $(OBJ) tests/spu_shlqbyi_ops.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_shlqbyi_ops.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_u64_prefix_state: $(OBJ) tests/spu_u64_prefix_state.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_u64_prefix_state.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-gcm-user-fifo
+test: test-gcm-user-fifo
+$(BUILD)/gcm_user_fifo_tests: tests/gcm_user_fifo_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-user-fifo: $(APP) $(BUILD)/gcm_user_fifo_tests
+	$(BUILD)/gcm_user_fifo_tests
+	$(PYTHON) tests/test_gcm_user_fifo.py $(APP) -v
+
+
+.PHONY: test-ram-output
+test: test-ram-output
+$(BUILD)/ram_output_tests: tests/ram_output_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-ram-output: $(APP) $(BUILD)/ram_output_tests
+	$(BUILD)/ram_output_tests
+	$(PYTHON) tests/test_ram_output.py $(APP) -v
+
+.PHONY: test-public-cpu-open-unit
+test: test-public-cpu-open-unit
+test-public-cpu-open-unit:
+	$(PYTHON) tests/test_public_cpu_open.py -v
+$(BUILD)/integer-shift-ram-open: tests/optional/integer_shift_ram_open.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-u64-widen
+test-spu-u64-widen: test-spu-u64-prefix
+$(BUILD)/spu_dfa_driver: $(OBJ) tests/spu_dfa_driver.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/spu_dfa_driver.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-rsx-resources
+$(BUILD)/rsx_resources_tests: tests/rsx_resources_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-rsx-resources: $(APP) $(BUILD)/rsx_resources_tests
+	$(BUILD)/rsx_resources_tests
+	$(PYTHON) tools/make_rsx_resources_fixture.py $(BUILD)/rsx-resources.elf
+	$(APP) --lv2-rsx-resources $(BUILD)/rsx-resources.elf > $(BUILD)/rsx-resources.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/rsx-resources.txt
+	! $(APP) --lv2 $(BUILD)/rsx-resources.elf > $(BUILD)/rsx-resources-disabled.txt
+	grep -Fx 'lv2.unhandled_id=675' $(BUILD)/rsx-resources-disabled.txt
+	$(PYTHON) tools/make_rsx_resources_fixture.py $(BUILD)/rsx-oob.elf --mode oob
+	! $(APP) --lv2-rsx-resources $(BUILD)/rsx-oob.elf > $(BUILD)/rsx-oob.txt
+	grep -q '^stop=memory-fault ' $(BUILD)/rsx-oob.txt
+	$(PYTHON) tools/make_rsx_resources_fixture.py $(BUILD)/rsx-stale.elf --mode stale
+	! $(APP) --lv2-rsx-resources $(BUILD)/rsx-stale.elf > $(BUILD)/rsx-stale.txt
+	grep -q '^stop=memory-fault ' $(BUILD)/rsx-stale.txt
+	$(PYTHON) tools/make_rsx_resources_fixture.py $(BUILD)/rsx-double-free.elf --mode double-free
+	! $(APP) --lv2-rsx-resources $(BUILD)/rsx-double-free.elf > $(BUILD)/rsx-double-free.txt
+	grep -q '^stop=model-limit ' $(BUILD)/rsx-double-free.txt
+
+# 0.23 SPU integer multiply tests; optional compiler-built ELF uses local cross tools.
+.PHONY: test-spu-multiply test-spu-multiply-compiled
+test: test-spu-multiply
+$(BUILD)/spu_mul_ops: tests/spu_mul_ops.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_mul_state: tests/spu_mul_state.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-spu-multiply: $(BUILD)/spu_mul_ops
+	$(BUILD)/spu_mul_ops
+test-spu-multiply-compiled: $(APP) $(BUILD)/spu_mul_state
+	$(PYTHON) tools/test_spu_mul.py --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_mul_state" --out "$(BUILD)/spu-mul-compiled"
+test: test-rsx-resources
+
+.PHONY: test-rsx-idle-context
+$(BUILD)/rsx_idle_context_tests: tests/rsx_idle_context_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-rsx-idle-context: $(APP) $(BUILD)/rsx_idle_context_tests
+	$(BUILD)/rsx_idle_context_tests
+	$(PYTHON) tools/make_rsx_idle_context_fixture.py $(BUILD)/rsx-idle-context.elf
+	$(APP) --lv2-rsx-idle-context $(BUILD)/rsx-idle-context.elf > $(BUILD)/rsx-idle-context.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/rsx-idle-context.txt
+	! $(APP) --lv2-rsx-resources $(BUILD)/rsx-idle-context.elf > $(BUILD)/rsx-idle-disabled.txt
+	grep -Fx 'lv2.unhandled_id=670' $(BUILD)/rsx-idle-disabled.txt
+	$(PYTHON) tools/make_rsx_idle_context_fixture.py $(BUILD)/rsx-idle-publish.elf --mode publish
+	! $(APP) --lv2-rsx-idle-context $(BUILD)/rsx-idle-publish.elf > $(BUILD)/rsx-idle-publish.txt
+	grep -q '^stop=model-limit ' $(BUILD)/rsx-idle-publish.txt
+	$(PYTHON) tools/make_rsx_idle_context_fixture.py $(BUILD)/rsx-idle-early-free.elf --mode early-free
+	! $(APP) --lv2-rsx-idle-context $(BUILD)/rsx-idle-early-free.elf > $(BUILD)/rsx-idle-early-free.txt
+	grep -q '^stop=model-limit ' $(BUILD)/rsx-idle-early-free.txt
+	$(PYTHON) tools/make_rsx_idle_context_fixture.py $(BUILD)/rsx-idle-wait.elf --mode wait
+	! $(APP) --lv2-rsx-idle-context $(BUILD)/rsx-idle-wait.elf > $(BUILD)/rsx-idle-wait.txt
+	grep -q '^stop=model-limit ' $(BUILD)/rsx-idle-wait.txt
+	$(PYTHON) tools/make_rsx_idle_context_fixture.py $(BUILD)/rsx-idle-stale.elf --mode stale
+	! $(APP) --lv2-rsx-idle-context $(BUILD)/rsx-idle-stale.elf > $(BUILD)/rsx-idle-stale.txt
+	grep -q '^stop=memory-fault ' $(BUILD)/rsx-idle-stale.txt
+test: test-rsx-idle-context
+
+# 0.24 SPU extended-range floating comparison and multiply.
+.PHONY: test-spu-single test-spu-single-compiled
+test: test-spu-single
+$(BUILD)/spu_single_ops: tests/spu_single_ops.cpp tests/spu_single_oracle.hpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_single_state: tests/spu_single_state.cpp tests/spu_single_oracle.hpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-spu-single: $(BUILD)/spu_single_ops
+	$(BUILD)/spu_single_ops
+test-spu-single-compiled: $(APP) $(BUILD)/spu_single_state
+	$(PYTHON) tools/test_spu_single.py --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_single_state" --out "$(BUILD)/spu-single-compiled"
+
+.PHONY: test-ppu-fp-vmx
+test: test-ppu-fp-vmx
+test-ppu-fp-vmx: $(BUILD)/ppu_fp_vmx_tests
+	$(BUILD)/ppu_fp_vmx_tests
+$(BUILD)/ppu_fp_vmx_tests: tests/ppu_fp_vmx_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-rsx-mapped-fifo
+$(BUILD)/rsx_mapped_fifo_tests: tests/rsx_mapped_fifo_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-rsx-mapped-fifo: $(APP) $(BUILD)/rsx_mapped_fifo_tests
+	$(BUILD)/rsx_mapped_fifo_tests
+	$(PYTHON) tools/make_rsx_mapped_fifo_fixture.py $(BUILD)/rsx-mapped-fifo.elf
+	$(APP) --lv2-rsx-mapped-fifo $(BUILD)/rsx-mapped-fifo.elf > $(BUILD)/rsx-mapped-fifo.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/rsx-mapped-fifo.txt
+	grep -Fx 'rsx.mapped_fifo maps=2 unmaps=1 resets=1 publishes=2 nops=1 set_ref_packets=2' $(BUILD)/rsx-mapped-fifo.txt
+	! $(APP) --lv2-rsx-idle-context $(BUILD)/rsx-mapped-fifo.elf > $(BUILD)/rsx-mapped-disabled.txt
+	grep -Fx 'lv2.unhandled_id=672' $(BUILD)/rsx-mapped-disabled.txt
+	@set -e; for mode in hole alias bad-batch pinned unmapped; do \
+		$(PYTHON) tools/make_rsx_mapped_fifo_fixture.py $(BUILD)/rsx-mapped-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-rsx-mapped-fifo $(BUILD)/rsx-mapped-$$mode.elf > $(BUILD)/rsx-mapped-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/rsx-mapped-$$mode.txt; \
+	done
+
+# 0.25 SPU exact extended-range add/sub and fused operations.
+.PHONY: test-spu-fused test-spu-fused-compiled
+test: test-spu-fused
+$(BUILD)/spu_fused_ops: tests/spu_fused_ops.cpp tests/spu_fused_oracle.hpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_fused_state: tests/spu_fused_state.cpp tests/spu_fused_oracle.hpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-spu-fused: $(BUILD)/spu_fused_ops
+	$(BUILD)/spu_fused_ops
+test-spu-fused-compiled: $(APP) $(BUILD)/spu_fused_state
+	$(PYTHON) tools/test_spu_fused.py --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_fused_state" --out "$(BUILD)/spu-fused-compiled"
+
+.PHONY: test-ppu-vmx-025
+test: test-ppu-vmx-025
+test-ppu-vmx-025: $(BUILD)/ppu_vmx_025_tests
+	$(BUILD)/ppu_vmx_025_tests
+$(BUILD)/ppu_vmx_025_tests: tests/ppu_vmx_025_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+test: test-rsx-mapped-fifo
+
+.PHONY: test-gcm-first-segment
+$(BUILD)/gcm_first_segment_observer: tests/optional/gcm_first_segment_observer.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-gcm-first-segment: $(APP) $(BUILD)/gcm_first_segment_observer
+	$(PYTHON) tools/make_gcm_first_segment_fixture.py $(BUILD)/gcm-first.elf
+	$(APP) --lv2-cell-page-gcm-first-segment $(BUILD)/gcm-first.elf > $(BUILD)/gcm-first.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/gcm-first.txt
+	grep -Fx 'rsx.mapped_fifo maps=1 unmaps=0 resets=1 publishes=1 nops=0 set_ref_packets=1' $(BUILD)/gcm-first.txt
+	$(BUILD)/gcm_first_segment_observer $(BUILD)/gcm-first.elf --fixture
+	! $(APP) --lv2-cell-page $(BUILD)/gcm-first.elf > $(BUILD)/gcm-first-disabled.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0x15bae46b' $(BUILD)/gcm-first-disabled.txt
+	@set -e; for mode in preinit wrong-pages bad-size io-output old-sdk repeat callback bad-packet over-current over-segment; do \
+		$(PYTHON) tools/make_gcm_first_segment_fixture.py $(BUILD)/gcm-first-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-first-segment $(BUILD)/gcm-first-$$mode.elf > $(BUILD)/gcm-first-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/gcm-first-$$mode.txt; \
+	done
+	grep -Fx 'gcm.callback=unsupported-segment-rollover' $(BUILD)/gcm-first-callback.txt
+	$(BUILD)/gcm_first_segment_observer $(BUILD)/gcm-first-wrong-pages.elf --fixture-invalid
+	@set -e; for mode in bad-output bad-config; do \
+		$(PYTHON) tools/make_gcm_first_segment_fixture.py $(BUILD)/gcm-first-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-first-segment $(BUILD)/gcm-first-$$mode.elf > $(BUILD)/gcm-first-$$mode.txt; \
+		grep -q '^stop=memory-fault ' $(BUILD)/gcm-first-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_gcm_first_segment_fixture.py $(BUILD)/gcm-first-flip.elf --mode flip
+	! $(APP) --lv2-cell-page-gcm-first-segment $(BUILD)/gcm-first-flip.elf > $(BUILD)/gcm-first-flip.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0x21397818' $(BUILD)/gcm-first-flip.txt
+
+# External fixture is never bundled; pinned bytes and exact natural transitions
+# are validated by the reader. Usage: make test-public-gcm-first-segment PRIMITIVES_ELF=/path/to/primitives.ppu.elf
+.PHONY: test-public-gcm-first-segment
+test-public-gcm-first-segment: $(APP) $(BUILD)/gcm_first_segment_observer
+	$(PYTHON) tests/optional/primitives_gcm_first_segment.py $(APP) $(BUILD)/gcm_first_segment_observer "$(PRIMITIVES_ELF)"
+test: test-gcm-first-segment
+
+.PHONY: test-rsx-dp4
+test: test-rsx-dp4
+test-rsx-dp4:
+	$(MAKE) -C vp-mov-reference test-dp4
+
+.PHONY: test-virtual-video
+$(BUILD)/primitives_virtual_video_trace: tests/optional/primitives_virtual_video_trace.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-virtual-video: $(APP) $(BUILD)/virtual_video_tests
+	$(PYTHON) tools/make_virtual_video_fixture.py $(BUILD)/virtual-video.elf
+	$(APP) --lv2-cell-page-gcm-virtual-video $(BUILD)/virtual-video.elf > $(BUILD)/virtual-video.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/virtual-video.txt
+	grep -Fx 'video.virtual=1 resolution_id=1 scan=1 aspect=1 refresh_mask=1 pitch=7680 state_queries=2 configurations=1 config_queries=1 host_display=0 frame=0' $(BUILD)/virtual-video.txt
+	! $(APP) --lv2-cell-page-gcm-first-segment $(BUILD)/virtual-video.elf > $(BUILD)/virtual-video-disabled.txt
+	grep -Fx 'prx.unhandled=cellSysutil:0x887572d5' $(BUILD)/virtual-video-disabled.txt
+	$(BUILD)/virtual_video_tests $(BUILD)/virtual-video.elf
+$(BUILD)/virtual_video_tests: tests/virtual_video_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-public-virtual-video
+test-public-virtual-video: $(APP) $(BUILD)/primitives_virtual_video_trace
+	$(PYTHON) tests/optional/primitives_virtual_video.py $(APP) $(BUILD)/primitives_virtual_video_trace "$(PRIMITIVES_ELF)" $(VIRTUAL_VIDEO_PUBLIC_MODE)
+
+.PHONY: test-display-setup
+test-display-setup: $(APP)
+	$(PYTHON) tools/make_display_setup_fixture.py $(BUILD)/display-setup.elf
+	$(APP) --lv2-cell-page-gcm-display-setup $(BUILD)/display-setup.elf > $(BUILD)/display-setup.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/display-setup.txt
+	grep -Fx 'display.setup requested_flip_mode=1 mode_requests=2 buffer_updates=2 flip_completed=0 irq=0 frame=0' $(BUILD)/display-setup.txt
+	grep -Fx 'display.buffer id=0 offset=0x0 pitch=5120 width=1280 height=720' $(BUILD)/display-setup.txt
+	grep -Fx 'display.buffer id=7 offset=0xf8ff000 pitch=256 width=64 height=16' $(BUILD)/display-setup.txt
+	! $(APP) --lv2-cell-page-gcm-virtual-video $(BUILD)/display-setup.elf > $(BUILD)/display-disabled.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0x4ae8d215' $(BUILD)/display-disabled.txt
+	$(PYTHON) tools/make_display_setup_fixture.py $(BUILD)/display-bad-id.elf --mode bad-id
+	$(APP) --lv2-cell-page-gcm-display-setup $(BUILD)/display-bad-id.elf > $(BUILD)/display-bad-id.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/display-bad-id.txt
+	grep -Fx 'display.setup requested_flip_mode=1 mode_requests=2 buffer_updates=2 flip_completed=0 irq=0 frame=0' $(BUILD)/display-bad-id.txt
+	@set -e; for mode in zero-width zero-height small-pitch unaligned-pitch unaligned-offset oob overflow bad-dims; do \
+		$(PYTHON) tools/make_display_setup_fixture.py $(BUILD)/display-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-display-setup $(BUILD)/display-$$mode.elf > $(BUILD)/display-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/display-$$mode.txt; \
+		grep -Fx 'display.setup requested_flip_mode=1 mode_requests=2 buffer_updates=2 flip_completed=0 irq=0 frame=0' $(BUILD)/display-$$mode.txt; \
+		grep -Fx 'display.buffer id=0 offset=0x0 pitch=5120 width=1280 height=720' $(BUILD)/display-$$mode.txt; \
+	done
+	@set -e; for mode in preinit invalid-mode; do \
+		$(PYTHON) tools/make_display_setup_fixture.py $(BUILD)/display-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-display-setup $(BUILD)/display-$$mode.elf > $(BUILD)/display-$$mode.txt; \
+		grep -q '^stop=model-limit ' $(BUILD)/display-$$mode.txt; \
+	done
+	$(PYTHON) tools/make_display_setup_fixture.py $(BUILD)/display-flip.elf --mode flip
+	! $(APP) --lv2-cell-page-gcm-display-setup $(BUILD)/display-flip.elf > $(BUILD)/display-flip.txt
+	grep -Fx 'prx.unhandled=cellGcmSys:0x21397818' $(BUILD)/display-flip.txt
+
+# Run this on the merged 0.25 PPU core; the standalone GCM chain stops at LFS.
+.PHONY: test-public-display-setup
+test-public-display-setup: $(APP)
+	$(PYTHON) tests/optional/primitives_display_setup.py $(APP) "$(PRIMITIVES_ELF)"
+
+.PHONY: test-sysutil-registry
+test-sysutil-registry: $(APP)
+	$(PYTHON) tools/make_sysutil_registry_fixture.py $(BUILD)/sysutil-registry.elf
+	$(APP) --lv2-cell-page-gcm-sysutil-registry $(BUILD)/sysutil-registry.elf > $(BUILD)/sysutil-registry.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/sysutil-registry.txt
+	grep -Fx 'sysutil.registry registrations=3 unregistrations=2 callback_dispatch=0 event_source=0' $(BUILD)/sysutil-registry.txt
+	grep -Fx 'sysutil.callback slot=0 descriptor=0x23030 userdata=0x9999' $(BUILD)/sysutil-registry.txt
+	! grep -q '^sysutil.callback slot=3' $(BUILD)/sysutil-registry.txt
+	! $(APP) --lv2-cell-page-gcm-display-setup $(BUILD)/sysutil-registry.elf > $(BUILD)/sysutil-disabled.txt
+	grep -Fx 'prx.unhandled=cellSysutil:0x9d98afa0' $(BUILD)/sysutil-disabled.txt
+	$(PYTHON) tools/make_sysutil_registry_fixture.py $(BUILD)/sysutil-invalid-slot.elf --mode invalid-slot
+	$(APP) --lv2-cell-page-gcm-sysutil-registry $(BUILD)/sysutil-invalid-slot.elf > $(BUILD)/sysutil-invalid-slot.txt
+	grep -Fx 'lv2.exit_status=0' $(BUILD)/sysutil-invalid-slot.txt
+	@set -e; for mode in null bad-entry bad-toc bad-pointer unaligned check; do \
+		$(PYTHON) tools/make_sysutil_registry_fixture.py $(BUILD)/sysutil-$$mode.elf --mode $$mode; \
+		! $(APP) --lv2-cell-page-gcm-sysutil-registry $(BUILD)/sysutil-$$mode.elf > $(BUILD)/sysutil-$$mode.txt; \
+		grep -Fx 'sysutil.registry registrations=3 unregistrations=2 callback_dispatch=0 event_source=0' $(BUILD)/sysutil-$$mode.txt; \
+		grep -Fx 'sysutil.callback slot=0 descriptor=0x23030 userdata=0x9999' $(BUILD)/sysutil-$$mode.txt; \
+	done
+	@set -e; for mode in null bad-entry bad-toc; do grep -q '^stop=model-limit ' $(BUILD)/sysutil-$$mode.txt; done
+	@set -e; for mode in bad-pointer unaligned; do grep -q '^stop=memory-fault ' $(BUILD)/sysutil-$$mode.txt; done
+	grep -Fx 'prx.unhandled=cellSysutil:0x189a74da' $(BUILD)/sysutil-check.txt
+
+# Optional diagnostic proof requires the separately tested newer FPU delta.
+.PHONY: test-public-sysutil-registry
+test-public-sysutil-registry: $(APP)
+	$(PYTHON) tests/optional/primitives_sysutil_registry.py $(APP) "$(PRIMITIVES_ELF)"
+
+.PHONY: test-ppu-fpu-027
+test: test-ppu-fpu-027
+test-ppu-fpu-027: $(BUILD)/ppu_fpu_027_tests
+	$(BUILD)/ppu_fpu_027_tests
+$(BUILD)/ppu_fpu_027_tests: tests/ppu_fpu_027_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+# 0.27 SPU scaled integer/extended-single conversion.
+.PHONY: test-spu-convert test-spu-convert-compiled
+test: test-spu-convert
+$(BUILD)/spu_convert_ops: tests/spu_convert_ops.cpp tests/spu_convert_oracle.hpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_convert_state: tests/spu_convert_state.cpp tests/spu_convert_oracle.hpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-spu-convert: $(BUILD)/spu_convert_ops
+	$(BUILD)/spu_convert_ops
+test-spu-convert-compiled: $(APP) $(BUILD)/spu_convert_state
+	$(PYTHON) tools/test_spu_convert.py --compiler "$(SPU_CC)" --assembler "$(SPU_AS)" --linker "$(SPU_LD)" --emulator "$(APP)" --state-check "$(BUILD)/spu_convert_state" --out "$(BUILD)/spu-convert-compiled"
+
+test: test-virtual-video test-display-setup test-sysutil-registry

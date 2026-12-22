@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Self-contained packaging checks; no game files or downloads."""
+import tempfile
+from pathlib import Path
+import unittest
+import zipfile
+from package_025 import SOURCE_ROOTS, SOURCE_TOP, WINDOWS_BUILD_FILES, source_entries, windows_entries, write_zip, digest
+
+
+class Packaging(unittest.TestCase):
+    def test_source_selection_and_reproducibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "repo"
+            root.mkdir()
+            for sub in SOURCE_ROOTS:
+                (root / sub).mkdir()
+            for name in SOURCE_TOP:
+                (root / name).write_text("source metadata\n")
+            good = root / "src/code.cpp"
+            good.write_text("int main() {return 0;}\n")
+            for name in ("src/other.ppu.elf", "src/result.log", "src/result.txt", "src/other.zip", "src/other.exe"):
+                (root / name).write_bytes(b"not source")
+            for d in ("src/build-manual", "tools/__pycache__", "tests/fixtures-public", "docs/qa-logs", "tools/.cache", "docs/tmp"):
+                (root / d).mkdir()
+                (root / d / "bad.cpp").write_bytes(b"not source")
+            entries = source_entries(root)
+            self.assertEqual(set(entries), set(SOURCE_TOP) | {"src/code.cpp"})
+            a = base / "one.zip"
+            b = base / "two.zip"
+            self.assertEqual(write_zip(a, "Cellseed", entries), write_zip(b, "Cellseed", entries))
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            with zipfile.ZipFile(a) as z:
+                self.assertIsNone(z.testzip())
+                manifest = z.read("Cellseed/SHA256SUMS.txt").decode()
+                for name in entries:
+                    self.assertIn(digest(z.read("Cellseed/" + name)) + "  " + name + "\n", manifest)
+                self.assertEqual(len(z.namelist()), len(entries) + 1)
+            with self.assertRaises(FileExistsError):
+                write_zip(a, "Cellseed", entries)
+            (root / "src/fake.cpp").write_bytes(b"\x7fELF\x02\x02")
+            with self.assertRaises(ValueError):
+                source_entries(root)
+
+    def test_windows_allowlist_and_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "build"
+            build.mkdir()
+            for d, name in (("docs", "BUILD-025.md"), ("launcher", "README.md")):
+                (root / d).mkdir()
+                (root / d / name).write_text("docs")
+            pe = bytearray(90)
+            pe[:2] = b"MZ"
+            pe[60:64] = (64).to_bytes(4, "little")
+            pe[64:70] = b"PE\0\0\x64\x86"
+            pe[88:90] = b"\x0b\x02"
+            for name in WINDOWS_BUILD_FILES:
+                f = build / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(pe if name.endswith(".exe") else b"\x7fELF\x02\x02" if name.endswith(".elf") else b"fixture")
+            (build / "qa/unlisted.exe").write_bytes(pe)
+            result = windows_entries(root, build)
+            self.assertEqual(set(result), set(WINDOWS_BUILD_FILES) | {"README.md", "MENU.md"})
+            f = build / "qa/rsx_mapped_fifo_tests.exe"
+            f.write_bytes(b"not executable")
+            with self.assertRaises(ValueError):
+                windows_entries(root, build)
+            f.unlink()
+            with self.assertRaises(ValueError):
+                windows_entries(root, build)
+
+
+if __name__ == "__main__":
+    unittest.main()

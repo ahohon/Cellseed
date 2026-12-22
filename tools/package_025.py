@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Deterministic Cellseed 0.25 source and optional Windows x64 release ZIPs."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import zipfile
+from build_025 import QA_CORE_TESTS, QA_MENU_TESTS, QA_FIXTURES
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "0.25"
+SOURCE_ROOTS = (
+    ".github", "bridge-seed", "combined-pass-reference", "depth-reference", "docs", "examples",
+    "fp-mov-reference", "include", "launcher", "raster-seed", "reference-workload", "rsx-draw-seed",
+    "rsxseed", "src", "tests", "texture-reference", "textured-triangle-reference", "tools",
+    "vp-mov-reference", "vp-stream-reference", "vulkan-seed", "windows-seed",
+)
+SOURCE_TOP = (".gitignore", "Makefile", "README.md")
+SOURCE_SUFFIXES = {".py", ".cpp", ".md", ".hpp", ".hex", ".vcg", ".s", ".fcg", ".c", ".json", ".ld", ".yml", ".yaml", ".frag", ".vert", ".patch", ".h", ".inc", ".comp", ".csv", ".sh"}
+# Retain documented, versioned benchmark text only; other .txt may be logs.
+SOURCE_TEXT = {"docs/perf/gprof-compute.txt", "docs/perf/gprof-memory.txt"}
+SOURCE_NAMES = {"Makefile", ".gitignore", "CMakeLists.txt", "LICENSE", "COPYING"}
+EXCLUDE_DIRS = {"__pycache__", ".out", ".git", ".agents", ".codex", ".aws", "fixtures", "qa-logs", "logs", "artifacts", "output", "out", "dist", "tmp", "temp", "node_modules", "__pypackages__"}
+WINDOWS_BUILD_FILES = (
+    "cellseed.exe", "CellseedMenu.exe", "Cellseed-QA.exe", "rsx-draw.exe", "inspect_cpu_output.exe",
+    "synthetic-fifo.bin", "synthetic-positions.bin",
+) + tuple("qa/" + name + ".exe" for name in QA_CORE_TESTS + QA_MENU_TESTS) + tuple("qa/" + name for _, name, _ in QA_FIXTURES)
+
+
+def real_file(p):
+    return p.is_file() and not p.is_symlink()
+
+
+def source_entries(root):
+    result = {}
+    def add(p):
+        if not real_file(p):
+            raise ValueError(f"not a regular source file: {p}")
+        n = p.relative_to(root).as_posix()
+        if n in result:
+            raise ValueError(f"duplicate source path: {n}")
+        result[n] = p
+    for n in SOURCE_TOP:
+        add(root / n)
+    for sub in SOURCE_ROOTS:
+        folder = root / sub
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"missing or linked source directory: {folder}")
+        for here, dirs, names in os.walk(folder, followlinks=False):
+            path = Path(here)
+            dirs[:] = sorted(n for n in dirs if not n.lower().startswith(("build", "fixtures", "qa-logs"))
+                             and not n.startswith(".") and n not in EXCLUDE_DIRS and not (path / n).is_symlink())
+            for name in sorted(names):
+                f = path / name
+                rel = f.relative_to(root).as_posix()
+                if f.is_symlink():
+                    raise ValueError(f"linked source file: {f}")
+                if (f.suffix.lower() in SOURCE_SUFFIXES or name in SOURCE_NAMES or rel in SOURCE_TEXT):
+                    # Even a whitelisted .py/.hex/etc must not be a binary ELF/SELF/PE archive.
+                    with f.open("rb") as inp:
+                        if inp.read(4).startswith((b"\x7fELF", b"SCE\x00", b"MZ", b"PK\x03\x04")):
+                            raise ValueError(f"binary masquerading as source: {f}")
+                    add(f)
+    return result
+
+
+def windows_entries(root, build):
+    files = {name: build / name for name in WINDOWS_BUILD_FILES}
+    files.update({"README.md": root / "docs/BUILD-025.md", "MENU.md": root / "launcher/README.md"})
+    for name, f in files.items():
+        if not real_file(f) or any(p.is_symlink() for p in (f.parent,)):
+            raise ValueError(f"missing or linked Windows release input: {name}")
+        with f.open("rb") as inp:
+            header = inp.read(64)
+            if name.endswith(".exe"):
+                if len(header) < 64 or header[:2] != b"MZ":
+                    raise ValueError(f"not PE: {name}")
+                offset = int.from_bytes(header[60:64], "little")
+                inp.seek(offset)
+                pe = inp.read(26)
+                if pe[:4] != b"PE\0\0" or pe[4:6] != b"\x64\x86" or pe[24:26] != b"\x0b\x02":
+                    raise ValueError(f"not Windows x64 PE32+: {name}")
+            elif name.endswith(".elf") and not header.startswith(b"\x7fELF\x02\x02"):
+                raise ValueError(f"not expected plaintext ELF64 BE: {name}")
+    return files
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_zip(path, prefix, files):
+    # Fixed ZIP metadata, ordered paths, no host timestamps or absolute paths.
+    # ZIP_STORED also removes variation across zlib versions.
+    def add(z, name, data):
+        info = zipfile.ZipInfo(prefix + "/" + name, (2020, 1, 1, 0, 0, 0))
+        info.create_system = 3
+        perms = 0o755 if name.endswith(".sh") else 0o644
+        info.external_attr = (0o100000 | perms) << 16
+        z.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+    with path.open("xb") as stream, zipfile.ZipFile(stream, "w") as z:
+        manifest = []
+        for name in sorted(files):
+            data = files[name].read_bytes()
+            add(z, name, data)
+            manifest.append(digest(data) + "  " + name + "\n")
+        add(z, "SHA256SUMS.txt", "".join(manifest).encode("utf-8"))
+    with zipfile.ZipFile(path) as z:
+        if z.testzip() is not None:
+            raise ValueError(f"CRC mismatch: {path}")
+    return digest(path.read_bytes())
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--out", type=Path, required=True, help="new release directory; must not exist")
+    p.add_argument("--windows-build", type=Path, help="explicit directory built by build_025.py --menu --qa")
+    args = p.parse_args()
+    root = ROOT
+    source = source_entries(root)
+    windows = windows_entries(root, args.windows_build.resolve()) if args.windows_build else None
+    out = args.out.resolve()
+    # Prevent release ZIPs entering the source tree and prohibit ambiguous reuse.
+    if out == root or root in out.parents:
+        p.error("--out must be outside source tree")
+    out.mkdir(parents=True, exist_ok=False)
+    records = []
+    for prefix, members in ((f"Cellseed-{VERSION}-source", source), (f"Cellseed-{VERSION}-Windows-x64", windows)):
+        if members is not None:
+            name = prefix + ".zip"
+            checksum = write_zip(out / name, "Cellseed" if members is source else prefix, members)
+            records.append(checksum + "  " + name + "\n")
+            print(f"{name}: {len(members)} files, SHA256 {checksum}")
+    with (out / "SHA256SUMS.txt").open("x", encoding="utf-8", newline="\n") as manifest:
+        manifest.writelines(records)
+
+
+if __name__ == "__main__":
+    main()

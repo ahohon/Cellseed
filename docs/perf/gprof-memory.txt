@@ -1,0 +1,15 @@
+Flat profile:
+
+Each sample counts as 0.01 seconds.
+  %   cumulative   self              self     total           
+ time   seconds   seconds    calls  ms/call  ms/call  name    
+ 61.18      1.81     1.81 325000002     0.00     0.00  cellseed::Ppu::step(cellseed::Memory&)
+ 10.82      2.13     0.32 100000020     0.00     0.00  cellseed::Memory::write(unsigned long, unsigned int, unsigned long)
+  9.46      2.41     0.28 100000005     0.00     0.00  cellseed::Memory::read(unsigned long, unsigned int) const
+  9.13      2.68     0.27        4    67.53   699.11  cellseed::Ppu::run(cellseed::Memory&, unsigned long)
+  3.89      2.80     0.12 200000025     0.00     0.00  cellseed::(anonymous namespace)::require_width(unsigned int)
+  3.72      2.91     0.11                             _init
+  1.35      2.95     0.04                             cellseed::Memory::covers(unsigned long, unsigned long) const
+  0.51      2.96     0.02                             frame_dummy
+  0.00      2.96     0.00        3     0.00     0.00  bool std::operator==<char, std::char_traits<char> >(std::basic_string_view<char, std::char_traits<char> >, std::type_identity<std::basic_string_view<char, std::char_traits<char> > >::type)
+  0.00      2.96     0.00        1     0.00     0.00  std::_Vector_base<unsigned char, std::allocator<unsigned char> >::~_Vector_base()

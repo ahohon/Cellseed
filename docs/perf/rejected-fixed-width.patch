@@ -1,0 +1,55 @@
+--- a/src/memory.cpp
++++ b/src/memory.cpp
+@@ -9,27 +9,41 @@
+     return address <= bytes_.size() && count <= bytes_.size() - address;
+ }
+ namespace {
+-void require_width(unsigned width) {
+-    if (width != 1 && width != 2 && width != 4 && width != 8) {
+-        throw std::invalid_argument("unsupported scalar width");
++constexpr bool valid_width(unsigned width) noexcept {
++    return width == 1 || width == 2 || width == 4 || width == 8;
++}
++template<unsigned Width> std::uint64_t load_be(const std::uint8_t* p) noexcept {
++    std::uint64_t value = 0;
++    for (unsigned i = 0; i < Width; ++i) value = (value << 8) | p[i];
++    return value;
++}
++template<unsigned Width> void store_be(std::uint8_t* p, std::uint64_t value) noexcept {
++    for (unsigned i = Width; i != 0; --i) {
++        p[i - 1] = static_cast<std::uint8_t>(value);
++        value >>= 8;
+     }
+ }
+ }
+ std::uint64_t Memory::read(std::uint64_t address, unsigned width) const {
+-    require_width(width);
++    if (!valid_width(width)) throw std::invalid_argument("unsupported scalar width");
+     if (!covers(address, width)) throw std::out_of_range("guest read");
+     const auto* p = bytes_.data() + static_cast<std::size_t>(address);
+-    std::uint64_t value = 0;
+-    for (unsigned i = 0; i < width; ++i) value = (value << 8) | p[i];
+-    return value;
++    switch (width) {
++    case 1: return load_be<1>(p);
++    case 2: return load_be<2>(p);
++    case 4: return load_be<4>(p);
++    default: return load_be<8>(p); // only width 8 remains after validation
++    }
+ }
+ void Memory::write(std::uint64_t address, unsigned width, std::uint64_t value) {
+-    require_width(width);
++    if (!valid_width(width)) throw std::invalid_argument("unsupported scalar width");
+     if (!covers(address, width)) throw std::out_of_range("guest write");
+     auto* p = bytes_.data() + static_cast<std::size_t>(address);
+-    for (auto i = width; i != 0; --i) {
+-        p[i - 1] = static_cast<std::uint8_t>(value);
+-        value >>= 8;
++    switch (width) {
++    case 1: store_be<1>(p, value); break;
++    case 2: store_be<2>(p, value); break;
++    case 4: store_be<4>(p, value); break;
++    default: store_be<8>(p, value); break; // only width 8 remains after validation
+     }
+ }
+ void Memory::copy(std::uint64_t address, std::span<const std::uint8_t> data) {

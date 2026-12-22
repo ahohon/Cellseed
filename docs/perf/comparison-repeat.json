@@ -1,0 +1,473 @@
+{
+  "scope": "synthetic guest instruction throughput; not FPS",
+  "summaries": [
+    {
+      "workload": "compute",
+      "iterations": 32000000,
+      "median_baseline_guest_mips": 131.3167035307747,
+      "median_candidate_guest_mips": 131.8420302863187,
+      "ratio_of_medians": 1.004000456464557,
+      "median_paired_ratio": 1.003555704590778,
+      "candidate_faster_pairs": 5
+    },
+    {
+      "workload": "memory",
+      "iterations": 9000000,
+      "median_baseline_guest_mips": 95.5952952036019,
+      "median_candidate_guest_mips": 96.76963470349338,
+      "ratio_of_medians": 1.0122844905430788,
+      "median_paired_ratio": 1.0006971788890309,
+      "candidate_faster_pairs": 4
+    }
+  ],
+  "observations": [
+    {
+      "workload": "compute",
+      "pair": 1,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 766930073,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 767112378,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "compute",
+      "pair": 2,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 728620240,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 726038661,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "compute",
+      "pair": 3,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 742429071,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 731057066,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "compute",
+      "pair": 4,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 735760467,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 762860793,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "compute",
+      "pair": 5,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 728144157,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 734815636,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "compute",
+      "pair": 6,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 725036494,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 718502680,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "compute",
+      "pair": 7,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 721545449,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      },
+      "baseline": {
+        "workload": "compute",
+        "iterations": 32000000,
+        "retired": 96000004,
+        "elapsed_ns": 730666792,
+        "state": [
+          512000016000000,
+          32000001,
+          0,
+          28
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 1,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1152301508,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1213350889,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 2,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1209170156,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1233634377,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 3,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1270922873,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1223909626,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 4,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1264472830,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1312425610,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 5,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1208784991,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1271943883,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 6,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1238292663,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1203423842,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    },
+    {
+      "workload": "memory",
+      "pair": 7,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "candidate": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1209056977,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      },
+      "baseline": {
+        "workload": "memory",
+        "iterations": 9000000,
+        "retired": 117000002,
+        "elapsed_ns": 1209899906,
+        "state": [
+          81985529225486895,
+          8999985,
+          21554,
+          51
+        ]
+      }
+    }
+  ]
+}

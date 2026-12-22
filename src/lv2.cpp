@@ -1,0 +1,854 @@
+#include "cellseed/lv2.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <limits>
+
+namespace cellseed {
+namespace {
+constexpr std::uint32_t invalid = 0x80010002, no_mem = 0x80010004,
+                        bad_ptr = 0x8001000d, bad_align = 0x80010010;
+constexpr std::uint64_t signed_result(std::uint32_t code) {
+    return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::bit_cast<std::int32_t>(code)));
+}
+}
+bool install_entry_arguments(Ppu& p,Memory& m,std::span<const std::string_view> args,
+                             std::span<const std::string_view> env) {
+    constexpr std::size_t limit=4096, max_entries=32;
+    const auto align16=[](std::size_t n){return (n+15)&~std::size_t{15};};
+    if(p.gpr[1]!=Memory::initial_sp || args.size()>max_entries || env.size()>max_entries) return false;
+    const auto slots=align16((args.size()+env.size()+2)*8);
+    auto bytes=slots;
+    for(const auto list:{args,env}) for(const auto str:list) {
+        if(str.size()>1024 || str.find('\0')!=std::string_view::npos) return false;
+        const auto n=align16(str.size()+1);
+        if(n>limit-bytes) return false;
+        bytes+=n;
+    }
+    const auto base=Memory::stack_end-bytes;
+    if(base<Memory::stack_begin+112 || !m.covers(base-112,bytes+112)) return false;
+    // Stage both BE-u64 pointer arrays, terminators, padding and raw string bytes
+    // before a single guest memory commit. The guest CRT can compact these in place.
+    constexpr std::size_t frame=112;
+    std::array<std::uint8_t,frame+limit> staged{};
+    auto block=std::span<std::uint8_t>(staged).subspan(frame);
+    std::size_t next_string=slots, next_slot=0;
+    for(const auto list:{args,env}) {
+        for(const auto str:list) {
+            const std::uint64_t va=base+next_string;
+            for(unsigned k=0;k<8;++k)
+                block[next_slot+k]=static_cast<std::uint8_t>(va>>(8*(7-k)));
+            for(char c:str) block[next_string++]=static_cast<std::uint8_t>(c);
+            next_string=align16(next_string+1); // zero terminator + aligned padding
+            next_slot+=8;
+        }
+        next_slot+=8; // explicit all-zero terminator in the staged array
+    }
+    m.copy(base-frame,std::span<const std::uint8_t>(staged).first(frame+bytes));
+    p.gpr[1]=base-112; p.gpr[3]=args.size(); p.gpr[4]=base;
+    p.gpr[5]=base+(args.size()+1)*8; p.gpr[6]=env.size();
+    return true;
+}
+Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
+    if (main_cpu_!=&p) return Stop::model_limit;
+    const auto target=p.gpr[3], attr=p.gpr[4];
+    // All checks precede resource creation and guest writes. Require a whole,
+    // aligned 24-byte control object, including its untouched padding word.
+    if ((target&7) || (attr&3) || m.data_prefix(target,24,true)!=24 ||
+        m.data_prefix(attr,16,false)!=16) return Stop::memory;
+    const auto policy=static_cast<std::uint32_t>(m.read(attr,4));
+    const auto recursion=static_cast<std::uint32_t>(m.read(attr+4,4));
+    if ((recursion!=0x10 && recursion!=0x20) || !policy || policy>4) {
+        p.gpr[3]=signed_result(invalid);
+        return Stop::running;
+    }
+    // Only the common FIFO and priority policies are verified in this profile.
+    if (policy!=1 && policy!=2) return Stop::model_limit;
+    if (mutex_count_==lwmutex_limit || mutex_generation_==0xffffff) return Stop::model_limit;
+    for (const auto& live : lwmutex_queues())
+        if (target<std::uint64_t{live.control}+24 && live.control<target+24)
+            return Stop::model_limit;  // never silently replace a live guest resource
+    const auto name=m.read(attr+8,8); // snapshot prior to writes; may alias target
+    const auto id=0x95000000u+(++mutex_generation_);
+    const auto flags=policy|recursion;
+    m.write(target,8,0xffffffff00000000ull);  // owner free, no waiters
+    m.write(target+8,4,flags);
+    m.write(target+12,4,0); // recursive depth
+    m.write(target+16,4,id);
+    mutexes_[mutex_count_++]={static_cast<std::uint32_t>(target),id,flags,name};
+    p.gpr[3]=0;
+    return Stop::running;
+}
+
+Stop Lv2Process::change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept {
+    const auto obj=p.gpr[3];
+    if ((obj&7) || m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)
+        return Stop::memory;
+    if (main_cpu_!=&p) return Stop::model_limit;
+    const auto queues=lwmutex_queues();
+    const auto q=std::find_if(queues.begin(),queues.end(),[&](const auto& v){return v.control==obj;});
+    constexpr std::uint32_t dead_owner=0xfffffffeu;
+    if (q==queues.end()) {
+        // The dead marker reports an error without looking up/releasing any ID.
+        // Never let copied bytes create an object, or let an old queue ID target
+        // a different live resource.
+        if (m.read(obj,4)!=dead_owner) return Stop::model_limit;
+        p.gpr[3]=signed_result(operation==PrxKind::lwmutex_unlock?0x80010009u:invalid);
+        return Stop::running;
+    }
+    if (m.read(obj+16,4)!=q->id || m.read(obj+8,4)!=q->attribute)
+        return Stop::model_limit;  // never infer an object from a guest-supplied ID
+    const auto owner=m.read(obj,4),waiters=m.read(obj+4,4),depth=m.read(obj+12,4);
+    constexpr std::uint32_t free_owner=UINT32_MAX;
+    const bool recursive=(q->attribute&0x10)!=0;
+    // Guest words are authoritative, including compatible inlined accesses. No
+    // other thread, slow-path wait, half-initialized or reserved state is modeled.
+    if (waiters || (owner!=free_owner && owner!=main_thread_id) ||
+        (depth && (owner==free_owner || !recursive))) return Stop::model_limit;
+    std::uint32_t rc=0;
+    if (operation==PrxKind::lwmutex_destroy) {
+        if (owner==main_thread_id) rc=0x8001000a; // EBUSY, including recursive ownership
+        else {
+            // Single-main-thread model, queue and complete writable object validated.
+            // Simultaneous waiters/foreign owners do not get simulated unlocks.
+            const auto idx=static_cast<std::size_t>(q-queues.begin());
+            m.write(obj,4,dead_owner);
+            mutexes_[idx]=mutexes_[--mutex_count_]; // forget only the matched queue
+            mutexes_[mutex_count_]={};
+        }
+    } else if (operation==PrxKind::lwmutex_lock) {
+        // r4 timeout is microseconds, zero means unbounded. With no contention
+        // all supported calls decide immediately, regardless of timeout.
+        if (owner==free_owner) m.write(obj,4,main_thread_id);
+        else if (!recursive) rc=0x80010008; // EDEADLK
+        else if (depth==UINT32_MAX) rc=0x80010011; // EKRESOURCE
+        else m.write(obj+12,4,depth+1);
+    } else {
+        if (owner!=main_thread_id) rc=0x80010009; // EPERM
+        else if (depth) m.write(obj+12,4,depth-1);
+        else m.write(obj,4,free_owner);
+    }
+    p.gpr[3]=signed_result(rc);
+    return Stop::running;
+}
+
+namespace {
+constexpr std::uint64_t control=Memory::rsx_context_base;
+constexpr std::uint64_t driver=control+Memory::rsx_device_bytes;
+constexpr std::uint64_t reports=driver+Memory::rsx_device_bytes;
+constexpr std::uint64_t put=control+0x40,get=control+0x44,ref=control+0x48;
+constexpr std::uint64_t handlers=driver+0x12c0,handler_queue=driver+0x12d0;
+}
+bool Lv2Process::service_rsx_context(Memory& m) noexcept {
+    if(!rsx_context_) return true;
+    auto& ctx=*rsx_context_;
+    if(!m.covers(control,Memory::rsx_context_bytes) || !m.rsx_local_size()) return false;
+    if(m.read(handlers,4)!=0 || m.read(handler_queue,4)!=ctx.queue ||
+       m.read(driver+8,4)!=m.rsx_local_size() || m.read(driver+0x50,4)!=ctx.mode ||
+       m.read(get,4)!=ctx.fifo_get || m.read(ref,4)!=ctx.fifo_ref) return false;
+    const auto published=static_cast<std::uint32_t>(m.read(put,4));
+    if(gcm_first_segment_) {
+        const auto& g=*gcm_first_segment_;
+        if(!m.covers(g.context,16) || !m.covers(g.callback,16) ||
+           m.read(g.context,4)!=g.io+GcmFirstSegment::first_begin ||
+           m.read(g.context+4,4)!=g.io+GcmFirstSegment::first_end ||
+           m.read(g.context+12,4)!=g.callback ||
+           m.read(g.callback,4)!=g.callback+8 || m.read(g.callback+4,4)!=0 ||
+           m.read(g.callback+8,4)!=0x44000002 || m.read(g.callback+12,4)!=0x4e800020)
+            return false;
+        const auto current=m.read(g.context+8,4);
+        if((current&3) || current<g.io+GcmFirstSegment::first_begin || current>g.io+GcmFirstSegment::first_end ||
+           published>current-g.io || published>GcmFirstSegment::first_end)
+            return false;
+    }
+    if(published==ctx.fifo_get)return true;
+    if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
+       published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
+    // The entire newly published batch must be mapped and decode correctly.
+    // NOP and exact, single-parameter SET_REF are the only admitted methods.
+    // Each word is fetched from current backing via the raw IO map, even at
+    // boundaries between noncontiguous effective pages. No partial commit.
+    auto next_get=ctx.fifo_get,next_ref=ctx.fifo_ref;
+    std::uint32_t nops=0,refs=0;
+    while(next_get<published) {
+        const auto word=m.read_rsx_io_word(next_get);
+        if(!word)return false;
+        if(!*word){++nops;next_get+=4;continue;}
+        if(*word!=0x00040050 || published-next_get<8)return false;
+        const auto value=m.read_rsx_io_word(next_get+4);
+        if(!value)return false;
+        next_ref=*value;next_get+=8;++refs;
+    }
+    m.write(ref,4,next_ref);m.write(get,4,next_get);
+    ctx.fifo_ref=next_ref;ctx.fifo_get=next_get;
+    rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
+    return true;
+}
+Stop Lv2Process::sysutil_registry_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || !sysutil_registry_)return Stop::model_limit;
+    auto& registry=*sysutil_registry_;
+    const auto slot=static_cast<std::uint32_t>(p.gpr[3]);
+    if(slot>=registry.slots.size()){p.gpr[3]=signed_result(0x8002b102u);return Stop::running;}
+    if(nid==0x9d98afa0) {
+        const auto desc=p.gpr[4],userdata=p.gpr[5];
+        // Real callback registration only: a valid 32-bit ELFv1 descriptor
+        // and opaque userdata, no invocation or synthetic system event.
+        if(!desc || desc>UINT32_MAX || userdata>UINT32_MAX)return Stop::model_limit;
+        if((desc&3) || m.data_prefix(desc,8,false)!=8)return Stop::memory;
+        const auto entry=m.read(desc,4),toc=m.read(desc+4,4);
+        if(!imports_.callback_target(entry) || (toc&3))return Stop::model_limit;
+        registry.slots[slot]=SysutilCallbackRegistration{static_cast<std::uint32_t>(desc),static_cast<std::uint32_t>(userdata)};
+        ++registry.registrations;p.gpr[3]=0;return Stop::running;
+    }
+    if(nid==0x02ff3c1b){
+        registry.slots[slot].reset();++registry.unregistrations;p.gpr[3]=0;return Stop::running;
+    }
+    return Stop::unhandled_import;
+}
+Stop Lv2Process::display_setup_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || !display_setup_ ||
+       !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
+    auto& setup=*display_setup_;
+    if(nid==0x4ae8d215) {
+        const auto mode=static_cast<std::uint32_t>(p.gpr[3]);
+        if(mode<1 || mode>3)return Stop::model_limit;
+        // Void export: preserve r3; only retain a scheduling preference.
+        setup.requested_flip_mode=mode;++setup.mode_requests;return Stop::running;
+    }
+    if(nid==0xa53d12ae) {
+        const auto id=static_cast<std::uint8_t>(p.gpr[3]);
+        if(id>7){p.gpr[3]=signed_result(0x802100ffu);return Stop::running;}
+        const auto offset=static_cast<std::uint32_t>(p.gpr[4]);
+        const auto pitch=static_cast<std::uint32_t>(p.gpr[5]);
+        const auto width=static_cast<std::uint32_t>(p.gpr[6]);
+        const auto height=static_cast<std::uint32_t>(p.gpr[7]);
+        // This profile supports packed 32-bit local-memory display buffers only.
+        // Validate the entire pitched region, overflow-free, before updating.
+        if(!width || !height || width>4096 || height>4096 || (offset&3) || (pitch&3) ||
+           pitch<static_cast<std::uint64_t>(width)*4 || pitch>16384 ||
+           offset>=m.rsx_local_size() ||
+           static_cast<std::uint64_t>(pitch)*height>m.rsx_local_size()-offset)
+            return Stop::model_limit;
+        setup.buffers[id]=DisplayBufferDescriptor{offset,pitch,width,height};
+        ++setup.buffer_updates;p.gpr[3]=0;return Stop::running;
+    }
+    return Stop::unhandled_import;
+}
+Stop Lv2Process::virtual_video_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || !virtual_video_)return Stop::model_limit;
+    auto& video=*virtual_video_;
+    constexpr std::uint32_t illegal_parameter=0x8002b222u,device_not_found=0x8002b224u,
+        parameter_range=0x8002b223u,unsupported_mode=0x8002b226u,illegal_configuration=0x8002b221u;
+    const auto writable=[&](std::uint64_t out,std::uint64_t n,unsigned alignment){
+        return !(out%alignment) && m.data_prefix(out,n,true)==n &&
+               !(out<Memory::rsx_context_base+Memory::rsx_context_bytes && Memory::rsx_device_base<out+n);
+    };
+    if(nid==0x887572d5) {
+        const auto out=p.gpr[5];
+        if(!out){p.gpr[3]=signed_result(illegal_parameter);return Stop::running;}
+        // One virtual primary output with one device, no secondary output.
+        if(static_cast<std::uint32_t>(p.gpr[3])!=0 || static_cast<std::uint32_t>(p.gpr[4])!=0){
+            p.gpr[3]=signed_result(device_not_found);return Stop::running;
+        }
+        // Complete 16-byte output validated before fields change. State ABI
+        // has two-byte alignment; preserve reserved bytes in the primary state.
+        if(!writable(out,16,2))return Stop::memory;
+        // Reference Cell SDK convention: output state enabled = 0, RGB=1.
+        // PSL1GHT's VIDEO_STATE_* constants differ; this narrow profile does
+        // not claim to have measured a physical console/display.
+        m.write(out,1,0);m.write(out+1,1,1);
+        m.write(out+8,1,video.resolution);m.write(out+9,1,video.scan);
+        m.write(out+10,1,video.conversion);m.write(out+11,1,video.aspect);
+        m.write(out+14,2,video.refresh);
+        ++video.state_queries;p.gpr[3]=0;return Stop::running;
+    }
+    const auto conf=p.gpr[4],option=p.gpr[5];
+    if(!conf){p.gpr[3]=signed_result(illegal_parameter);return Stop::running;}
+    // Bounded virtual mode metadata only: no secondary output, option
+    // semantics, blocking mode-change event or vblank.
+    if(static_cast<std::uint32_t>(p.gpr[3])!=0)return Stop::model_limit;
+    if(nid==0x0bae8772) {
+        if(option || p.gpr[6])return Stop::model_limit;
+        if((conf&3) || m.data_prefix(conf,16,false)!=16)return Stop::memory;
+        const auto pitch=static_cast<std::uint32_t>(m.read(conf+12,4));
+        const auto resolution=static_cast<std::uint8_t>(m.read(conf,1));
+        const auto format=static_cast<std::uint8_t>(m.read(conf+1,1));
+        const auto aspect=static_cast<std::uint8_t>(m.read(conf+2,1));
+        if(!pitch){p.gpr[3]=signed_result(parameter_range);return Stop::running;}
+        if(resolution==0x92 || resolution==0xa1){p.gpr[3]=signed_result(illegal_configuration);return Stop::running;}
+        if(resolution!=1 && resolution!=2){p.gpr[3]=signed_result(unsupported_mode);return Stop::running;}
+        const std::uint32_t width=resolution==1?1920u:1280u;
+        // Known packed 32-bit RGB formats, normal aspect values and safe
+        // pitch only; unsupported physical-mode semantics aren't guessed.
+        if(format>1 || aspect>2 || (pitch&3) || pitch<width*4 || pitch>16384)return Stop::model_limit;
+        video.resolution=resolution;video.format=format;video.aspect=aspect?aspect:2;
+        video.pitch=pitch;video.scan=1;video.conversion=0;
+        ++video.configurations;p.gpr[3]=0;return Stop::running;
+    }
+    if(nid==0x15b0b0cd){
+        // Reference get-configuration clears reserved fields and optional
+        // option. Validate both output ranges before committing either.
+        if(!writable(conf,16,4) || (option && (!writable(option,4,4) ||
+            (option<conf+16 && conf<option+4))))return Stop::memory;
+        m.clear(conf,16);m.write(conf,1,video.resolution);m.write(conf+1,1,video.format);
+        m.write(conf+2,1,video.aspect);m.write(conf+12,4,video.pitch);
+        if(option)m.write(option,4,0);
+        ++video.config_queries;p.gpr[3]=0;return Stop::running;
+    }
+    return Stop::unhandled_import;
+}
+Stop Lv2Process::gcm_first_segment_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m)return Stop::model_limit;
+    constexpr auto ctx_ea=Memory::rsx_device_base;
+    constexpr auto table=ctx_ea+0x1000;
+    constexpr std::uint32_t gcm_failure=0x802100ff;
+    if(nid==0x15bae46b) {
+        const auto v=inspect_gcm_init(p,m);
+        const auto slot=imports_.spare_slot();
+        // Modern first-segment profile only. The PRX producer SDK is an
+        // admission hint, not proof of actual firmware SDK version.
+        if(gcm_first_segment_ || rsx_context_ || m.has_rsx_device() || m.has_rsx_context() ||
+           m.rsx_local_size() || imports_.producer_sdk()<0x250000 || !slot ||
+           !m.covers(*slot,16) || m.read(*slot,8) || m.read(*slot+8,8))return Stop::model_limit;
+        if(!v.output32_writable)return Stop::memory;
+        if(!v.window32 || !v.io_address_1m || !v.io_size_1m || !v.command_within_io ||
+           !v.io_readable || !v.io_writable || v.command_bytes<GcmFirstSegment::segment_bytes ||
+           v.command_bytes%GcmFirstSegment::segment_bytes ||
+           !m.rsx_io_backing(v.io_address,v.io_bytes) ||
+           (v.output<v.io_address+v.io_bytes && v.io_address<v.output+4))return Stop::model_limit;
+        // Real guest backing and map, before committing any caller memory.
+        if(!m.map_rsx_device() || !m.allocate_rsx_local(GcmFirstSegment::modern_local_bytes) ||
+           !create_rsx_context(m,0x200) || m.map_rsx_io(0,v.io_address,v.io_bytes)!=RsxIoResult::ready) {
+            m.close_rsx_resources();rsx_context_.reset();return Stop::model_limit;
+        }
+        rsx_context_->fifo_get=GcmFirstSegment::first_begin;
+        rsx_context_->fifo_ref=UINT32_MAX;rsx_context_->fifo_ready=true;
+        m.write(put,4,GcmFirstSegment::first_begin);m.write(get,4,GcmFirstSegment::first_begin);
+        m.write(ref,4,UINT32_MAX);
+        // ABI's actual 4-word context, one backed segment. The descriptor
+        // deliberately routes requests for another segment to a model stop.
+        m.write(*slot,4,*slot+8);m.write(*slot+4,4,0);
+        m.write(*slot+8,4,0x44000002);m.write(*slot+12,4,0x4e800020);
+        m.write(ctx_ea,4,v.io_address+GcmFirstSegment::first_begin);
+        m.write(ctx_ea+4,4,v.io_address+GcmFirstSegment::first_end);
+        m.write(ctx_ea+8,4,v.io_address+GcmFirstSegment::first_begin);
+        m.write(ctx_ea+12,4,*slot);
+        // Guest-backed offset tables initialized to unmapped (u16 0xffff).
+        // In this restricted profile no import can expose/change these.
+        for(unsigned i=0;i<3072+512;++i)m.write(table+2*i,2,UINT16_MAX);
+        const auto first=static_cast<std::uint32_t>(v.io_address>>20),count=static_cast<std::uint32_t>(v.io_bytes>>20);
+        for(unsigned i=0;i<count;++i) {
+            m.write(table+2*(first+i),2,i);
+            m.write(table+2*(3072+i),2,first+i);
+        }
+        gcm_first_segment_=GcmFirstSegment{static_cast<std::uint32_t>(v.io_address),
+            static_cast<std::uint32_t>(v.io_bytes),static_cast<std::uint32_t>(v.command_bytes),
+            m.rsx_local_size(),ctx_ea,*slot,table};
+        ++rsx_fifo_stats_.maps;++rsx_fifo_stats_.resets;
+        m.write(v.output,4,ctx_ea);p.gpr[3]=0;return Stop::running;
+    }
+    if(!gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
+    const auto& g=*gcm_first_segment_;
+    if(nid==0xa547adde){p.gpr[3]=put;return Stop::running;} // real DMA control +0x40
+    // Do not let query output aliases overwrite the model-owned context or
+    // its control/driver/report areas. Local VRAM and mapped IO are writable.
+    const auto allowed_output=[&](std::uint64_t at,std::uint64_t n) {
+        return !(at&3) && m.data_prefix(at,n,true)==n &&
+               !(at<control+Memory::rsx_context_bytes && Memory::rsx_device_base<at+n);
+    };
+    if(nid==0xe315a0b2){ // reference CellGcm export is void; preserve caller r3
+        const auto out=p.gpr[3];
+        if(!allowed_output(out,24))return Stop::memory;
+        m.write(out,4,Memory::rsx_local_base);m.write(out+4,4,g.io);
+        m.write(out+8,4,g.local_bytes);m.write(out+12,4,g.io_bytes);
+        m.write(out+16,4,650000000);m.write(out+20,4,500000000);
+        return Stop::running;
+    }
+    if(nid==0x21ac3697) {
+        const auto addr=p.gpr[3],out=p.gpr[4];
+        if(addr>UINT32_MAX)return Stop::model_limit;
+        std::optional<std::uint32_t> offset;
+        if(addr>=Memory::rsx_local_base && addr-Memory::rsx_local_base<m.rsx_local_size())
+            offset=static_cast<std::uint32_t>(addr-Memory::rsx_local_base);
+        else offset=m.rsx_io_offset(addr);
+        if(!offset){p.gpr[3]=signed_result(gcm_failure);return Stop::running;}
+        if(!allowed_output(out,4))return Stop::memory;
+        m.write(out,4,*offset);p.gpr[3]=0;return Stop::running;
+    }
+    return Stop::unhandled_import;
+}
+Stop Lv2Process::rsx_mapping_syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m)return Stop::model_limit;
+    if(!rsx_context_ || p.gpr[3]!=rsx_context_->id){
+        p.gpr[3]=signed_result(invalid);return Stop::running;
+    }
+    if(!service_rsx_context(m))return Stop::model_limit;
+    if(number==674) {
+        // Only idle reset with equal GET and PUT; no jump/active work or
+        // unsupported context attributes. Reset preserves current REF.
+        const auto a=p.gpr[5],b=p.gpr[6];
+        if(p.gpr[4]!=1 || a!=b || p.gpr[7] || p.gpr[8] || !m.read_rsx_io_word(a))return Stop::model_limit;
+        auto& ctx=*rsx_context_;
+        ctx.fifo_get=static_cast<std::uint32_t>(a);ctx.fifo_ready=true;
+        m.write(get,4,a);m.write(put,4,b);
+        ++rsx_fifo_stats_.resets;p.gpr[3]=0;return Stop::running;
+    }
+    RsxIoResult result;
+    if(number==672) {
+        // No guessed memory ordering semantics for optional flags.
+        if(p.gpr[7])return Stop::model_limit;
+        result=m.map_rsx_io(p.gpr[4],p.gpr[5],p.gpr[6]);
+        if(result==RsxIoResult::ready)++rsx_fifo_stats_.maps;
+    }else{
+        result=m.unmap_rsx_io(p.gpr[4],p.gpr[5]);
+        if(result==RsxIoResult::ready)++rsx_fifo_stats_.unmaps;
+    }
+    if(result==RsxIoResult::conflict)return Stop::model_limit;
+    p.gpr[3]=signed_result(result==RsxIoResult::ready?0:invalid);return Stop::running;
+}
+bool Lv2Process::create_rsx_context(Memory& m,std::uint32_t mode) noexcept {
+    if(rsx_context_ || rsx_context_generation_==0xffff || !m.map_rsx_context())return false;
+    // IDs match the reference families; monotonically increased model IDs
+    // prevent a previously freed token from targeting a new allocation.
+    const auto generation=rsx_context_generation_++;
+    rsx_context_.emplace(IdleRsxContext{0x55555555u+generation,
+        0x8d000001u+generation,0x0e000001u+generation,mode});
+    // Data and reserved bytes are pre-zeroed. Serialize known fixture fields
+    // to guest-order explicitly, not via a C++ struct's native ABI.
+    m.write(driver+0x0,4,0x211);m.write(driver+0x4,4,0x5c);
+    m.write(driver+0x8,4,m.rsx_local_size());m.write(driver+0xc,4,1);
+    m.write(driver+0x10,4,500000000);m.write(driver+0x14,4,650000000);
+    m.write(driver+0x2c,4,0x1000);m.write(driver+0x30,4,0);
+    m.write(driver+0x34,4,0x1400);m.write(driver+0x50,4,rsx_context_->mode);
+    m.write(handler_queue,4,rsx_context_->queue);
+    // Initial raw DMA control values are zero, unlike default GCM REF.
+    // Unsignalled report/notify timestamps and reference-model semaphores.
+    constexpr std::array<std::uint32_t,4> initial_semaphore{0x1337c0d3,0x1337babe,0x1337beef,0x1337f001};
+    for(unsigned i=0;i<1024;++i)m.write(reports+4*i,4,initial_semaphore[i%4]);
+    for(unsigned i=0;i<64;++i)m.write(reports+0x1000+16*i,8,UINT64_MAX);
+    for(unsigned i=0;i<2048;++i){
+        const auto entry=reports+0x1400+16*i;
+        m.write(entry,8,UINT64_MAX);m.write(entry+12,4,UINT32_MAX);
+    }
+    return true;
+}
+Stop Lv2Process::rsx_context_syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m) return Stop::model_limit;
+    if(number==670) {
+        // This is the explicit idle context profile, not a graphics init. Only
+        // main-memory FIFO modes without optional debug/local-FIFO semantics.
+        if(rsx_context_ || (p.gpr[8]!=0 && p.gpr[8]!=0x200) || rsx_context_generation_==0xffff)
+            return Stop::model_limit;
+        if(!rsx_handle_ || !m.rsx_local_size()) {
+            p.gpr[3]=signed_result(invalid);return Stop::running;
+        }
+        if(p.gpr[7]!=rsx_handle_) return Stop::model_limit;
+        const std::array<std::uint64_t,4> out{p.gpr[3],p.gpr[4],p.gpr[5],p.gpr[6]};
+        constexpr std::array<unsigned,4> width{4,8,8,8};
+        for(std::size_t i=0;i<out.size();++i) if(!m.valid_output(out[i],width[i]))return Stop::memory;
+        for(std::size_t i=0;i<out.size();++i) for(std::size_t j=i+1;j<out.size();++j)
+            if(out[i]<out[j]+width[j] && out[j]<out[i]+width[i])return Stop::memory;
+        if(!create_rsx_context(m,static_cast<std::uint32_t>(p.gpr[8]))){p.gpr[3]=signed_result(no_mem);return Stop::running;}
+        m.write(out[0],4,rsx_context_->id);m.write(out[1],8,control);
+        m.write(out[2],8,driver);m.write(out[3],8,reports);
+        p.gpr[3]=0;return Stop::running;
+    }
+    if(number==671) {
+        if(!rsx_context_ || p.gpr[3]!=rsx_context_->id){
+            p.gpr[3]=signed_result(invalid);return Stop::running;
+        }
+        if(rsx_context_->pending || !m.free_rsx_context())return Stop::model_limit;
+        rsx_context_.reset();p.gpr[3]=0;return Stop::running;
+    }
+    // sys_event_queue_tryreceive(131): only this process's context PPU queue.
+    // No vblank interrupts are produced while the deliberately idle mode
+    // is active. The shared count result therefore describes actual state.
+    if(!rsx_context_ || p.gpr[3]!=rsx_context_->queue) {
+        p.gpr[3]=signed_result(0x80010005u);return Stop::running; // CELL_ESRCH
+    }
+    const auto array=p.gpr[4],size=p.gpr[5],count=p.gpr[6];
+    if(size>IdleRsxContext::queue_capacity) return Stop::model_limit;
+    if(!m.valid_output(count,4) ||
+       (size && ((array&7) || m.data_prefix(array,size*32,true)!=size*32 ||
+                 (array<count+4 && count<array+size*32))))return Stop::memory;
+    const auto actual=std::min<std::uint64_t>(size,rsx_context_->pending);
+    for(std::size_t i=0;i<actual;++i)for(std::size_t j=0;j<4;++j)
+        m.write(array+32*i+8*j,8,rsx_context_->events[i][j]);
+    if(actual)std::move(rsx_context_->events.begin()+static_cast<std::ptrdiff_t>(actual),
+              rsx_context_->events.begin()+static_cast<std::ptrdiff_t>(rsx_context_->pending),
+              rsx_context_->events.begin());
+    rsx_context_->pending-=static_cast<std::size_t>(actual);
+    m.write(count,4,actual);
+    p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::rsx_resource_syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m) return Stop::model_limit;
+    if(number==675) { // sys_rsx_device_map(u64* device, u64* unused, u32 dev_id)
+        if(p.gpr[5]!=8) return Stop::model_limit;
+        if(!m.valid_output(p.gpr[3],8)) return Stop::memory;
+        if(!m.map_rsx_device()) p.gpr[3]=signed_result(no_mem);
+        else {
+            m.write(p.gpr[3],8,Memory::rsx_device_base);
+            p.gpr[3]=0; // r4's target is expressly unused
+        }
+        return Stop::running;
+    }
+    if(number==668) { // sys_rsx_memory_allocate(u32* handle, u64* address, u64 size, ...)
+        const auto h=p.gpr[3],a=p.gpr[4],size=p.gpr[5];
+        // Documented default GCM signature only. Query-size zero and unknown
+        // flags are intentionally not treated as actual hardware results.
+        if(!size || size%Memory::rsx_device_bytes || size>Memory::rsx_local_limit ||
+           p.gpr[6]!=8 || p.gpr[7]!=0x300000 || p.gpr[8]!=16 || p.gpr[9]!=8)
+            return Stop::model_limit;
+        if(!m.valid_output(h,4) || !m.valid_output(a,8) ||
+           (h<a+8 && a<h+4)) return Stop::memory;
+        if(rsx_generation_==0xffff) return Stop::model_limit;
+        if(rsx_handle_ || !m.allocate_rsx_local(size)) {
+            p.gpr[3]=signed_result(no_mem);
+            return Stop::running;
+        }
+        // Guest-opaque token, starts at reference implementation's conventional
+        // value, increments to prevent an old handle freeing a newer allocation.
+        rsx_handle_=0x5a5a5a5bu+rsx_generation_++;
+        m.write(h,4,rsx_handle_);
+        m.write(a,8,Memory::rsx_local_base);
+        p.gpr[3]=0;
+        return Stop::running;
+    }
+    // No context is created by this profile. Free only the live token;
+    // unverified wrong-handle semantics remain a model boundary.
+    if(rsx_context_ || !rsx_handle_ || p.gpr[3]!=rsx_handle_) return Stop::model_limit;
+    if(!m.free_rsx_local()) return Stop::model_limit;
+    rsx_handle_=0;p.gpr[3]=0;
+    return Stop::running;
+}
+
+Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
+    if (kind==PrxKind::video_resolution) {
+        const auto id=static_cast<std::uint32_t>(p.gpr[3]); // guest int parameter
+        const auto out=p.gpr[4];
+        constexpr auto illegal=0x8002b222u;
+        if (!out) { p.gpr[3]=signed_result(illegal); return Stop::running; }
+        std::uint32_t width=0, height=0;
+        // Exact 2D resolution IDs named by the public PSL1GHT ABI.
+        switch(id) {
+        case 0: case 3: p.gpr[3]=signed_result(illegal); return Stop::running;
+        case 1: width=1920; height=1080; break;
+        case 2: width=1280; height=720; break;
+        case 4: width=720; height=480; break;
+        case 5: width=720; height=576; break;
+        case 10: width=1600; height=1080; break;
+        case 11: width=1440; height=1080; break;
+        case 12: width=1280; height=1080; break;
+        case 13: width=960; height=1080; break;
+        default: return Stop::model_limit; // do not reject legitimate extension/3D IDs as invalid
+        }
+        // Two adjacent BE-u16 fields: 2-byte alignment, not an aligned u32 pointer.
+        if ((out&1) || m.data_prefix(out,4,true)!=4) return Stop::memory;
+        m.write(out,4,(width<<16)|height);
+        p.gpr[3]=0; return Stop::running;
+    }
+    if (kind==PrxKind::process_exit) {
+        // Only a single guest process with no pending lifecycle hooks can use
+        // this noreturn path. No host exit, unverified callbacks, or guest blr.
+        if (main_cpu_!=&p || main_memory_!=&m || exitspawn_descriptors_[0] ||
+            exitspawn_descriptors_[1]) return Stop::model_limit;
+        if(ram_output_)ram_output_->process_terminated();
+        m.close_user_pages();
+        if(rsx_resources_){m.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
+        mutexes_.fill({});
+        mutex_count_=0;
+        return Stop::guest_exit;
+    }
+    if (kind==PrxKind::thread_id) {
+        if (main_cpu_!=&p) return Stop::model_limit;
+        const auto out=p.gpr[3];
+        if ((out&7) || m.data_prefix(out,8,true)!=8) return Stop::memory;
+        m.write(out,8,main_thread_id); // sys_ppu_thread_t is a guest big-endian u64
+        p.gpr[3]=0;
+        return Stop::running;
+    }
+    if (kind==PrxKind::on_exitspawn || kind==PrxKind::on_Exitspawn) {
+        auto& slot=exitspawn_descriptors_[kind==PrxKind::on_exitspawn?0:1];
+        const auto desc=p.gpr[3];
+        // Reference ABI: first non-null guest pointer wins, with no return value.
+        // An occupied slot never consults a replacement, including an invalid one.
+        if (slot || !desc) return Stop::running;
+        if ((desc&3) || m.data_prefix(desc,8,false)!=8) return Stop::memory;
+        const auto entry=m.read(desc,4), toc=m.read(desc+4,4);
+        // A TOC can legally be biased outside loaded memory. It is not dereferenced.
+        if (!imports_.callback_target(entry) || (toc&3)) return Stop::model_limit;
+        slot=static_cast<std::uint32_t>(desc);
+        return Stop::running;  // no immediate call, no fabricated return status
+    }
+    if (kind==PrxKind::lwmutex_lock || kind==PrxKind::lwmutex_unlock || kind==PrxKind::lwmutex_destroy)
+        return change_lwmutex(p,m,kind);
+    if (kind==PrxKind::lwmutex_create) return create_lwmutex(p,m);
+    if (kind==PrxKind::unsupported) return Stop::unhandled_import;
+    if (kind==PrxKind::clock) {
+        if (clock_us_>static_cast<std::uint64_t>(INT64_MAX)) return Stop::model_limit;
+        p.gpr[3]=clock_us_;
+        return Stop::running;
+    }
+    const auto allowance=std::min(libc_call_limit,libc_process_limit-libc_bytes_);
+    const auto a=p.gpr[3];
+    if (kind==PrxKind::length) {
+        if (!m.data_prefix(a,1,false)) return Stop::memory;
+        if (!allowance) return Stop::model_limit;
+        // Probe one byte of accessibility beyond the budget (without reading it)
+        // to distinguish mapped-but-too-long from a missing NUL before a hole.
+        const auto available=m.data_prefix(a,allowance+1,false);
+        const auto scan=std::min(allowance,available);
+        if (const auto end=m.nul_within(a,scan)) {
+            libc_bytes_+=*end+1;
+            p.gpr[3]=*end;
+            return Stop::running;
+        }
+        return available>allowance?Stop::model_limit:Stop::memory;
+    }
+    const auto src=p.gpr[4], n=p.gpr[5];
+    if (n>allowance) return Stop::model_limit;
+    // Even a zero-length call requires valid non-null pointer arguments in this profile.
+    const std::uint64_t check=n?n:1;
+    if (m.data_prefix(a,check,true)!=check || m.data_prefix(src,check,false)!=check)
+        return Stop::memory;
+    // Positive ranges are known to fit; unsigned subtraction avoids wraparound.
+    if (kind==PrxKind::copy && n && (a>=src?a-src:src-a)<n) return Stop::model_limit;
+    if (n && !m.copy_from(a,m,src,n)) return Stop::memory;
+    libc_bytes_+=n;
+    // The destination is already the original argument/return register r3.
+    return Stop::running;
+}
+Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
+    // Pin the logical main thread before its first guest instruction (regardless of
+    // which import it calls first). Merely polling with a zero budget cannot claim it.
+    if (budget && !main_cpu_) { main_cpu_=&ppu; main_memory_=&memory; }
+    if(budget && (ram_output_ || rsx_resources_) && (main_cpu_!=&ppu || main_memory_!=&memory))
+        return {{Stop::model_limit,0,ppu.pc,0}}; // cannot terminate or change another address space
+    if (terminal_) {
+        auto result = *terminal_;
+        result.cpu.retired = 0;
+        return result;
+    }
+
+    if (blocked_) {
+        if (clock_us_ < wake_us_) {
+            auto result = *blocked_;
+            result.cpu.retired = 0;
+            return result;
+        }
+        // The sc was already retired when the wait was registered.
+        blocked_.reset();
+        ppu.gpr[3] = 0;
+    }
+    std::uint64_t retired = 0;
+    while (retired < budget) {
+        if(!service_rsx_context(memory)) {
+            terminal_=Lv2Result{{Stop::model_limit,retired,ppu.pc,0}};
+            return *terminal_;
+        }
+        // The idle profile has no FIFO engine; catch publication/forged
+        // device-owned words immediately after a guest store, before polling.
+        auto trap=rsx_context_?ppu.step(memory):ppu.run(memory,budget-retired);
+        retired += trap.retired;
+        trap.retired = retired;
+        if(!service_rsx_context(memory)) {
+            trap.reason=Stop::model_limit;terminal_=Lv2Result{trap};return *terminal_;
+        }
+        if(trap.reason==Stop::running) continue;
+        if (trap.reason != Stop::syscall) return {trap};
+
+        if(gcm_first_segment_ && trap.pc==gcm_first_segment_->callback+8) {
+            gcm_callback_blocked_=true;trap.reason=Stop::model_limit;
+            terminal_=Lv2Result{trap};return *terminal_;
+        }
+        if (const auto* imp=imports_.at_trap(trap.pc)) {
+            ++import_calls_;
+            if (tls_ && imp->initialize_tls()) {
+                const auto& t=*tls_;
+                // Only the original loader-validated main-thread template is
+                // supported. Reject mismatches before copying or changing r13.
+                if (tls_ready_ || ppu.gpr[13] || ppu.gpr[3]!=CellTls::thread ||
+                    ppu.gpr[4]!=t.va || ppu.gpr[5]!=t.filesz || ppu.gpr[6]!=t.memsz ||
+                    !t.memsz || t.filesz>t.memsz || t.memsz>CellTls::end-CellTls::data ||
+                    !memory.covers(CellTls::region,CellTls::end-CellTls::region) ||
+                    !memory.covers(t.va,t.filesz)) {
+                    trap.reason=Stop::model_limit; trap.detail=imp->nid; terminal_=Lv2Result{trap}; return *terminal_;
+                }
+                // This profile models only the user TLS data, not a complete
+                // thread control block, mutex initialization or other PRX state.
+                if (!memory.copy_from(CellTls::data,memory,t.va,t.filesz)) {
+                    trap.reason=Stop::memory; terminal_=Lv2Result{trap}; return *terminal_;
+                }
+                memory.clear(CellTls::data+t.filesz,t.memsz-t.filesz);
+                ppu.gpr[13]=CellTls::tp; tls_ready_=true;
+                continue; // void import, no invented status in r3
+            }
+            if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
+                gcm_probe_=inspect_gcm_init(ppu,memory);
+            const auto outcome=sysutil_registry_ && imp->sysutil_registry()
+                ?sysutil_registry_import(imp->nid,ppu,memory)
+                :display_setup_ && imp->display_setup()
+                ?display_setup_import(imp->nid,ppu,memory)
+                :virtual_video_ && imp->virtual_video()
+                ?virtual_video_import(imp->nid,ppu,memory)
+                :gcm_first_segment_enabled_ && imp->gcm_first_segment()
+                    ?gcm_first_segment_import(imp->nid,ppu,memory)
+                    :dispatch_import(imp->kind(),ppu,memory);
+            if (outcome!=Stop::running) {
+                trap.reason=outcome;
+                trap.detail=imp->nid;
+                terminal_=Lv2Result{trap};
+                if (outcome==Stop::guest_exit) // documented signed 32-bit API argument
+                    terminal_->exit_status=std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(ppu.gpr[3]));
+                return *terminal_;
+            }
+            continue; // PC already points at the guest blr; preserve guest LR/TOC and budget.
+        }
+        constexpr std::uint64_t getpid = 1;
+        constexpr std::uint64_t process_exit = 3;
+        const auto number = ppu.gpr[11];
+        switch (number) {
+        case getpid:
+            // Ppu::run reports the sc address and has already advanced PC.
+            ppu.gpr[3] = guest_pid;
+            break;
+        // PSL1GHT's public wrappers pass u32 microseconds (141), u32 seconds
+        // (142), or pointers to two 64-bit time fields (145).
+        case 141:
+        case 142: {
+            const auto arg = ppu.gpr[3];
+            const std::uint64_t scale = number == 142 ? 1'000'000 : 1;
+            if (arg > std::numeric_limits<std::uint32_t>::max() ||
+                arg > (std::numeric_limits<std::uint64_t>::max() - clock_us_) / scale) {
+                trap.reason = Stop::model_limit;
+                terminal_ = Lv2Result{trap, number};
+                return *terminal_;
+            }
+            if (!arg) { ppu.gpr[3] = 0; break; }
+            if(rsx_context_){trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;}
+            wake_us_ = clock_us_ + arg * scale;
+            trap.reason = Stop::timer_wait;
+            blocked_ = Lv2Result{trap, number};
+            return *blocked_;
+        }
+        case 145: {
+            const auto seconds = ppu.gpr[3], nanoseconds = ppu.gpr[4];
+            // Only independent, valid, aligned pointers are in the supported ABI
+            // profile. Validate both before changing a byte of guest memory.
+            if (!seconds || !nanoseconds || ((seconds | nanoseconds) & 7) ||
+                seconds == nanoseconds || !memory.covers(seconds, 8) ||
+                !memory.covers(nanoseconds, 8)) {
+                trap.reason = Stop::memory;
+                terminal_ = Lv2Result{trap, number};
+                return *terminal_;
+            }
+            memory.write(seconds, 8, clock_us_ / 1'000'000);
+            memory.write(nanoseconds, 8, (clock_us_ % 1'000'000) * 1000);
+            ppu.gpr[3] = 0;
+            break;
+        }
+        case 403: { // PSL1GHT sysTtyWrite(s32 channel, const void* src, u32 len, u32* written)
+            const auto channel=ppu.gpr[3], src=ppu.gpr[4], n=ppu.gpr[5], out=ppu.gpr[6];
+            if (channel>15 || n>UINT32_MAX) { ppu.gpr[3]=signed_result(invalid); break; }
+            if (!memory.valid_output(out,4) || (n && memory.data_prefix(src,n,false)!=n)) {
+                ppu.gpr[3]=signed_result(bad_ptr); break;
+            }
+            if (n>tty_capture_limit-tty_size_) {
+                trap.reason=Stop::model_limit; terminal_=Lv2Result{trap,number}; return *terminal_;
+            }
+            // Read the original bytes before writing *written, even when it aliases src.
+            // No host terminal, file, format-string use, dynamic allocation or partial append.
+            const auto count=static_cast<std::size_t>(n);
+            for (std::size_t i=0;i<count;++i)
+                tty_capture_[tty_size_+i]={static_cast<std::uint8_t>(channel),
+                                           static_cast<std::uint8_t>(memory.read(src+i,1))};
+            memory.write(out,4,n);
+            tty_size_+=count;
+            ppu.gpr[3]=0;
+            break;
+        }
+        case 348: { // sysMemoryAllocate(size, flags, u32 *out)
+            const auto size = ppu.gpr[3], flags = ppu.gpr[4], out = ppu.gpr[5];
+            const std::uint32_t alignment = flags == 0x200 ? 0x10000 :
+                                            (flags == 0x400 || flags == 0) ? 0x100000 : 0;
+            std::uint32_t rc = 0;
+            if (!size) rc = bad_align;
+            else if (!alignment) rc = invalid;
+            else if (size % alignment) rc = bad_align;
+            else if (!memory.valid_output(out, 4)) rc = bad_ptr;
+            else if (const auto address = memory.allocate_pages(size, alignment)) memory.write(out, 4, address);
+            else rc = no_mem;
+            ppu.gpr[3] = signed_result(rc);
+            break;
+        }
+        case 352: { // sys_memory_get_user_memory_size(sys_memory_info_t *out)
+            const auto out=ppu.gpr[3];
+            if ((out&3) || memory.data_prefix(out,8,true)!=8) {
+                trap.reason=Stop::memory; terminal_=Lv2Result{trap,number}; return *terminal_;
+            }
+            const auto size=memory.user_memory_size();
+            // The structure contains two BE u32s, with four-byte (not eight-byte)
+            // alignment. Both words are authorized before either is committed.
+            memory.write(out,4,size.total);
+            memory.write(out+4,4,size.available);
+            ppu.gpr[3]=0;
+            break;
+        }
+        case 349: // sysMemoryFree(start_addr): only an exact live start can be released.
+            if(rsx_mapped_fifo_ && memory.rsx_io_pins_allocation(ppu.gpr[3])){
+                trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            ppu.gpr[3] = signed_result(memory.free_pages(ppu.gpr[3]) ? 0 : invalid);
+            break;
+        case 672: case 673: case 674: {
+            const auto outcome=rsx_mapped_fifo_ && !gcm_first_segment_enabled_?rsx_mapping_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){
+                trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            break;
+        }
+        case 131: case 670: case 671: {
+            const auto outcome=rsx_idle_context_ && !gcm_first_segment_enabled_?rsx_context_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){
+                trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            break;
+        }
+        case 668: case 669: case 675: {
+            const auto outcome=rsx_resources_ && !gcm_first_segment_enabled_?rsx_resource_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){
+                trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            break;
+        }
+        case 801: case 803: case 804: {
+            auto stop=Stop::unhandled_syscall;
+            if(ram_output_){
+                stop=(main_cpu_==&ppu && main_memory_==&memory)
+                    ? ram_output_->syscall(number,ppu,memory) : Stop::model_limit;
+            }
+            if(stop!=Stop::running){
+                trap.reason=stop;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            break;
+        }
+        case process_exit:
+            if(ram_output_)ram_output_->process_terminated();
+            if(rsx_resources_){memory.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
+            trap.reason = Stop::guest_exit;
+            terminal_ = Lv2Result{trap, number, std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(ppu.gpr[3]))};
+            return *terminal_;
+        default:
+            trap.reason = Stop::unhandled_syscall;
+            terminal_ = Lv2Result{trap, number};
+            return *terminal_;
+        }
+        if(!service_rsx_context(memory)) {
+            trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+        }
+    }
+    return {{Stop::budget, retired, ppu.pc, 0}};
+}
+} // namespace cellseed
+

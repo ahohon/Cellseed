@@ -1,0 +1,6 @@
+// Author-owned two-output routing fixture. No external shader/program bytes.
+void main(float4 a : POSITION, float4 b : ATTR1,
+          out float4 p : POSITION, out float4 q : TEXCOORD0) {
+    p = a.yxzw;
+    q = b.yxzw;
+}

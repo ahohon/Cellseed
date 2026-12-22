@@ -1,0 +1,5 @@
+// Original finite MIN/MAX compatibility fixture. No external program bytes.
+void main(float4 a : POSITION, float4 b : ATTR1,
+          out float4 p : POSITION, out float4 q : TEXCOORD0) {
+    p = a; q = max(min(a+b,b)*b,b.yxzw);
+}

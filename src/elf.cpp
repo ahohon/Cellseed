@@ -1,0 +1,156 @@
+#include "cellseed/elf.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <utility>
+#include <vector>
+
+namespace cellseed {
+namespace {
+struct Segment {
+    std::uint64_t addr, offset, file_n, mem_n;
+    std::uint32_t flags;
+};
+constexpr bool fits(std::uint64_t start, std::uint64_t count, std::uint64_t limit) {
+    return start <= limit && count <= limit - start;
+}
+}
+ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOptions opts) {
+    const auto fail = [](const char* message) { return ElfResult{.error=message}; };
+    if (data.size() < 64 || data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F') {
+        return fail("expected a plaintext ELF file");
+    }
+    if (data[4] != 2 || data[5] != 2 || data[6] != 1) {
+        return fail("expected ELF64 big-endian v1");
+    }
+    const auto read = [&](std::size_t offset, unsigned n) {
+        std::uint64_t v = 0;
+        for (unsigned i = 0; i < n; ++i) v = (v << 8) | data[offset + i];
+        return v;
+    };
+    if (read(16, 2) != 2 || read(18, 2) != 21 || read(20, 4) != 1 || read(52, 2) != 64) {
+        return fail("expected a PPC64 ET_EXEC ELF header");
+    }
+    if (opts.cell_thread && (opts.elf_v1_descriptor || data[7]!=0x66 || data[8]!=0))
+        return fail("expected compact CELL_LV2 entry profile");
+    std::optional<CellTls> tls;
+    std::uint64_t tls_offset=0;
+    bool process_params_seen=false;
+    auto entry = read(24, 8);
+    const auto phoff = read(32, 8);
+    const auto phsize = read(54, 2);
+    const auto phnum = read(56, 2);
+    if (phnum == 0 || phnum > 4096 || phsize != 56 || phoff < 64 ||
+        !fits(phoff, phsize * phnum, data.size())) {
+        return fail("invalid or unsupported program header table");
+    }
+    std::vector<Segment> segs;
+    for (std::uint64_t i = 0; i < phnum; ++i) {
+        const auto p = static_cast<std::size_t>(phoff + i * phsize);
+        const auto type = read(p, 4);
+        if (type == 2 || type == 3) return fail("PT_DYNAMIC/PT_INTERP dynamic linking is not supported");
+        if (type == 0x60000001 && opts.cell_thread) {
+            // Only default primary-stack policy: the observed empty main-executable
+            // process header, or no such header. Never silently override an explicit size.
+            if(process_params_seen || read(p+4,4) || read(p+8,8) || read(p+16,8) ||
+               read(p+24,8) || read(p+32,8) || read(p+40,8) || read(p+48,8)!=1)
+                return fail("unsupported CELL_LV2 primary process parameters");
+            process_params_seen=true; continue;
+        }
+        if (type == 7 && opts.cell_thread) {
+            const auto off=read(p+8,8), va=read(p+16,8), f=read(p+32,8), m=read(p+40,8), al=read(p+48,8);
+            if (tls || read(p+4,4)!=4 || !m || m>CellTls::end-CellTls::data || f>m ||
+                !fits(off,f,data.size()) || !fits(va,m,memory.size()) || va>UINT32_MAX ||
+                (al>1 && (!std::has_single_bit(al) || al>0x1000 || va%al || off%al)))
+                return fail("unsupported CELL_LV2 TLS template");
+            tls=CellTls{static_cast<std::uint32_t>(va),static_cast<std::uint32_t>(f),static_cast<std::uint32_t>(m)};
+            tls_offset=off;
+            continue;
+        }
+        if (type == 7) {
+            return ElfResult{.error = "PT_TLS thread-local storage is not supported: phdr=" +
+                std::to_string(i) + " filesz=" + std::to_string(read(p + 32, 8)) +
+                " memsz=" + std::to_string(read(p + 40, 8))};
+        }
+        if (type != 1) continue;
+        const auto align = read(p + 48, 8);
+        const Segment seg{read(p + 16, 8), read(p + 8, 8), read(p + 32, 8), read(p + 40, 8),
+                          static_cast<std::uint32_t>(read(p + 4, 4))};
+        if (seg.file_n > seg.mem_n || !fits(seg.offset, seg.file_n, data.size()) ||
+            !fits(seg.addr, seg.mem_n, memory.size())) {
+            return fail("invalid PT_LOAD file or guest memory range");
+        }
+        // A published CELL_LV2 linker output carries empty data/rodata records
+        // at VA=PA=0 with a real, non-congruent file cursor. No byte exists to
+        // map or clear. Keep the exception to the observed profile, *after*
+        // range/size validation and before constructing any load/writable span.
+        if (data[7] == 0x66 && data[8] == 0 && seg.file_n == 0 && seg.mem_n == 0 &&
+            seg.addr == 0 && read(p + 24, 8) == 0 &&
+            (seg.flags == 4 || seg.flags == 6 || seg.flags == 0x06600006u) &&
+            align == 0x10000) continue;
+        if (align > 1 && (!std::has_single_bit(align) || (seg.offset % align != seg.addr % align))) {
+            return fail("invalid PT_LOAD alignment");
+        }
+        if (seg.mem_n != 0) segs.push_back(seg);
+    }
+    std::sort(segs.begin(), segs.end(), [](const Segment& a, const Segment& b) { return a.addr < b.addr; });
+    for (std::size_t i = 1; i < segs.size(); ++i) {
+        if (segs[i].addr < segs[i - 1].addr + segs[i - 1].mem_n) return fail("overlapping PT_LOAD ranges");
+    }
+    const auto segment_for = [&](std::uint64_t va, std::uint64_t width, bool exec) -> const Segment* {
+        for (const auto& seg : segs) {
+            if ((!exec || (seg.flags & 1u)) && va >= seg.addr && fits(va - seg.addr, width, seg.file_n)) {
+                return &seg;
+            }
+        }
+        return nullptr;
+    };
+    if (opts.cell_thread) {
+        if (!tls || memory.size()<CellTls::end) return fail("missing TLS template or unavailable thread region");
+        bool mapped=false;
+        for (const auto& seg:segs) {
+            if (seg.addr<Memory::stack_guard) return fail("PT_LOAD overlaps compact profile null guard");
+            if (seg.addr<CellTls::end && seg.addr+seg.mem_n>CellTls::region)
+                return fail("PT_LOAD overlaps reserved thread region");
+            if ((seg.flags&4u) && tls->va>=seg.addr) {
+                const auto d=tls->va-seg.addr;
+                if (fits(d,tls->memsz,seg.mem_n) && fits(d,tls->filesz,seg.file_n) &&
+                    tls_offset>=seg.offset && tls_offset-seg.offset==d) mapped=true;
+            }
+        }
+        if (!mapped) return fail("TLS template not inside one readable PT_LOAD");
+    }
+    std::uint64_t toc = 0, env = 0;
+    if (opts.cell_thread) {
+        const auto* seg=segment_for(entry,8,false);
+        if ((entry&3u) || !seg || !(seg->flags&4u)) return fail("invalid compact CELL_LV2 entry descriptor");
+        const auto off=static_cast<std::size_t>(seg->offset+entry-seg->addr);
+        entry=read(off,4); toc=read(off+4,4);
+        if (!entry || !toc || (toc&3u)) return fail("invalid compact CELL_LV2 entry/TOC");
+    } else if (opts.elf_v1_descriptor) {
+        const auto* seg = segment_for(entry, 24, false);
+        if (entry % 8 != 0 || seg == nullptr) return fail("invalid ELFv1 entry descriptor");
+        const auto offset = static_cast<std::size_t>(seg->offset + (entry - seg->addr));
+        entry = read(offset, 8);
+        toc = read(offset + 8, 8);
+        env = read(offset + 16, 8);
+    }
+    if (entry % 4 != 0 || segment_for(entry, 4, true) == nullptr) {
+        return fail("entry is not a file-backed executable instruction");
+    }
+    std::vector<GuestRange> writable, readable;
+    for (const auto& seg : segs) {
+        if (seg.flags & 2u) writable.push_back({seg.addr, seg.mem_n});
+        if (seg.flags & 4u) readable.push_back({seg.addr, seg.mem_n});
+    }
+    // Do not touch guest memory until all segments and the entry point validate.
+    for (const auto& seg : segs) {
+        memory.copy(seg.addr, data.subspan(static_cast<std::size_t>(seg.offset), static_cast<std::size_t>(seg.file_n)));
+        memory.clear(seg.addr + seg.file_n, seg.mem_n - seg.file_n);
+    }
+    memory.set_image_writable(std::move(writable));
+    memory.set_image_readable(std::move(readable));
+    return ElfResult{.entry=entry, .toc=toc, .environment=env, .error={}, .tls=tls};
+}
+} // namespace cellseed
+

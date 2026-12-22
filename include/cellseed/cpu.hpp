@@ -1,0 +1,145 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace cellseed {
+enum class Stop { running, budget, syscall, signal, unsupported, memory, alignment, guest_exit, unhandled_syscall, channel_fault, timer_wait, model_limit, unhandled_import };
+[[nodiscard]] std::string_view name(Stop reason);
+struct Result {
+    Stop reason;
+    std::uint64_t retired;
+    std::uint64_t pc;  // stopped instruction; next fetch PC when budget was exhausted
+    std::uint32_t opcode;
+    std::uint32_t detail = 0;
+};
+
+struct GuestRange { std::uint64_t begin, length; };
+struct UserMemorySize { std::uint32_t total, available; };
+enum class RsxIoResult { ready, invalid, conflict };
+class Memory {
+    std::vector<std::uint8_t> bytes_;
+    // Baseline flat RAM is separate from the optional, bounded LV2 data arena.
+    // 0 = free; start = run length; 255 = subsequent page.
+    static constexpr std::uint32_t arena_base = 0x30000000, page = 0x10000, pages = 64;
+    std::array<std::uint8_t, pages> ownership_{};
+    std::array<bool,pages> ownership_1m_{};
+    // IO page offset -> guest effective address and a reverse map for the
+    // four 1MiB user-heap slots. Zero EA cannot be a valid heap mapping.
+    static constexpr std::uint32_t io_page=0x100000,io_slots=256;
+    static constexpr std::uint16_t io_unmapped=UINT16_MAX;
+    std::array<std::uint32_t,io_slots> rsx_ea_{};
+    std::array<std::uint16_t,pages*page/io_page> rsx_io_{io_unmapped,io_unmapped,io_unmapped,io_unmapped};
+    void clear_rsx_io() noexcept;
+    [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
+    std::vector<std::uint8_t> heap_, main_stack_;
+    std::vector<std::uint8_t> rsx_device_, rsx_local_, rsx_context_;
+    [[nodiscard]] static bool covers_region(const std::vector<std::uint8_t>&, std::uint64_t base, std::uint64_t a, std::uint64_t n) noexcept;
+    std::uint32_t minimum_data_address_=0; // enable a null-page guard only on compact main startup
+    [[nodiscard]] bool covers_stack(std::uint64_t a, std::uint64_t n) const noexcept;
+    std::vector<GuestRange> image_writable_, image_readable_;
+    [[nodiscard]] bool covers_heap(std::uint64_t a, std::uint64_t n) const noexcept;
+    // Precondition: covers(a, positive count).
+    [[nodiscard]] const std::uint8_t* data_at(std::uint64_t a) const noexcept;
+    [[nodiscard]] std::uint8_t* data_at(std::uint64_t a) noexcept;
+public:
+    // A harness-chosen allocation in the Cell user-stack region, not a platform address promise.
+    static constexpr std::uint32_t stack_guard=0x1000, stack_begin=0xd0001000, stack_bytes=0x100000;
+    static constexpr std::uint32_t stack_end=stack_begin+stack_bytes, initial_sp=stack_end-0x70;
+    // Separate data-only regions: never executable, never billed to user RAM.
+    // 0x60000000 is a chosen guest address, not a physical MMIO aperture.
+    static constexpr std::uint32_t rsx_device_base=0x60000000, rsx_device_bytes=0x100000;
+    static constexpr std::uint32_t rsx_local_base=0xc0000000, rsx_local_limit=0x10000000;
+    static constexpr std::uint32_t rsx_context_base=rsx_device_base+rsx_device_bytes;
+    static constexpr std::uint32_t rsx_context_bytes=3*rsx_device_bytes;
+    static constexpr std::uint32_t rsx_io_limit=io_slots*io_page;
+    [[nodiscard]] RsxIoResult map_rsx_io(std::uint64_t io,std::uint64_t ea,std::uint64_t size) noexcept;
+    [[nodiscard]] RsxIoResult unmap_rsx_io(std::uint64_t io,std::uint64_t size) noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> read_rsx_io_word(std::uint64_t io) const noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> rsx_io_offset(std::uint64_t ea) const noexcept;
+    [[nodiscard]] bool rsx_io_backing(std::uint64_t ea,std::uint64_t size) const noexcept {return covers_1m_heap(ea,size);}
+    [[nodiscard]] bool rsx_io_pins_allocation(std::uint64_t address) const noexcept;
+    [[nodiscard]] bool map_rsx_context();
+    [[nodiscard]] bool free_rsx_context() noexcept;
+    [[nodiscard]] bool has_rsx_context() const noexcept {return !rsx_context_.empty();}
+    [[nodiscard]] bool map_rsx_device();
+    [[nodiscard]] bool allocate_rsx_local(std::uint64_t bytes);
+    [[nodiscard]] bool free_rsx_local() noexcept;
+    void close_rsx_resources() noexcept;
+    [[nodiscard]] bool has_rsx_device() const noexcept { return !rsx_device_.empty(); }
+    [[nodiscard]] std::uint32_t rsx_local_size() const noexcept { return static_cast<std::uint32_t>(rsx_local_.size()); }
+    // Create one fresh, NX primary stack. Returns false on unsupported mapping/reinitialization.
+    [[nodiscard]] bool map_main_stack();
+    explicit Memory(std::size_t length) : bytes_(length) {}
+    // Extent for loading the static image; excludes the separate data-only heap.
+    void set_image_writable(std::vector<GuestRange> ranges) noexcept { image_writable_.swap(ranges); }
+    void set_image_readable(std::vector<GuestRange> ranges) noexcept { image_readable_.swap(ranges); }
+    // HLE byte-buffer permissions, independent of the legacy flat CPU memory model.
+    // Count accessible consecutive bytes, up to limit. ELF ranges are address-sorted.
+    [[nodiscard]] std::uint64_t data_prefix(std::uint64_t a, std::uint64_t limit, bool write) const noexcept;
+    // Search only inside an already readable, explicitly bounded guest extent.
+    [[nodiscard]] std::optional<std::uint64_t> nul_within(std::uint64_t a, std::uint64_t n) const noexcept;
+    [[nodiscard]] bool valid_output(std::uint64_t a, unsigned width) const noexcept;
+    // Returns a nonzero guest address; never a host pointer, never grows the 4 MiB cap.
+    [[nodiscard]] std::uint32_t allocate_pages(std::uint64_t length, std::uint32_t alignment);
+    // Terminate this process' virtual allocations; the static image is kept for diagnostics.
+    void close_user_pages() noexcept;
+    [[nodiscard]] UserMemorySize user_memory_size() const noexcept;
+    [[nodiscard]] bool free_pages(std::uint64_t start) noexcept;
+    [[nodiscard]] std::size_t size() const { return bytes_.size(); }
+    [[nodiscard]] bool covers(std::uint64_t address, std::uint64_t count) const;
+    // Instruction fetch uses one range check and fixed-width big-endian assembly.
+    [[nodiscard]] bool fetch32(std::uint64_t address, std::uint32_t& word) const noexcept {
+        if (address < minimum_data_address_ || address > bytes_.size() || bytes_.size() - address < 4) return false;
+        const auto* p = bytes_.data() + static_cast<std::size_t>(address);
+        word = (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16)
+             | (std::uint32_t{p[2]} << 8) | std::uint32_t{p[3]};
+        return true;
+    }
+    [[nodiscard]] std::uint64_t read(std::uint64_t address, unsigned width) const;
+    void write(std::uint64_t address, unsigned width, std::uint64_t value);
+    void copy(std::uint64_t address, std::span<const std::uint8_t> data);
+    // Check both ranges completely before copying raw bytes, with no possible partial copy.
+    [[nodiscard]] bool copy_from(std::uint64_t dst, const Memory& source,
+                                 std::uint64_t src, std::uint64_t count) noexcept;
+    void clear(std::uint64_t address, std::uint64_t count);
+};
+
+class Ppu {
+public:
+    std::array<std::uint64_t, 32> gpr{};
+    std::array<std::uint64_t, 32> fpr{}; // guest binary64 bits, not host FP values
+    using Vector = std::array<std::uint8_t,16>; // byte 0 is most significant (guest big endian)
+    std::array<Vector,32> vr{};
+    std::uint32_t vscr = 0;
+    std::uint64_t pc = 0, lr = 0, ctr = 0;
+    std::uint32_t cr = 0, xer = 0, fpscr = 0;
+    [[nodiscard]] Result step(Memory& memory);
+    [[nodiscard]] Result run(Memory& memory, std::uint64_t budget);
+};
+
+class MfcChannels;
+
+class Spu {
+    // Standalone default environment: nearest-even in both slices, clear sticky flags.
+    std::array<std::uint32_t,4> fpscr_{};
+    friend class MfcChannels;
+    [[nodiscard]] Result step_with_channels(MfcChannels* channels);
+    [[nodiscard]] Result run_with_channels(std::uint64_t budget, MfcChannels* channels);
+public:
+    static constexpr std::uint32_t local_size = 256 * 1024;
+    using Quad = std::array<std::uint32_t, 4>; // lane 0 is preferred word
+    [[nodiscard]] const Quad& floating_status() const noexcept { return fpscr_; }
+    Memory local{local_size};
+    std::array<Quad, 128> gpr{};
+    std::uint32_t pc = 0;
+    [[nodiscard]] Result step();
+    [[nodiscard]] Result run(std::uint64_t budget);
+};
+} // namespace cellseed
+

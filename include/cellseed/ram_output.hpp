@@ -1,0 +1,30 @@
+#pragma once
+#include "cellseed/cpu.hpp"
+#include <iosfwd>
+#include <memory>
+namespace cellseed {
+// One process-private regular file. This type has no host-file operations.
+class RamOutput {
+    static constexpr std::string_view path="/app_home/output.txt";
+public:
+    static constexpr std::size_t capacity=1024*1024;
+private:
+    // Allocate the fixed quota once during host-side profile construction.
+    // Guest writes are noexcept and never allocate; even a direct RamOutput
+    // instance needs only metadata on the stack.
+    const std::unique_ptr<std::uint8_t[]> content_=std::make_unique<std::uint8_t[]>(capacity);
+    std::size_t size_=0;
+    bool exists_=false,live_=false;
+    std::uint64_t opens_=0,writes_=0,closes_=0;
+public:
+    [[nodiscard]] Stop syscall(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool exists() const {return exists_;}
+    [[nodiscard]] bool live() const {return live_;}
+    [[nodiscard]] auto opens() const {return opens_;}
+    [[nodiscard]] auto writes() const {return writes_;}
+    [[nodiscard]] auto closes() const {return closes_;}
+    [[nodiscard]] std::span<const std::uint8_t> bytes() const {return {content_.get(),size_};}
+    void process_terminated() noexcept {live_=false;}
+    void print_capture(std::ostream&, bool include_data=true) const;
+};
+}

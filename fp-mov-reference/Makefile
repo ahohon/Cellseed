@@ -1,0 +1,32 @@
+CXX ?= c++
+CXXFLAGS ?= -O2 -g
+BUILD ?= build
+GLSLANG ?= glslangValidator
+SPIRV_VAL ?= spirv-val
+VULKAN_LIBS ?= -lvulkan
+RSX_CGC ?= rsx-cgc
+DEVICE_ARG ?=
+INCLUDES = -I../raster-seed/include -I../vulkan-seed/src -I../rsxseed/include
+SRC = worker.cpp ../vp-mov-reference/vp.cpp ../vulkan-seed/src/renderer.cpp ../texture-reference/texture.cpp ../rsxseed/src/fifo.cpp
+TEX_HDR = ../texture-reference/texture.hpp ../rsxseed/include/rsxseed/fifo.hpp
+HDR = ../vp-mov-reference/vp.hpp ../vulkan-seed/src/renderer.hpp ../raster-seed/include/raster_seed/raster.hpp
+.PHONY: test test-vulkan test-oracle captures
+.DELETE_ON_ERROR:
+test:
+	python3 -B tests.py
+	python3 -B test_tex.py
+	python3 -B test_mul.py
+	python3 -B test_precision_policy.py
+	python3 -B test_add.py
+$(BUILD)/worker: $(SRC) $(HDR) $(TEX_HDR)
+	mkdir -p "$(BUILD)"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Wall -Wextra -Wpedantic -Werror $(INCLUDES) $(SRC) $(LDFLAGS) $(VULKAN_LIBS) -o "$@"
+captures:
+	python3 -B fixtures.py "$(BUILD)/captures"
+test-vulkan: test $(BUILD)/worker
+	python3 -B integration.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
+	python3 -B test_tex.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
+	python3 -B test_mul.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
+	python3 -B test_add.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
+test-oracle:
+	python3 -B oracle.py "$(RSX_CGC)"

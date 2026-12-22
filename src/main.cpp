@@ -1,0 +1,469 @@
+#include "cellseed/cpu.hpp"
+#include "cellseed/demo_scheduler.hpp"
+#include "cellseed/dma.hpp"
+#include "cellseed/elf.hpp"
+#include "cellseed/gcm_user_fifo.hpp"
+#include "cellseed/lv2.hpp"
+#include "cellseed/mfc.hpp"
+#include "cellseed/spu_elf.hpp"
+
+#include <charconv>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <memory>
+#endif
+
+namespace {
+using namespace cellseed;
+using clock_type = std::chrono::steady_clock;
+constexpr std::uint64_t default_budget = 1'000'000;
+constexpr std::size_t ppu_ram = 32 * 1024 * 1024;
+
+void print(const Result& r) {
+    std::cout << "stop=" << name(r.reason) << " pc=0x" << std::hex << r.pc << " opcode=0x"
+              << std::setw(8) << std::setfill('0') << r.opcode << std::dec << " retired=" << r.retired;
+    if (r.reason == Stop::signal) std::cout << " signal=" << r.detail;
+    if (r.reason == Stop::channel_fault) std::cout << " channel=" << r.detail;
+    std::cout << '\n';
+}
+
+void print_tty(std::span<const TtyByte> captured) {
+    constexpr std::size_t preview_limit=256;
+    constexpr char hex[]="0123456789abcdef";
+    std::array<std::size_t,16> counts{};
+    for(const auto b:captured) ++counts[b.channel];
+    for(std::size_t ch=0;ch<counts.size();++ch) {
+        if(!counts[ch]) continue;
+        std::cout << "lv2.tty.channel=" << ch << " bytes=" << counts[ch] << " text=\"";
+        std::size_t shown=0;
+        for(const auto b:captured) {
+            if(b.channel!=ch) continue;
+            if(shown==preview_limit) break;
+            ++shown;
+            const auto c=b.value;
+            switch(c) {
+            case '\n': std::cout<<"\\n";break;
+            case '\r': std::cout<<"\\r";break;
+            case '\t': std::cout<<"\\t";break;
+            case '\\': std::cout<<"\\\\";break;
+            case '"': std::cout<<"\\\"";break;
+            default:
+                if(c>=32 && c<=126) std::cout.put(static_cast<char>(c));
+                else std::cout<<"\\x"<<hex[c>>4]<<hex[c&15];
+            }
+        }
+        std::cout << '"';
+        if(shown<counts[ch]) std::cout << " omitted=" << counts[ch]-shown;
+        std::cout << '\n';
+    }
+}
+
+bool parse(std::string_view s, std::uint64_t& value) {
+    const auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), value);
+    return error == std::errc{} && end == s.data() + s.size() && value > 0;
+}
+std::filesystem::path input_path(const char* path) {
+#ifdef _WIN32
+    // File commands above the loader always take their (only) input at argv[2].
+    // The CRT narrow argv loses filenames outside the system ANSI code page.
+    (void)path;
+    int argcw=0;auto raw=CommandLineToArgvW(GetCommandLineW(),&argcw);
+    if(!raw)throw std::runtime_error("cannot get original UTF-16 arguments");
+    struct FreeArgs { void operator()(wchar_t** p) const noexcept {(void)LocalFree(p);} };
+    const std::unique_ptr<wchar_t*,FreeArgs> args(raw);
+    if(argcw<3)throw std::runtime_error("missing Unicode input filename");
+    std::wstring chosen=raw[2];
+    if(chosen.size()>=248 && chosen.size()>=3 && chosen[1]==L':' && chosen[2]==L'\\')
+        chosen=L"\\\\?\\"+chosen;
+    return std::filesystem::path(chosen);
+#else
+    return std::filesystem::path(path);
+#endif
+}
+std::vector<std::uint8_t> read_file(const std::filesystem::path& path, std::size_t max) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) throw std::runtime_error("cannot open input");
+    const auto n = in.tellg();
+    if (n <= 0 || static_cast<std::uintmax_t>(n) > max) throw std::runtime_error("input size outside allowed range");
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(n));
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
+        throw std::runtime_error("incomplete input read");
+    }
+    return data;
+}
+
+int usage() {
+    std::cerr << "usage: cellseed --demo-ppu | --demo-spu | --demo-dma | --demo-mfc | --cpu-bench [iterations]\n"
+              << "       cellseed --lv2-ramfs FILE [budget] (opt-in RAM output, no host filesystem)\n"
+              << "       cellseed --lv2-cell-page-ramfs-summary FILE [budget] (counts only, no hex dump)\n"
+              << "       cellseed --lv2-cell-page-gcm-virtual-video | --lv2-cell-page-gcm-display-setup | --lv2-cell-page-gcm-sysutil-registry FILE [budget] (opt-in virtual display metadata; no rendering/IRQ)\n"
+              << "       cellseed --lv2-cell-page-gcm-first-segment FILE [budget] (opt-in first GCM segment only; no rendering/IRQ)\n"
+              << "       cellseed --lv2-rsx-mapped-fifo FILE [budget] (opt-in raw IO mapping and NOP/SET_REF; no graphics)\n"
+              << "       cellseed --lv2-rsx-idle-context FILE [budget] (opt-in backed idle context; no GPU/interrupts)\n"
+              << "       cellseed --lv2-rsx-resources FILE [budget] (opt-in device/VRAM only; no GCM context)\n"
+              << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
+              << "       cellseed --demo-sched [quantum]\n"
+              << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
+              << "       cellseed --lv2-cell-thread FILE [budget] | --lv2-cell-page[-ramfs] FILE [budget] | --lv2-imports[-v1] FILE [budget] | --lv2 FILE [budget] | --lv2-v1 FILE [budget] | --spu-elf FILE [budget]\n";
+    return 2;
+}
+
+int demo_ppu(bool benchmark, std::uint64_t iterations) {
+    Memory mem(1024);
+    Ppu ppu;
+    ppu.gpr[5] = iterations;
+    constexpr std::array code{
+        0x38600000u, // li r3, 0
+        0x38800001u, // li r4, 1
+        0x7ca903a6u, // mtctr r5
+        0x7c632214u, // add r3, r3, r4
+        0x38840001u, // addi r4, r4, 1
+        0x4200fff8u, // bdnz -8
+        0x44000002u  // sc (synthetic harness stop)
+    };
+    for (unsigned i = 0; i != code.size(); ++i) mem.write(4 * i, 4, code[i]);
+    const auto begin = clock_type::now();
+    const auto r = ppu.run(mem, 3 * iterations + 4);
+    const auto seconds = std::chrono::duration<double>(clock_type::now() - begin).count();
+    print(r);
+    std::cout << "ppu.r3=" << ppu.gpr[3] << '\n';
+    if (benchmark && seconds > 0) {
+        std::cout << std::fixed << std::setprecision(3) << "seconds=" << seconds
+                  << " ppu_mips=" << static_cast<double>(r.retired) / seconds / 1e6 << " (synthetic CPU loop, not FPS)\n";
+    }
+    return r.reason == Stop::syscall && ppu.gpr[3] == iterations * (iterations + 1) / 2 ? 0 : 1;
+}
+
+int demo_spu() {
+    Spu spu;
+    constexpr std::array code{
+        0x40800381u, // il $1,7
+        0x1c014082u, // ai $2,$1,5
+        0x42008003u, // ila $3,0x100
+        0x24000182u, // stqd $2,0($3)
+        0x34000184u, // lqd $4,0($3)
+        0x00002123u  // stop 0x2123
+    };
+    for (unsigned i = 0; i != code.size(); ++i) spu.local.write(4 * i, 4, code[i]);
+    const auto r = spu.run(default_budget);
+    print(r);
+    std::cout << "spu.r4=" << spu.gpr[4][0] << ',' << spu.gpr[4][1] << ',' << spu.gpr[4][2] << ',' << spu.gpr[4][3] << '\n';
+    return r.reason == Stop::signal && r.detail == 0x2123 && spu.gpr[4] == Spu::Quad{12, 12, 12, 12} ? 0 : 1;
+}
+
+int demo_dma(bool guest_channels) {
+    Memory ram(0x200);
+    Ppu ppu;
+    Spu spu;
+    constexpr std::array produce{
+        0x38600001u, 0x90600100u, // li r3,1; stw r3,0x100(0)
+        0x38600002u, 0x90600104u,
+        0x38600003u, 0x90600108u,
+        0x38600004u, 0x9060010cu,
+        0x44000002u, // raw CPU stop (not an LV2 call in this demo)
+    };
+    constexpr std::array process{
+        0x42008003u, // ila $3,0x100
+        0x34000182u, // lqd $2,0($3)
+        0x1c028102u, // ai $2,$2,10
+        0x24004182u, // stqd $2,16($3)
+        0x00000077u, // stop 0x77
+    };
+    constexpr auto wr = [](unsigned ca, unsigned rt) { return 0x21a00000u | (ca << 7) | rt; };
+    constexpr auto rd = [](unsigned ca, unsigned rt) { return 0x01a00000u | (ca << 7) | rt; };
+    constexpr auto il = [](unsigned rt, unsigned imm) { return 0x40800000u | (imm << 7) | rt; };
+    constexpr auto ilhu = [](unsigned rt, unsigned imm) { return 0x41000000u | (imm << 7) | rt; };
+    constexpr std::array channel_program{
+        il(3, 0x100), wr(16, 3), wr(18, 3),              // LSA and EA low; EAH defaults to 0
+        il(4, 16), wr(19, 4), il(5, 2), wr(20, 5),      // size 16, tag 2
+        il(6, 0x40), wr(21, 6),                          // GET
+        il(7, 4), wr(22, 7), wr(23, 5), rd(24, 8),      // wait-all for tag 2
+        0x34000182u, 0x1c028102u, 0x24004182u,           // lqd; ai +10; stqd
+        il(9, 0x110), wr(16, 9), il(10, 0x120), wr(18, 10),
+        wr(19, 4), il(11, 31), wr(20, 11), il(12, 0x20), wr(21, 12), // PUT, tag 31
+        ilhu(13, 0x8000), wr(22, 13), wr(23, 5), rd(24, 15), // bit 31
+        0x00000077u,
+    };
+    constexpr std::array consume{
+        0x80600120u, 0x80800124u, 0x7c632214u, // lwz r3; lwz r4; add r3,r3,r4
+        0x80800128u, 0x7c632214u,
+        0x8080012cu, 0x7c632214u,
+        0x44000002u,
+    };
+    for (unsigned i = 0; i != produce.size(); ++i) ram.write(4 * i, 4, produce[i]);
+    if (guest_channels) {
+        for (unsigned i = 0; i != channel_program.size(); ++i) spu.local.write(4 * i, 4, channel_program[i]);
+    } else {
+        for (unsigned i = 0; i != process.size(); ++i) spu.local.write(4 * i, 4, process[i]);
+    }
+    for (unsigned i = 0; i != consume.size(); ++i) ram.write(0x40 + 4 * i, 4, consume[i]);
+    const auto produced = ppu.run(ram, default_budget);
+    if (produced.reason != Stop::syscall) { print(produced); return 1; }
+    if (guest_channels) {
+        MfcChannels channels(ram, spu);
+        const auto worked = channels.run(default_budget);
+        if (worked.reason != Stop::signal || worked.detail != 0x77) {
+            print(worked);
+            if (const auto& fault = channels.fault()) {
+                std::cerr << "mfc.fault=" << name(fault->kind) << " channel=" << fault->channel
+                          << " value=0x" << std::hex << fault->value << std::dec;
+                if (fault->kind == MfcFault::dma_error) std::cerr << " dma=" << name(fault->dma_status);
+                std::cerr << '\n';
+            }
+            return 1;
+        }
+        const auto counts = channels.counters();
+        if (counts.gets != 1 || counts.puts != 1 || spu.gpr[8] != Spu::Quad{4, 0, 0, 0} ||
+            spu.gpr[15] != Spu::Quad{0x8000'0000u, 0, 0, 0}) return 1;
+        std::cout << "mfc.get.commands=" << counts.gets << " mfc.put.commands=" << counts.puts
+                  << " mfc.tag.status=0x" << std::hex << spu.gpr[8][0] << ",0x" << spu.gpr[15][0]
+                  << std::dec << '\n';
+    } else {
+        const auto get = mfc_transfer(ram, spu, {DmaDirection::get, 0x100, 0x100, 16});
+        if (!get) { std::cerr << "dma.get=" << name(get.status) << '\n'; return 1; }
+        const auto worked = spu.run(default_budget);
+        if (worked.reason != Stop::signal || worked.detail != 0x77) { print(worked); return 1; }
+        const auto put = mfc_transfer(ram, spu, {DmaDirection::put, 0x120, 0x110, 16});
+        if (!put) { std::cerr << "dma.put=" << name(put.status) << '\n'; return 1; }
+        std::cout << "dma.get.bytes=" << get.transferred << " dma.put.bytes=" << put.transferred << '\n';
+    }
+    ppu.pc = 0x40;
+    const auto finished = ppu.run(ram, default_budget);
+    if (finished.reason != Stop::syscall) { print(finished); return 1; }
+    std::cout << "ppu.r3=" << ppu.gpr[3] << '\n';
+    for (unsigned i = 0; i < 4; ++i) {
+        if (ram.read(0x100 + 4 * i, 4) != 1 + i || ram.read(0x120 + 4 * i, 4) != 11 + i) return 1;
+    }
+    return ppu.gpr[3] == 50 ? 0 : 1;
+}
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return usage();
+    using namespace cellseed;
+    const auto command = std::string_view(argv[1]);
+    try {
+        if (argc == 2 && command == "--demo-ppu") return demo_ppu(false, 10);
+        if (argc == 2 && command == "--demo-spu") return demo_spu();
+        if (argc == 2 && command == "--demo-dma") return demo_dma(false);
+        if (argc == 2 && command == "--demo-mfc") return demo_dma(true);
+        if (command == "--demo-sched" && argc <= 3) {
+            std::uint64_t quantum = 3;
+            if ((argc == 3 && !parse(argv[2], quantum)) || quantum > 1024) return usage();
+            return demo_scheduler(quantum, std::cout, std::cerr);
+        }
+        if (command == "--cpu-bench" && argc <= 3) {
+            std::uint64_t iterations = 5'000'000;
+            if ((argc == 3 && !parse(argv[2], iterations)) || iterations > 1'000'000'000) return usage();
+            return demo_ppu(true, iterations);
+        }
+        if (argc < 3 || argc > 4) return usage();
+        auto budget = default_budget;
+        if (argc == 4 && !parse(argv[3], budget)) return usage();
+        if (command=="--gcm-user-fifo") {
+            if(budget>5'000'000) return usage();
+            return run_gcm_user_fixture(read_file(input_path(argv[2]),64u<<20),budget,std::cout,std::cerr);
+        }
+        const bool summary=command=="--lv2-cell-page-ramfs-summary";
+        const bool page_ramfs=command=="--lv2-cell-page-ramfs" || summary;
+        const bool sysutil_registry=command=="--lv2-cell-page-gcm-sysutil-registry";
+        const bool display_setup=sysutil_registry || command=="--lv2-cell-page-gcm-display-setup";
+        const bool virtual_video=display_setup || command=="--lv2-cell-page-gcm-virtual-video";
+        const bool gcm_first_segment=virtual_video || command=="--lv2-cell-page-gcm-first-segment";
+        const bool default_page=gcm_first_segment || command=="--lv2-cell-page" || page_ramfs;
+        const bool ramfs=command=="--lv2-ramfs" || page_ramfs;
+        const bool cell_thread=default_page || command=="--lv2-cell-thread";
+        const bool imported=cell_thread || command=="--lv2-imports" || command=="--lv2-imports-v1";
+        const bool rsx_resources=command=="--lv2-rsx-resources";
+        const bool rsx_idle_context=command=="--lv2-rsx-idle-context";
+        const bool rsx_mapped_fifo=command=="--lv2-rsx-mapped-fifo";
+        const bool lv2 = rsx_mapped_fifo || rsx_idle_context || rsx_resources || ramfs || imported || command == "--lv2" || command == "--lv2-v1";
+        if (command == "--elf" || command == "--elf-v1" || lv2) {
+            const auto path = input_path(argv[2]);
+            const auto data = read_file(path, 64 * 1024 * 1024);
+            Memory mem(ppu_ram);
+            Ppu ppu;
+            const auto elf = load_elf(data, mem, {.elf_v1_descriptor = command == "--elf-v1" || command == "--lv2-v1" || command=="--lv2-imports-v1", .cell_thread=cell_thread});
+            if (!elf) {
+                std::cerr << elf.error << '\n';
+                return 1;
+            }
+            ppu.pc = elf.entry;
+            ppu.gpr[2] = elf.toc;
+            ppu.gpr[11] = elf.environment;
+            if (lv2) {
+                Lv2Process process(elf.tls);
+                if(sysutil_registry && !process.enable_sysutil_registry()) throw std::logic_error("sysutil registry profile unavailable");
+                if(display_setup && !sysutil_registry && !process.enable_display_setup()) throw std::logic_error("display setup profile unavailable");
+                if(virtual_video && !display_setup && !process.enable_virtual_video()) throw std::logic_error("virtual video profile unavailable");
+                if(gcm_first_segment && !virtual_video && !process.enable_gcm_first_segment()) throw std::logic_error("GCM first-segment profile unavailable");
+                if(rsx_mapped_fifo && !process.enable_rsx_mapped_fifo()) throw std::logic_error("RSX mapped FIFO profile unavailable");
+                if(rsx_idle_context && !process.enable_rsx_idle_context()) throw std::logic_error("RSX idle context profile unavailable");
+                if(rsx_resources && !process.enable_rsx_resources()) throw std::logic_error("RSX resource profile unavailable");
+                if(ramfs && !process.enable_ram_output()) throw std::logic_error("RAM output profile unavailable");
+                if (elf.tls) {
+                    ppu.gpr[7]=CellTls::thread; ppu.gpr[8]=elf.tls->va;
+                    ppu.gpr[9]=elf.tls->filesz; ppu.gpr[10]=elf.tls->memsz;
+                }
+                if (imported) {
+                    const auto error=process.imports().bind(data,mem,cell_thread);
+                    if(!error.empty()) { std::cerr << "imports: " << error << '\n'; return 1; }
+                    if(cell_thread) {
+                        if(!mem.map_main_stack()) {std::cerr<<"cannot map main PPU stack\n";return 1;}
+                        ppu.gpr[1]=Memory::initial_sp;
+                        // Compact profile accepts only absent/empty process parameters: default libc page size.
+                        if(default_page) ppu.gpr[12]=0x100000;
+                        // The guest gets a real argv[0], but no host directory, host
+                        // process options (including budget) or inherited environment.
+                        const auto basename=path.filename().u8string();
+                        const std::string filename(basename.begin(),basename.end());
+                        const std::array<std::string_view,1> guest_args{filename};
+                        if(filename.empty() || !install_entry_arguments(ppu,mem,guest_args,{})) {
+                            std::cerr<<"cannot install compact process arguments\n";return 1;
+                        }
+                    }
+                    std::cout << "prx.imports=" << process.imports().count()
+                              << " supported=" << process.imports().known_count(cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry) << '\n';
+                }
+                auto r = process.run(ppu, mem, budget);
+                auto total = r.cpu.retired;
+                // Single-thread fixture driver: fast-forward ONLY on an actual
+                // sleep. Never busy-wait, never refresh the instruction budget.
+                while (r.cpu.reason == Stop::timer_wait && total < budget) {
+                    const auto wake = process.wake_us();
+                    if (!wake || !process.advance_to(*wake)) {
+                        throw std::logic_error("invalid virtual clock transition");
+                    }
+                    r = process.run(ppu, mem, budget - total);
+                    total += r.cpu.retired;
+                }
+                r.cpu.retired = total;
+                print(r.cpu);
+                if(rsx_mapped_fifo || gcm_first_segment) {
+                    const auto& s=process.rsx_fifo_stats();
+                    std::cout<<"rsx.mapped_fifo maps="<<s.maps<<" unmaps="<<s.unmaps<<" resets="<<s.resets
+                             <<" publishes="<<s.publishes<<" nops="<<s.nops<<" set_ref_packets="<<s.set_refs<<'\n';
+                }
+                print_tty(process.tty());
+                if(const auto* fs=process.ram_output()) fs->print_capture(std::cout,!summary);
+                if(r.cpu.reason==Stop::model_limit && r.syscall==403) std::cout<<"lv2.tty.limit_bytes="<<Lv2Process::tty_capture_limit<<'\n';
+                if (imported) {
+                    std::cout << "prx.calls=" << process.import_calls() << '\n';
+                    if (const auto& observed=process.gcm_init_probe(); observed) {
+                        const auto& g=*observed;
+                        std::cout << "gcm.init=" << (process.gcm_first_segment()?"bounded-first-segment":"unimplemented") << " out=0x" << std::hex << g.output << " cmd=0x" << g.command_bytes
+                                  << " io_bytes=0x" << g.io_bytes << " io_ea=0x" << g.io_address << std::dec << '\n'
+                                  << "gcm.probe.out_writable=" << g.output32_writable << " window32=" << g.window32
+                                  << " io_ea_1m=" << g.io_address_1m << " io_size_1m=" << g.io_size_1m
+                                  << " cmd_within_io=" << g.command_within_io << " io_readable=" << g.io_readable
+                                  << " io_writable=" << g.io_writable << '\n';
+                    }
+                    if(const auto& g=process.gcm_first_segment();g) {
+                        std::cout<<"gcm.segment ctx=0x"<<std::hex<<g->context<<" begin=0x"<<g->io+GcmFirstSegment::first_begin
+                                 <<" end=0x"<<g->io+GcmFirstSegment::first_end<<" callback=0x"<<g->callback
+                                 <<" ctrl=0x"<<Memory::rsx_context_base+0x40<<" table=0x"<<g->offset_table
+                                 <<" local_bytes=0x"<<g->local_bytes<<std::dec<<" irq_thread=0 renderer=0 frame=0\n";
+                        if(process.gcm_callback_blocked())std::cout<<"gcm.callback=unsupported-segment-rollover\n";
+                    }
+                    if(const auto& v=process.virtual_video();v) {
+                        std::cout<<"video.virtual=1 resolution_id="<<unsigned(v->resolution)<<" scan="<<unsigned(v->scan)
+                                 <<" aspect="<<unsigned(v->aspect)<<" refresh_mask="<<v->refresh<<" pitch="<<v->pitch
+                                 <<" state_queries="<<v->state_queries<<" configurations="<<v->configurations
+                                 <<" config_queries="<<v->config_queries<<" host_display=0 frame=0\n";
+                    }
+                    if(const auto& d=process.display_setup();d) {
+                        std::cout<<"display.setup requested_flip_mode="<<d->requested_flip_mode.value_or(0)
+                                 <<" mode_requests="<<d->mode_requests<<" buffer_updates="<<d->buffer_updates
+                                 <<" flip_completed=0 irq=0 frame=0\n";
+                        for(unsigned i=0;i<d->buffers.size();++i) if(const auto& b=d->buffers[i];b)
+                            std::cout<<"display.buffer id="<<i<<" offset=0x"<<std::hex<<b->offset<<std::dec
+                                     <<" pitch="<<b->pitch<<" width="<<b->width<<" height="<<b->height<<'\n';
+                    }
+                    if(const auto& registry=process.sysutil_registry();registry) {
+                        std::cout<<"sysutil.registry registrations="<<registry->registrations<<" unregistrations="<<registry->unregistrations
+                                 <<" callback_dispatch=0 event_source=0\n";
+                        for(unsigned i=0;i<registry->slots.size();++i) if(const auto& slot=registry->slots[i];slot)
+                            std::cout<<"sysutil.callback slot="<<i<<" descriptor=0x"<<std::hex<<slot->descriptor
+                                     <<" userdata=0x"<<slot->userdata<<std::dec<<'\n';
+                    }
+                    const auto& hooks=process.exitspawn_descriptors();
+                    for (unsigned i=0;i<2;++i) if (hooks[i])
+                        std::cout << (i?"prx.at_Exitspawn.descriptor=0x":"prx.atexitspawn.descriptor=0x")
+                                  <<std::hex<<hooks[i]<<std::dec<<'\n';
+                    if (const auto* imp=process.imports().at_trap(r.cpu.pc);
+                        imp && r.cpu.opcode==0x44000002 && imp->nid==r.cpu.detail) {
+                        if (r.cpu.reason==Stop::model_limit && imp->kind()==PrxKind::process_exit &&
+                            (hooks[0] || hooks[1])) std::cout << "prx.exit_blocked=registered-exitspawn-hooks\n";
+                        if (r.cpu.reason==Stop::guest_exit)
+                            std::cout << "prx.exit=" << imp->library << ":0x" << std::hex << imp->nid << std::dec << '\n';
+                        if (r.cpu.reason==Stop::unhandled_import || r.cpu.reason==Stop::model_limit ||
+                            r.cpu.reason==Stop::memory)
+                            std::cout << (r.cpu.reason==Stop::unhandled_import?"prx.unhandled=":"prx.fault=")
+                                      << imp->library << ":0x" << std::hex << imp->nid << std::dec << '\n';
+                    }
+                }
+                if (cell_thread) std::cout << "ppu.main_tls_initialized=" << process.tls_ready() << '\n';
+                if (process.clock_us()) std::cout << "lv2.virtual_us=" << process.clock_us() << '\n';
+                if (r.cpu.reason == Stop::timer_wait)
+                    std::cout << "lv2.wait_until_us=" << *process.wake_us() << '\n';
+                if (r.cpu.reason == Stop::guest_exit) {
+                    std::cout << "lv2.exit_status=" << r.exit_status << '\n';
+                    return r.exit_status == 0 ? 0 : 1;
+                }
+                if (r.cpu.reason == Stop::unhandled_syscall) {
+                    std::cout << "lv2.unhandled_id=" << r.syscall << '\n';
+                }
+                return 1;
+            }
+            const auto r = ppu.run(mem, budget);
+            print(r);
+            std::cout << "ppu.r3=" << ppu.gpr[3] << '\n';
+            return r.reason == Stop::syscall ? 0 : 1;
+        }
+        if (command == "--spu-elf") {
+            const auto data = read_file(input_path(argv[2]), 4 * 1024 * 1024);
+            Spu spu;
+            const auto elf = load_spu_elf(data, spu.local);
+            if (!elf) {
+                std::cerr << "spu-elf: " << name(elf.status);
+                if (elf.index) std::cerr << " (index " << *elf.index << ')';
+                std::cerr << '\n';
+                return 1;
+            }
+            spu.pc = elf.entry;
+            const auto r = spu.run(budget);
+            print(r);
+            std::cout << "spu.r3=" << spu.gpr[3][0] << ',' << spu.gpr[3][1] << ',' << spu.gpr[3][2]
+                      << ',' << spu.gpr[3][3] << '\n';
+            return r.reason == Stop::signal ? 0 : 1;
+        }
+        if (command == "--spu") {
+            const auto data = read_file(input_path(argv[2]), Spu::local_size);
+            if ((data.size() % 4) != 0) throw std::runtime_error("raw SPU input must be word-aligned");
+            Spu spu;
+            spu.local.copy(0, data);
+            const auto r = spu.run(budget);
+            print(r);
+            return r.reason == Stop::signal ? 0 : 1;
+        }
+        return usage();
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+

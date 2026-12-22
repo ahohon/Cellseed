@@ -1,0 +1,1 @@
+float4 main(float4 t : TEXCOORD0) : COLOR0 { return t.wzyx; }

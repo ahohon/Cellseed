@@ -1,0 +1,185 @@
+#pragma once
+
+#include "cellseed/cpu.hpp"
+#include "cellseed/elf.hpp"
+#include "cellseed/prx_import.hpp"
+#include "cellseed/gcm_probe.hpp"
+#include <optional>
+#include <memory>
+#include "cellseed/ram_output.hpp"
+
+namespace cellseed {
+// CELL_LV2 initial r3/r4/r5/r6, above the 112-byte initial frame. Inputs
+// are guest-provided values only; do not forward host argv paths or environ.
+[[nodiscard]] bool install_entry_arguments(Ppu& cpu,Memory& mem,
+    std::span<const std::string_view> args,std::span<const std::string_view> env);
+// A process-local, opaque guest resource. The name is eight binary bytes in guest order.
+struct LwMutexQueue { std::uint32_t control, id, attribute; std::uint64_t name_be; };
+struct TtyByte { std::uint8_t channel, value; };
+struct GcmFirstSegment {
+    std::uint32_t io,io_bytes,command_bytes,local_bytes,context,callback,offset_table;
+    static constexpr std::uint32_t first_begin=0x1000,first_end=0x7ffc;
+    static constexpr std::uint32_t segment_bytes=0x8000,modern_local_bytes=0x0f900000;
+};
+// A deliberately virtual display configuration, not host monitor state or
+// evidence of a rendered frame. The profile admits only primary output 0.
+struct VirtualVideoState {
+    std::uint8_t resolution=2,scan=1,conversion=0,aspect=2,format=0;
+    std::uint16_t refresh=1; // 59.94 Hz declaration; no actual clock
+    std::uint32_t pitch=1280*4;
+    std::uint64_t state_queries=0,configurations=0,config_queries=0;
+};
+struct DisplayBufferDescriptor {
+    std::uint32_t offset,pitch,width,height;
+};
+struct DisplaySetupState {
+    std::optional<std::uint32_t> requested_flip_mode;
+    std::array<std::optional<DisplayBufferDescriptor>,8> buffers{};
+    std::uint64_t mode_requests=0,buffer_updates=0;
+};
+struct SysutilCallbackRegistration {
+    std::uint32_t descriptor,userdata;
+};
+struct SysutilRegistry {
+    std::array<std::optional<SysutilCallbackRegistration>,4> slots{};
+    std::uint64_t registrations=0,unregistrations=0;
+};
+struct RsxMappedFifoStats {
+    std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
+};
+struct Lv2Result {
+    Result cpu; // retired is per invocation, not the process lifetime
+    std::uint64_t syscall = 0; // original r11 for exit or unhandled syscall
+    std::int32_t exit_status = 0; // valid only for Stop::guest_exit
+};
+
+// Opt-in, single-process HLE for synthetic plaintext ELF development.
+// Use a new instance for a new process. No syscall reaches the host OS.
+class Lv2Process {
+public:
+    static constexpr std::size_t lwmutex_limit=64;
+    static constexpr std::uint32_t main_thread_id=1; // matches CellTls::thread in the integrated profile
+    static constexpr std::size_t tty_capture_limit=16*1024;
+private:
+    // Only the prefix of this bounded buffer exposed by tty() is committed.
+    std::array<TtyByte,tty_capture_limit> tty_capture_{};
+    std::size_t tty_size_=0;
+    std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
+    std::size_t mutex_count_=0;
+    std::uint32_t mutex_generation_=0; // monotonic guest token; never reuse on destroy
+    // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
+    const Ppu* main_cpu_=nullptr;
+    const Memory* main_memory_=nullptr; // sole admitted process address space
+    [[nodiscard]] Stop change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept;
+    [[nodiscard]] Stop create_lwmutex(Ppu& p,Memory& m) noexcept;
+    // Guest addresses (never native functions); two independent first-registration slots.
+    std::array<std::uint32_t,2> exitspawn_descriptors_{};
+    std::optional<GcmInitProbe> gcm_probe_;
+    bool rsx_resources_=false,rsx_idle_context_=false,rsx_mapped_fifo_=false,gcm_first_segment_enabled_=false;
+    std::optional<GcmFirstSegment> gcm_first_segment_;
+    bool gcm_callback_blocked_=false;
+    std::optional<VirtualVideoState> virtual_video_;
+    std::optional<DisplaySetupState> display_setup_;
+    std::optional<SysutilRegistry> sysutil_registry_;
+    [[nodiscard]] Stop sysutil_registry_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop display_setup_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop virtual_video_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_first_segment_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool create_rsx_context(Memory&,std::uint32_t) noexcept;
+    RsxMappedFifoStats rsx_fifo_stats_;
+    // Internal local event port connected to one PPU queue. No asynchronous
+    // producer yet: the idle profile does not invent interrupts or vblank.
+    struct IdleRsxContext {
+        static constexpr std::size_t queue_capacity=32;
+        using Event=std::array<std::uint64_t,4>;
+        std::uint32_t id,queue,port,mode;
+        std::array<Event,queue_capacity> events{};
+        std::size_t pending=0;
+        bool fifo_ready=false;
+        std::uint32_t fifo_get=0,fifo_ref=0;
+    };
+    std::optional<IdleRsxContext> rsx_context_;
+    std::uint32_t rsx_context_generation_=0;
+    [[nodiscard]] bool service_rsx_context(Memory&) noexcept;
+    [[nodiscard]] Stop rsx_mapping_syscall(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop rsx_context_syscall(std::uint64_t,Ppu&,Memory&) noexcept;
+    std::uint32_t rsx_handle_=0; // only one live local-memory resource
+    std::uint32_t rsx_generation_=0; // never recycle a handle during this process
+    [[nodiscard]] Stop rsx_resource_syscall(std::uint64_t number,Ppu&,Memory&) noexcept;
+    std::unique_ptr<RamOutput> ram_output_; // only allocated before execution in opt-in profile
+    PrxImports imports_;
+    std::uint64_t import_calls_=0, libc_bytes_=0;
+    [[nodiscard]] Stop dispatch_import(PrxKind kind, Ppu& ppu, Memory& memory) noexcept;
+    std::optional<CellTls> tls_;
+    bool tls_ready_=false;
+    std::optional<Lv2Result> terminal_;
+    std::optional<Lv2Result> blocked_;
+    std::uint64_t clock_us_ = 0, wake_us_ = 0;
+public:
+    explicit Lv2Process(std::optional<CellTls> tls={}) : tls_(tls) {}
+    [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
+    static constexpr std::uint32_t guest_pid = 1;
+    static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
+    bool enable_ram_output(){
+        if(main_cpu_ || ram_output_)return false;
+        ram_output_=std::make_unique<RamOutput>();return true;
+    }
+    bool enable_rsx_resources() noexcept {
+        if(main_cpu_ || rsx_resources_)return false;
+        rsx_resources_=true;return true;
+    }
+    bool enable_rsx_idle_context() noexcept {
+        if(main_cpu_ || rsx_resources_)return false;
+        rsx_resources_=true;rsx_idle_context_=true;return true;
+    }
+    bool enable_rsx_mapped_fifo() noexcept {
+        if(!enable_rsx_idle_context())return false;
+        rsx_mapped_fifo_=true;return true;
+    }
+    bool enable_gcm_first_segment() noexcept {
+        if(!enable_rsx_mapped_fifo())return false;
+        gcm_first_segment_enabled_=true;return true;
+    }
+    bool enable_virtual_video() noexcept {
+        if(!enable_gcm_first_segment())return false;
+        virtual_video_.emplace();return true;
+    }
+    bool enable_display_setup() noexcept {
+        if(!enable_virtual_video())return false;
+        display_setup_.emplace();return true;
+    }
+    bool enable_sysutil_registry() noexcept {
+        if(!enable_display_setup())return false;
+        sysutil_registry_.emplace();return true;
+    }
+    [[nodiscard]] const auto& sysutil_registry() const noexcept {return sysutil_registry_;}
+    [[nodiscard]] const auto& display_setup() const noexcept {return display_setup_;}
+    [[nodiscard]] const auto& virtual_video() const noexcept {return virtual_video_;}
+    [[nodiscard]] const auto& gcm_first_segment() const noexcept {return gcm_first_segment_;}
+    [[nodiscard]] bool gcm_callback_blocked() const noexcept {return gcm_callback_blocked_;}
+    [[nodiscard]] const RsxMappedFifoStats& rsx_fifo_stats() const noexcept {return rsx_fifo_stats_;}
+    [[nodiscard]] const RamOutput* ram_output() const {return ram_output_.get();}
+    [[nodiscard]] const auto& gcm_init_probe() const noexcept { return gcm_probe_; }
+    [[nodiscard]] PrxImports& imports() noexcept { return imports_; }
+    [[nodiscard]] const auto& exitspawn_descriptors() const noexcept { return exitspawn_descriptors_; }
+    [[nodiscard]] std::uint64_t import_calls() const noexcept { return import_calls_; }
+    [[nodiscard]] std::span<const LwMutexQueue> lwmutex_queues() const noexcept {
+        return {mutexes_.data(),mutex_count_};
+    }
+    [[nodiscard]] std::span<const TtyByte> tty() const noexcept {
+        return {tty_capture_.data(),tty_size_};
+    }
+    [[nodiscard]] std::uint64_t clock_us() const noexcept { return clock_us_; }
+    [[nodiscard]] std::optional<std::uint64_t> wake_us() const noexcept {
+        return blocked_ ? std::optional{wake_us_} : std::nullopt;
+    }
+    // Virtual time is supplied by the harness. No use of the host's clock or sleep.
+    [[nodiscard]] bool advance_to(std::uint64_t t) noexcept {
+        if (t < clock_us_ || (rsx_context_ && t!=clock_us_)) return false;
+        clock_us_ = t;
+        return true;
+    }
+    [[nodiscard]] Lv2Result run(Ppu& ppu, Memory& memory, std::uint64_t budget);
+};
+} // namespace cellseed
+

@@ -1,0 +1,5 @@
+// Original ADD compatibility fixture, no copied shader or game bytes.
+void main(float4 a : POSITION, float4 b : ATTR1,
+          out float4 p : POSITION, out float4 q : TEXCOORD0) {
+    p = a; q = b.yxzw-a;
+}

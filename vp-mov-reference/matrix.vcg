@@ -1,0 +1,2 @@
+struct O {float4 p:POSITION; float4 c:COLOR0;};
+O main(float4 p : ATTR0,float4 c : ATTR3,uniform float4x4 m) { O o; o.p=mul(m,p);o.c=c;return o;}

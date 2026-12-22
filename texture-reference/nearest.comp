@@ -1,0 +1,11 @@
+#version 450
+layout(local_size_x=4, local_size_y=4,local_size_z=1) in;
+layout(binding=0) uniform sampler2D source_texture;
+layout(std430,binding=1) writeonly buffer Samples { uint rgba[]; };
+void main() {
+    uvec3 p=gl_GlobalInvocationID;
+    vec2 uv=(vec2(p.xy)+vec2(0.5))/4.0;
+    if (p.z==1) uv=(vec2(p.xy)-vec2(0.5))/2.0; // outside both normalized endpoints
+    if (p.z==2) uv=vec2(1.0-uv.y,uv.x); // actual coordinate permutation
+    rgba[p.z*16+p.y*4+p.x]=packUnorm4x8(textureLod(source_texture,uv,0.0));
+}
