@@ -4,7 +4,8 @@ import os,subprocess,sys,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from make_lv2_multi_mutex_fixture import image,MODES
-exe,observer=(Path(a).resolve(strict=True) for a in sys.argv[1:])
+from resolve_test_program import resolve_program
+exe,observer=(resolve_program(a) for a in sys.argv[1:])
 totals=(1669,1669,1724,1581,1649,2593,2479,2315,2327)
 with tempfile.TemporaryDirectory() as d:
     files=[]

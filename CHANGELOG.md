@@ -2,6 +2,8 @@
 
 ## 0.56
 
+- CI harness hotfix: resolve the exact build-produced filename, then an existing .exe sibling for a suffixless path; no runtime or guest expectation changes.
+
 - Two genuine original headless flips, 28 draws, real semaphore label release/acquire, second DONE at26,878 retired. Separate A0/A1, preserved sticky experimental quality and third publication refusal. 178,053,113 normal checks; no physical present/FPS.
 - Real joinable wave and multiwait lwmutex; first full original event-flag TTY 2,790/2,790 exact at251,991 retired; actual #988 refusal, no successful process exit.
 - Explicit negative signaling QNaN and 256KiB fixed sink, strict/default preserved. ALU4,164/262,086 and FPU4,209/262,116 bytes exact both historic/current public refs, bounded cap refusal.

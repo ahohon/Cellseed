@@ -1862,3 +1862,8 @@ test-lv2-multi-mutex: $(APP) $(BUILD)/lv2_multi_mutex_tests
 .PHONY: test-public-experimental-two-frame
 test-public-experimental-two-frame: PREFIX_TWO_FRAME=1
 test-public-experimental-two-frame: test-public-experimental-ideal-smooth-prefix
+
+.PHONY: test-resolve-test-program
+test: test-resolve-test-program
+test-resolve-test-program:
+	$(PYTHON) -B tests/test_resolve_test_program.py
