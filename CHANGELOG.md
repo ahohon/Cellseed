@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.49
+
+- Sixth original TRIANGLE_STRIP commits: 49,523 lit pixels, next TRIANGLE_FAN; no frame or flip.
+- Separate actual TRIANGLE_FAN reference: 28,760 lit pixels, exact color and depth.
+- Opt-in three real PPU contexts, nested joins/TLS/guards. Original event-flag homebrew executes two creates, same 1,881/2,790 exact TTY bytes, next sibling create explicitly refused.
+- Bounded host-owned SPU inbound mailbox and exact FRDS; original ALU explicit-host observer reaches 183, FPU reaches 85.
+- Integrated Linux Release, eight Vulkan/CPU references, 361/361 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate ASan/UBSan passed; integrated sanitizer and native Windows QA underway.
+
 ## 0.48
 
 - Fifth original TRIANGLES draw commits: 17,267 lit pixels, next TRIANGLE_STRIP; no frame or flip.
 - Separate actual TRIANGLE_STRIP exact reference: 32,256 lit pixels, independent color/depth.
 - Bounded owner-aware lwmutex in the one-worker PPU pair; 14 owned scenarios and 7,553 direct checks. Original public event-flag homebrew now actually creates and executes a worker, producing 1,881/2,790 exact bytes, then stops at nested create.
 - Bounded DFM normal/zero and overflow; 23,576 exact full-state vectors, real FPU natural stop at 68.
-- Integrated Linux Release, seven Vulkan/CPU references, 340/340 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate targeted ASan/UBSan passed; integrated sanitizer and native Windows QA underway.
+- Integrated Linux Release, targeted ASan/UBSan, seven Vulkan/CPU references, 340/340 Linux and Windows QA and both native original proofs passed. Both GitHub Actions passed at `97d0da6`.
 
 ## 0.47
 
@@ -14,7 +22,7 @@
 - Separate original TRIANGLES CPU/Vulkan and depth exact: 13,824 lit pixels.
 - Bounded opt-in event waiter queues for the one-worker PPU pair, real wake/cancel/timeout.
 - SPU AH and BISL; original ALU/FPU natural stop at 163/67 instructions, no complete guest execution.
-- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU tests, 321/321 Linux QA, Windows cross-build and package verification passed; native Windows QA 321/321 and the original observer passed. Corrected Windows MSYS2 path separator equality in isolation tests; current CI pending.
+- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU tests, 321/321 Linux QA, Windows cross-build and package verification passed; native Windows QA 321/321 and the original observer passed. Corrected Windows MSYS2 path separator equality in isolation tests; both GitHub Actions passed after correction at `765becc`.
 
 ## 0.46
 

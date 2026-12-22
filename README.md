@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.48 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.49 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.49
+
+- Sixth actual original TRIANGLE_STRIP prefix commits: 49,523 cumulative lit pixels, GET 0x1340, PUT 0x1554, REF unchanged, 18,577 retired guest instructions and 43 import calls; 113,120,672 exact checks. The seventh TRIANGLE_FAN command is not yet accepted. No full frame or flip.
+- Separate actual TRIANGLE_FAN reference: 28,760 unique lit pixels, exact full CPU/Vulkan RGBA and independent depth, one degenerate triangle and 19,624 suppressed equal-depth overlaps.
+- New explicit bounded nested PPU thread profile: three genuine contexts and parent-specific join, isolated stack/TLS/guard, actual exit and reaping. 15 owned ELF cases and 6,310 direct checks. Original public event-flag homebrew retains 1,881/2,790 exact TTY bytes, now 176,327 retired (main 175,326, master 963, nested 38), two actual creates; the next sibling create is refused. No successful process exit.
+- Explicit host-owned bounded inbound SPU mailbox (RCHCNT/RDCH, true queue and wait/resume). Four lifecycle groups and 16,384 FIFO checks; strict provider-free CLI remains stopped after 163, separate explicit empty mailbox observer reaches 183 before unsupported WRCH28, with no host response/injected data. FRDS exact finite/zero/infinity narrowing with 23,582 independent vectors takes original FPU to 85 instructions before unsupported DFM infinity-times-zero.
+- Integrated Linux Release, eight independent Vulkan/CPU reference targets, the six-prefix original observer and actual nested PPU observer, 361/361 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer and native Windows QA are underway. No game frame or measured gameplay FPS.
+
 ## New in 0.48
 
 - Fifth actual original TRIANGLES prefix commits: 17,267 cumulative lit pixels, GET 0x1318, PUT 0x1554, REF unchanged, 18,576 retired guest instructions and 43 import calls; 74,057,519 exact checks. The sixth TRIANGLE_STRIP command is not yet accepted. No full frame or flip.
 - Separate actual TRIANGLE_STRIP reference: 32,256 unique lit pixels, exact full CPU/Vulkan RGBA and independent depth, 9,216 suppressed equal-depth conflicts and 14 atomic invalid cases.
 - Explicit opt-in owner-aware lwmutex and event synchronization for the real one-worker PPU pair. Fourteen owned ELF cases and 7,553 direct checks; default profiles preserved. The unchanged original public event-flag homebrew produced 1,881/2,790 exact TTY bytes, 18 more than the previous 1,863, emitted by the actual worker. 176,251 guest instructions (main 175,326, worker 925), one create, a real blocked join; nested thread creation is the next explicit stop, not successful exit.
 - Bounded SPU DFM normal/zero nearest-even multiplication with independently verified overflow/FPSCR. 23,576 exact full-state two-slice vectors. The unchanged original FPU advances to 68 instructions, ALU remains stopped at 163 on unsupported mailbox count. No successful guest completion.
-- Integrated Linux Release, seven independent Vulkan/CPU reference targets, the five-prefix original observer and actual original event-flag observer, 340/340 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer run and native Windows QA are underway. No game frame or measured gameplay FPS.
+- Integrated Linux Release, targeted ASan/UBSan, seven independent Vulkan/CPU targets, 340/340 Linux and Windows QA passed. Native Windows five-prefix original observer (74,057,519 checks) and actual event-flag original proof (1,881/2,790 bytes) passed. Both GitHub Actions passed at `97d0da6`.
 
 ## New in 0.47
 
@@ -26,7 +34,7 @@
 - Separate actual TRIANGLES scope reference: 13,824 lit pixels, exact full CPU/Vulkan RGBA and independent depth, 12 atomic invalid cases.
 - Explicit opt-in one-worker event flag queues: real block, wake, cancel, timeout, dual waiters and virtual time. Fifteen owned ELF cases and 5,175 direct checks; default profiles preserved, original event-flag fixture progress not claimed.
 - SPU AH and BISL, checked independently across full state and reserved controls. Original public ALU/FPU now reach 163/67 instructions before natural unsupported stops; no complete guest execution.
-- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU reference targets, the four-prefix original observer, 321/321 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA passed 321/321 and original observer exit 0. A Windows MSYS2 path separator mismatch in test-only file isolation checks was corrected without changing runtime behavior; GitHub CI verification pending. No game frame or gameplay FPS.
+- Integrated Linux Release, targeted ASan/UBSan, six independent Vulkan/CPU reference targets, the four-prefix original observer, 321/321 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA passed 321/321 and original observer exit 0. A Windows MSYS2 path separator mismatch in test-only file isolation checks was corrected without changing runtime behavior; Both GitHub Actions passed after the correction at `765becc`. No game frame or gameplay FPS.
 
 ## New in 0.46
 

@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace cellseed {
-enum class Stop { running, budget, syscall, signal, unsupported, memory, alignment, guest_exit, unhandled_syscall, channel_fault, timer_wait, model_limit, unhandled_import };
+enum class Stop { running, budget, syscall, signal, unsupported, memory, alignment, guest_exit, unhandled_syscall, channel_fault, timer_wait, model_limit, unhandled_import, channel_wait };
 [[nodiscard]] std::string_view name(Stop reason);
 struct Result {
     Stop reason;
@@ -37,7 +37,9 @@ class Memory {
     std::array<std::uint16_t,pages*page/io_page> rsx_io_{io_unmapped,io_unmapped,io_unmapped,io_unmapped};
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
-    std::vector<std::uint8_t> heap_, main_stack_, worker_stack_, worker_tls_;
+    std::vector<std::uint8_t> heap_, main_stack_;
+    std::array<std::vector<std::uint8_t>,2> worker_stack_,worker_tls_;
+    [[nodiscard]] bool covers_worker(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> rsx_device_, rsx_local_, rsx_context_;
     [[nodiscard]] static bool covers_region(const std::vector<std::uint8_t>&, std::uint64_t base, std::uint64_t a, std::uint64_t n) noexcept;
     std::uint32_t minimum_data_address_=0; // enable a null-page guard only on compact main startup
@@ -58,8 +60,23 @@ public:
     static constexpr std::uint32_t worker_tls_base=worker_stack_end+stack_guard, worker_tls_system=0x30;
     static constexpr std::uint32_t worker_tls_data=worker_tls_base+worker_tls_system, worker_tls_tp=worker_tls_data+0x7000;
     static constexpr std::uint32_t worker_tls_limit=0x1000;
-    [[nodiscard]] bool map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz);
-    [[nodiscard]] bool free_worker_thread() noexcept;
+    static constexpr std::size_t worker_slots=2;
+    static constexpr std::uint32_t worker_slot_stride=0x10000;
+    [[nodiscard]] static constexpr std::uint32_t worker_stack_at(std::size_t slot) noexcept {
+        return worker_stack_begin+static_cast<std::uint32_t>(slot)*worker_slot_stride;
+    }
+    [[nodiscard]] static constexpr std::uint32_t worker_tls_at(std::size_t slot) noexcept {
+        return worker_tls_base+static_cast<std::uint32_t>(slot)*worker_slot_stride;
+    }
+    [[nodiscard]] static constexpr std::uint32_t worker_tp_at(std::size_t slot) noexcept {
+        return worker_tls_tp+static_cast<std::uint32_t>(slot)*worker_slot_stride;
+    }
+    [[nodiscard]] bool map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot=0);
+    [[nodiscard]] bool free_worker_thread(std::size_t slot=0) noexcept;
+    [[nodiscard]] static constexpr bool worker_address(std::uint64_t a,std::size_t slot) noexcept {
+        return slot<worker_slots && a>=worker_stack_at(slot) &&
+            a<std::uint64_t{worker_tls_at(slot)}+worker_tls_system+worker_tls_limit;
+    }
     // Separate data-only regions: never executable, never billed to user RAM.
     // 0x60000000 is a chosen guest address, not a physical MMIO aperture.
     static constexpr std::uint32_t rsx_device_base=0x60000000, rsx_device_bytes=0x100000;

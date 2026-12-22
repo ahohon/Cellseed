@@ -14,6 +14,10 @@ struct MfcDiagnostic {
     std::uint32_t value = 0;
     DmaStatus dma_status = DmaStatus::ok;
 };
+// Explicit host-owned harness profile. Queue depth is a host-selected model
+// limit (1..4), not a claim about a physical console's implementation.
+struct InboundMailboxProfile { unsigned capacity; };
+enum class InboundWriteStatus { accepted, disabled, full };
 struct MfcCounters {
     std::uint64_t gets = 0;
     std::uint64_t puts = 0;
@@ -30,6 +34,10 @@ class MfcChannels {
     std::uint32_t mask_ = 0;
     std::optional<MfcDiagnostic> fault_;
     MfcCounters counters_;
+    static constexpr unsigned max_inbound_capacity_=4;
+    std::array<std::uint32_t,max_inbound_capacity_> inbound_{};
+    unsigned inbound_capacity_=0, inbound_head_=0, inbound_count_=0;
+    [[nodiscard]] std::optional<std::uint32_t> pop_inbound() noexcept;
     bool issue(std::uint32_t word) noexcept;
     bool write(unsigned channel, std::uint32_t value) noexcept;
     bool read(unsigned channel, std::uint32_t& value) noexcept;
@@ -37,6 +45,18 @@ class MfcChannels {
               DmaStatus status = DmaStatus::ok) noexcept;
 public:
     MfcChannels(Memory& ram, Spu& spu) : ram_(ram), spu_(spu) {}
+    MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile profile);
+    // Single-threaded host lifecycle calls between run() slices. Explicit
+    // writes only; no automatic producer or guest-visible fake response.
+    [[nodiscard]] InboundWriteStatus host_write_inbound(std::uint32_t value) noexcept;
+    [[nodiscard]] std::optional<unsigned> inbound_count() const noexcept {
+        if(!inbound_capacity_)return std::nullopt;
+        return inbound_count_;
+    }
+    [[nodiscard]] std::optional<unsigned> inbound_capacity() const noexcept {
+        if(!inbound_capacity_)return std::nullopt;
+        return inbound_capacity_;
+    }
     MfcChannels(const MfcChannels&) = delete;
     MfcChannels& operator=(const MfcChannels&) = delete;
     [[nodiscard]] Result run(std::uint64_t budget);

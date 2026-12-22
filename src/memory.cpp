@@ -122,19 +122,25 @@ bool Memory::map_main_stack() {
     minimum_data_address_=stack_guard;
     return true;
 }
-bool Memory::map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz) {
-    if(main_stack_.empty() || !worker_stack_.empty() || !worker_tls_.empty() || !memsz || memsz>worker_tls_limit || image.size()>memsz)return false;
+bool Memory::map_worker_thread(std::span<const std::uint8_t> image,std::size_t memsz,std::size_t slot) {
+    if(slot>=worker_slots || main_stack_.empty() || !worker_stack_[slot].empty() || !worker_tls_[slot].empty() || !memsz || memsz>worker_tls_limit || image.size()>memsz)return false;
     try {
         std::vector<std::uint8_t> stack(worker_stack_bytes),tls(worker_tls_system+memsz);
         std::copy(image.begin(),image.end(),tls.begin()+worker_tls_system);
-        worker_stack_.swap(stack);worker_tls_.swap(tls);
+        worker_stack_[slot].swap(stack);worker_tls_[slot].swap(tls);
         return true;
     } catch(const std::bad_alloc&) { return false; }
 }
-bool Memory::free_worker_thread() noexcept {
-    if(worker_stack_.empty() || worker_tls_.empty())return false;
-    std::vector<std::uint8_t>().swap(worker_stack_);
-    std::vector<std::uint8_t>().swap(worker_tls_);return true;
+bool Memory::free_worker_thread(std::size_t slot) noexcept {
+    if(slot>=worker_slots || worker_stack_[slot].empty() || worker_tls_[slot].empty())return false;
+    std::vector<std::uint8_t>().swap(worker_stack_[slot]);
+    std::vector<std::uint8_t>().swap(worker_tls_[slot]);return true;
+}
+bool Memory::covers_worker(std::uint64_t a,std::uint64_t n) const noexcept {
+    for(std::size_t i=0;i<worker_slots;++i)
+        if(covers_region(worker_stack_[i],worker_stack_at(i),a,n) ||
+           covers_region(worker_tls_[i],worker_tls_at(i),a,n))return true;
+    return false;
 }
 bool Memory::covers_stack(std::uint64_t a,std::uint64_t n) const noexcept {
     if(main_stack_.empty() || a<stack_begin) return false;
@@ -160,10 +166,12 @@ std::uint64_t Memory::data_prefix(std::uint64_t a, std::uint64_t limit, bool wri
     // allocation and not executable. Never extend a buffer across its guard.
     if (!main_stack_.empty() && a>=stack_begin && a<stack_end)
         return std::min<std::uint64_t>(limit,stack_end-a);
-    if(covers_region(worker_stack_,worker_stack_begin,a,1))
-        return std::min<std::uint64_t>(limit,worker_stack_end-a);
-    if(covers_region(worker_tls_,worker_tls_base,a,1))
-        return std::min<std::uint64_t>(limit,worker_tls_.size()-(a-worker_tls_base));
+    for(std::size_t i=0;i<worker_slots;++i){
+        if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))
+            return std::min<std::uint64_t>(limit,worker_stack_at(i)+worker_stack_bytes-a);
+        if(covers_region(worker_tls_[i],worker_tls_at(i),a,1))
+            return std::min<std::uint64_t>(limit,worker_tls_[i].size()-(a-worker_tls_at(i)));
+    }
     if(covers_region(rsx_context_,rsx_context_base,a,1))
         return std::min<std::uint64_t>(limit,rsx_context_.size()-(a-rsx_context_base));
     if(covers_region(rsx_device_,rsx_device_base,a,1))
@@ -199,7 +207,7 @@ std::optional<std::uint64_t> Memory::nul_within(std::uint64_t a, std::uint64_t n
 bool Memory::valid_output(std::uint64_t a, unsigned width) const noexcept {
     if (!a || (width != 4 && width != 8) || a % width || a > UINT32_MAX) return false;
     if (a<minimum_data_address_) return false;
-    if (covers_heap(a, width) || covers_stack(a,width) || covers_region(worker_stack_,worker_stack_begin,a,width) || covers_region(worker_tls_,worker_tls_base,a,width) ||
+    if (covers_heap(a, width) || covers_stack(a,width) || covers_worker(a,width) ||
         covers_region(rsx_context_,rsx_context_base,a,width) || covers_region(rsx_device_,rsx_device_base,a,width) || covers_region(rsx_local_,rsx_local_base,a,width)) return true;
     if (a >= bytes_.size() || width > bytes_.size() - a) return false;
     for (const auto& r : image_writable_) {
@@ -255,8 +263,10 @@ bool Memory::free_pages(std::uint64_t start) noexcept {
 }
 const std::uint8_t* Memory::data_at(std::uint64_t a) const noexcept {
     if(a<bytes_.size()) return bytes_.data()+static_cast<std::size_t>(a);
-    if(covers_region(worker_stack_,worker_stack_begin,a,1))return worker_stack_.data()+static_cast<std::size_t>(a-worker_stack_begin);
-    if(covers_region(worker_tls_,worker_tls_base,a,1))return worker_tls_.data()+static_cast<std::size_t>(a-worker_tls_base);
+    for(std::size_t i=0;i<worker_slots;++i){
+        if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))return worker_stack_[i].data()+static_cast<std::size_t>(a-worker_stack_at(i));
+        if(covers_region(worker_tls_[i],worker_tls_at(i),a,1))return worker_tls_[i].data()+static_cast<std::size_t>(a-worker_tls_at(i));
+    }
     if(a>=stack_begin) return main_stack_.data()+static_cast<std::size_t>(a-stack_begin);
     if(covers_region(rsx_local_,rsx_local_base,a,1)) return rsx_local_.data()+static_cast<std::size_t>(a-rsx_local_base);
     if(covers_region(rsx_context_,rsx_context_base,a,1)) return rsx_context_.data()+static_cast<std::size_t>(a-rsx_context_base);
@@ -268,7 +278,7 @@ std::uint8_t* Memory::data_at(std::uint64_t a) noexcept {
 }
 bool Memory::covers(std::uint64_t address, std::uint64_t count) const {
     return (address>=minimum_data_address_ && address<=bytes_.size() && count<=bytes_.size()-address) ||
-           covers_heap(address,count) || covers_stack(address,count) || covers_region(worker_stack_,worker_stack_begin,address,count) || covers_region(worker_tls_,worker_tls_base,address,count) ||
+           covers_heap(address,count) || covers_stack(address,count) || covers_worker(address,count) ||
            covers_region(rsx_context_,rsx_context_base,address,count) ||
            covers_region(rsx_device_,rsx_device_base,address,count) ||
            covers_region(rsx_local_,rsx_local_base,address,count);
@@ -326,6 +336,7 @@ std::string_view name(Stop reason) {
     case Stop::unhandled_import: return "unhandled-import";
     case Stop::model_limit: return "model-limit";
     case Stop::channel_fault: return "channel-fault";
+    case Stop::channel_wait: return "channel-wait";
     case Stop::guest_exit: return "guest-exit";
     case Stop::unhandled_syscall: return "unhandled-syscall";
     case Stop::signal: return "stop-and-signal";

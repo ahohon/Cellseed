@@ -26,4 +26,8 @@ bool render_rsx_triangle_list(const RsxPointDraw&,std::span<std::uint8_t> color_
 // with observed overlaps resolved by depth LESS; no general strip policy.
 bool render_rsx_triangle_strip(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                                std::span<std::uint8_t> depth_be) noexcept;
+// Optional original TRIANGLE_FAN host reference: one collinear triangle,
+// five nondegenerate scope-specific triangles, no general fan policy.
+bool render_rsx_triangle_fan(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                             std::span<std::uint8_t> depth_be) noexcept;
 }

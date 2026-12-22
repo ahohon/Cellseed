@@ -2,6 +2,7 @@
 #include "cellseed/mfc.hpp"
 #include "spu_positive_dfa.hpp"
 #include "spu_dfm.hpp"
+#include "spu_frds.hpp"
 #include "spu_single_sum.hpp"
 #include "spu_single_convert.hpp"
 #include <bit>
@@ -201,14 +202,26 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             }
             if (decoded) break;
             switch (w >> 21) {
+            case 0x00f: { // rchcnt: only explicitly modeled inbound mailbox
+                if(rb||ra!=29||!channels||!channels->inbound_capacity_)
+                    return {Stop::unsupported,0,cia,w};
+                gpr[rt]={channels->inbound_count_,0,0,0};
+                break;
+            }
             case 0x00d: // rdch RT,CA
             case 0x10d: { // wrch CA,RT
                 if (rb != 0) return {Stop::unsupported, 0, cia, w};
                 if (channels == nullptr) return {Stop::channel_fault, 0, cia, w, ra};
                 if ((w >> 21) == 0x00d) {
-                    std::uint32_t value = 0;
-                    if (!channels->read(ra, value)) return {Stop::channel_fault, 0, cia, w, ra};
-                    gpr[rt] = {value, 0, 0, 0};
+                    if(ra==29&&channels->inbound_capacity_){
+                        const auto value=channels->pop_inbound();
+                        if(!value)return {Stop::channel_wait,0,cia,w,ra};
+                        gpr[rt]={*value,0,0,0};
+                    }else{
+                        std::uint32_t value = 0;
+                        if (!channels->read(ra, value)) return {Stop::channel_fault, 0, cia, w, ra};
+                        gpr[rt] = {value, 0, 0, 0};
+                    }
                 } else {
                     if (!channels->write(ra, gpr[rt][0])) return {Stop::channel_fault, 0, cia, w, ra};
                 }
@@ -349,6 +362,19 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                     const bool condition = equal ? a == b : sp_order_key(a) > sp_order_key(b);
                     gpr[rt][i] = condition ? 0xffffffffu : 0u;
                 }
+                break;
+            }
+            case 0x3b9: { // frds: bounded binary64->binary32, left word each slice
+                if(rb||(fpscr_[0]&0x0f00u)!=0)return {Stop::unsupported,0,cia,w};
+                Quad out{},status=fpscr_;
+                for(unsigned i=0;i<2;++i){
+                    const auto input=(std::uint64_t{gpr[ra][2*i]}<<32)|gpr[ra][2*i+1];
+                    const auto rounded=spu_fp::round_to_single(input);
+                    if(!rounded)return {Stop::unsupported,0,cia,w};
+                    out[2*i]=rounded->bits; // right word explicitly zero
+                    status[i+1]|=rounded->flags;
+                }
+                gpr[rt]=out;fpscr_=status;
                 break;
             }
             case 0x398: // fscrrd: all reserved fields must be zero

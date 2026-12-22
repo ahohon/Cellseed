@@ -89,3 +89,7 @@ test-published-private-triangles: test-published $(BUILD)/original-point-cpu $(B
 .PHONY: test-published-private-triangle-strip
 test-published-private-triangle-strip: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
 	python3 -B original_point_cpu.py --tri-strip "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"
+
+.PHONY: test-published-private-triangle-fan
+test-published-private-triangle-fan: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py --tri-fan "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

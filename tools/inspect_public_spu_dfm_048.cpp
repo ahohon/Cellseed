@@ -54,9 +54,8 @@ int main(int argc,char** argv)try{
     std::cout<<" result=";print(spu.gpr[2]);
     std::cout<<" FPSCR=";print(spu.floating_status());
     std::cout<<std::dec<<" state=exact local_store=unchanged\n";
-    const auto follow=spu.run(100000);
-    if(follow.reason!=Stop::unsupported||follow.retired||follow.pc!=0x1cc||follow.opcode!=0x77200104)
-        throw std::runtime_error("next natural stop changed");
-    std::cout<<"stop=unsupported-instruction pc=0x1cc opcode=0x77200104 retired=68\n";
+    if(spu.pc!=0x1cc||spu.local.read(spu.pc,4)!=0x77200104)
+        throw std::runtime_error("next natural boundary changed");
+    std::cout<<"boundary pc=0x1cc opcode=0x77200104 retired=68\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

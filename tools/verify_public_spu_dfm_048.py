@@ -19,6 +19,7 @@ def main():
     parser.add_argument('alu', type=Path)
     parser.add_argument('fpu', type=Path)
     parser.add_argument('--observer', type=Path)
+    parser.add_argument('--boundary', action='store_true', help='verify the preserved 0.48 FPU prefix in a later emulator')
     args = parser.parse_args()
     observer = args.observer or args.emulator.with_name('inspect_public_spu_dfm_048' + args.emulator.suffix)
 
@@ -45,8 +46,11 @@ def main():
         if (strict.returncode, strict.stdout, strict.stderr.strip()) != (
                 1, '', 'spu-elf: unsupported section type or attributes (index 18)'):
             raise ValueError(f'{name} strict loader boundary changed')
-        actual = run(args.emulator, '--spu-elf-legacy-name', path, '100000')
-        if actual.returncode != 1 or actual.stderr or actual.stdout.splitlines() != [stop, regs]:
+        bounded_fpu = args.boundary and name == 'fpu'
+        budget = '68' if bounded_fpu else '100000'
+        expected_stop = 'stop=budget pc=0x1cc opcode=0x00000000 retired=68' if bounded_fpu else stop
+        actual = run(args.emulator, '--spu-elf-legacy-name', path, budget)
+        if actual.returncode != 1 or actual.stderr or actual.stdout.splitlines() != [expected_stop, regs]:
             raise ValueError(f'{name} actual CLI prefix changed: {actual.stderr}{actual.stdout}')
         print(f'{name} ELF SHA256={sha}; strict profile rejected; opt-in executed original')
         print(actual.stdout.strip())
@@ -62,7 +66,8 @@ def main():
         expected = [f'entry=0xf0 prefix=67 load=exact DFM input_a={a:016x}{b:016x} input_b={a:016x}{b:016x}'
                     f' result={expected0:016x}{expected1:016x} FPSCR=00000000{flags0:08x}{flags1:08x}00000000'
                     ' state=exact local_store=unchanged', stop]
-        if proof.returncode or proof.stderr or proof.stdout.splitlines() != expected:
+        bounded = expected[:-1] + [stop.replace('stop=unsupported-instruction', 'boundary')]
+        if proof.returncode or proof.stderr or proof.stdout.splitlines() not in (expected, bounded):
             raise ValueError(f'{name} state proof changed: {proof.stderr}{proof.stdout}')
         negative = run(observer, path, '--bad-oracle')
         if negative.returncode != 1 or negative.stderr.strip() != 'DFM real-state oracle mismatch':

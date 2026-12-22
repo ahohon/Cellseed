@@ -1,4 +1,5 @@
 #include "cellseed/mfc.hpp"
+#include <stdexcept>
 
 namespace cellseed {
 namespace {
@@ -6,6 +7,26 @@ constexpr unsigned mfc_lsa = 16, mfc_eah = 17, mfc_eal = 18, mfc_size = 19,
                    mfc_tag = 20, mfc_cmd = 21, mfc_wrtagmask = 22,
                    mfc_wrtagupdate = 23, mfc_rdtagstat = 24;
 constexpr std::uint32_t cmd_get = 0x0040, cmd_put = 0x0020;
+}
+
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,InboundMailboxProfile profile)
+    : ram_(ram),spu_(spu),inbound_capacity_(profile.capacity) {
+    if(!inbound_capacity_||inbound_capacity_>max_inbound_capacity_)
+        throw std::invalid_argument("inbound mailbox capacity must be 1..4");
+}
+InboundWriteStatus MfcChannels::host_write_inbound(std::uint32_t value) noexcept {
+    if(!inbound_capacity_)return InboundWriteStatus::disabled;
+    if(inbound_count_==inbound_capacity_)return InboundWriteStatus::full;
+    inbound_[(inbound_head_+inbound_count_)%inbound_capacity_]=value;
+    ++inbound_count_;
+    return InboundWriteStatus::accepted;
+}
+std::optional<std::uint32_t> MfcChannels::pop_inbound() noexcept {
+    if(!inbound_count_)return std::nullopt;
+    const auto value=inbound_[inbound_head_];
+    inbound_head_=(inbound_head_+1)%inbound_capacity_;
+    --inbound_count_;
+    return value;
 }
 
 std::string_view name(MfcFault reason) {

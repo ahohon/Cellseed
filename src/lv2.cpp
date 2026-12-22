@@ -51,7 +51,7 @@ bool install_entry_arguments(Ppu& p,Memory& m,std::span<const std::string_view> 
 }
 Stop Lv2Process::event_flag_syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
     if(main_memory_!=&m || (main_cpu_!=&p &&
-       !(thread_pair_ && thread_pair_->event_queues && &thread_pair_->worker==&p)))
+       !(thread_pair_ && thread_pair_->event_queues && thread_pair_->admitted_child(p))))
         return Stop::model_limit;
     constexpr std::uint32_t esrch=0x80010005;
     auto ret=[&](std::uint32_t status){p.gpr[3]=signed_result(status);return Stop::running;};
@@ -145,7 +145,7 @@ void Lv2Process::close_event_flags() noexcept {
 }
 
 Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
-    if(main_cpu_!=&p && !(thread_pair_ && thread_pair_->sync_services && &thread_pair_->worker==&p && main_memory_==&m))
+    if(main_cpu_!=&p && !(thread_pair_ && thread_pair_->sync_services && thread_pair_->admitted_child(p) && main_memory_==&m))
         return Stop::model_limit;
     const auto target=p.gpr[3], attr=p.gpr[4];
     // All checks precede resource creation and guest writes. Require a whole,
@@ -439,20 +439,23 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
-                   *arg==std::array<std::uint32_t,5>{1u,2u,4u,3u,5u}[rsx_draw_prefix_->committed]):*arg==1u)){
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_triangle_strip_renderer_?6u:prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
+                   *arg==std::array<std::uint32_t,6>{1u,2u,4u,3u,5u,6u}[rsx_draw_prefix_->committed]):*arg==1u)){
                 draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
             }
             if(point_phase==PointPhase::begun && *word==0x00041814u){
                 point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
-                // Only the specifically admitted fifth original mode5 profile
-                // may stage eight vertices, and only the observed start16/count8.
+                // Only the explicitly admitted original list/strip profiles
+                // may stage eight vertices, at start16/24 respectively.
                 // All earlier/owned profiles retain their original four cap.
                 const bool triangles_prefix=rsx_draw_prefix_ && prefix_triangles_renderer_ &&
                     rsx_draw_prefix_->committed==4 && draw_mode==5;
-                if((triangles_prefix?(point_first!=16 || point_count!=8):point_count>4) ||
+                const bool triangle_strip_prefix=rsx_draw_prefix_ && prefix_triangle_strip_renderer_ &&
+                    rsx_draw_prefix_->committed==5 && draw_mode==6;
+                if((triangles_prefix?(point_first!=16 || point_count!=8):
+                    triangle_strip_prefix?(point_first!=24 || point_count!=8):point_count>4) ||
                    point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
@@ -771,8 +774,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             surface->pitch[0]==5120 && surface->pitch[4]==5120 &&
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
-            point_scopes==1 && point_ranges[0].count==(draw_mode==5?8u:4u) &&
-            point_ranges[0].first==4u*rsx_draw_prefix_->committed;
+            point_scopes==1 && point_ranges[0].count==(draw_mode>=5?8u:4u) &&
+            point_ranges[0].first==(draw_mode==6?24u:4u*rsx_draw_prefix_->committed);
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
@@ -864,7 +867,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
+                const auto renderer=draw_mode==6?prefix_triangle_strip_renderer_:draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
                     draw_mode==2?prefix_line_renderer_:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
@@ -1473,15 +1476,15 @@ bool Lv2Process::validate_pair_flag_wait(std::size_t index,const Ppu& main,const
     const auto& q=*thread_pair_;
     const auto& opt=q.flag_waits[index];
     if(!opt)return false;
-    const auto& w=*opt;const auto& cpu=index?q.worker:main;
+    const auto& w=*opt;const auto& cpu=q.cpu(main,index);
     return cpu.pc==w.pc && cpu.gpr[3]==w.id && cpu.gpr[4]==w.mask &&
            cpu.gpr[5]==w.mode && cpu.gpr[6]==w.out && cpu.gpr[7]==w.timeout &&
            (!w.out || mem.valid_output(w.out,8)) &&
-           (!index || q.child==PpuThreadPair::Child::runnable);
+           q.running(index);
 }
 void Lv2Process::finish_pair_flag_wait(std::size_t index,Ppu& main,Memory& mem,std::uint64_t pattern,std::uint32_t status) noexcept {
     auto& q=*thread_pair_;const auto w=*q.flag_waits[index];
-    auto& p=index?q.worker:main;
+    auto& p=q.cpu(main,index);
     if(w.out)mem.write(w.out,8,pattern);
     p.gpr[3]=signed_result(status);
     q.flag_waits[index].reset();
@@ -1492,12 +1495,12 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     for(const auto& w:q.flag_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     for(const auto& w:q.mutex_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     if(!next){
-        if(q.flag_waits[0] || q.flag_waits[1])++q.flag_stats.deadlocks;
-        if(q.mutex_waits[0] || q.mutex_waits[1])++q.mutex_stats.deadlocks;
+        if(q.flag_waits[0] || q.flag_waits[1] || q.flag_waits[2])++q.flag_stats.deadlocks;
+        if(q.mutex_waits[0] || q.mutex_waits[1] || q.mutex_waits[2])++q.mutex_stats.deadlocks;
         return false;
     }
     if(*next<clock_us_)return false;
-    std::array<std::uint64_t,2> actual{};
+    std::array<std::uint64_t,3> actual{};
     // Validate every simultaneously due publication before changing clock,
     // a flag or either sleeping CPU. A refused state never partly completes.
     for(std::size_t i=0;i<q.flag_waits.size();++i){
@@ -1523,7 +1526,7 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     for(std::size_t i=0;i<q.mutex_waits.size();++i){
         const auto& w=q.mutex_waits[i];
         if(w && w->deadline==next){
-            auto& p=i?q.worker:main;
+            auto& p=q.cpu(main,i);
             mem.write(w->control+4,4,0); // remove only the real sleeping waiter
             p.gpr[3]=signed_result(0x8001000b);
             q.mutex_waits[i].reset();++q.mutex_stats.timeouts;
@@ -1531,8 +1534,8 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     }
     return true;
 }
-Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,bool worker) noexcept {
-    auto& q=*thread_pair_;const std::size_t owner=worker?1:0,other=1-owner;
+Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,std::size_t owner) noexcept {
+    auto& q=*thread_pair_;
     if(q.flag_waits[owner])return Stop::model_limit;
     // Create/get/clear have identical process-private semantics. They never
     // manufacture wakeups. The common path validates the process identity.
@@ -1551,8 +1554,13 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         if((mode&~15u)==32)return std::uint64_t{0};
         return pat;
     };
-    const auto& other_wait=q.flag_waits[other];
-    const bool waiting=other_wait && other_wait->id==id;
+    std::optional<std::size_t> other;
+    for(std::size_t i=0;i<q.context_limit;++i)if(i!=owner && q.flag_waits[i] && q.flag_waits[i]->id==id){
+        if(other)return Stop::model_limit; // no unverified multi-waiter publication order
+        other=i;
+    }
+    const auto* other_wait=other?&*q.flag_waits[*other]:nullptr;
+    const bool waiting=bool(other);
     if(n==85 || n==86){
         const auto mask=p.gpr[4],out=p.gpr[6];
         if(p.gpr[5]>UINT32_MAX)return Stop::model_limit;
@@ -1570,9 +1578,13 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         }
         if(n==86){++event_flag_stats_.trywait_busy;return error(busy);}
         if(f->type==0x10000 && waiting)return error(perm);
+        // With a third runnable producer, two waiters on one object would
+        // require an unverified priority/publication order. Old two-CPU
+        // deadline-only co-waits remain supported.
+        if(q.context_limit==3 && waiting)return Stop::model_limit;
         // Ambiguous simultaneous output alias is excluded explicitly rather
         // than inventing a memory ordering. Eight-byte outputs are aligned.
-        if(out && other_wait && out==other_wait->out)return Stop::model_limit;
+        for(const auto& pending:q.flag_waits)if(out && pending && out==pending->out)return Stop::model_limit;
         const auto timeout=p.gpr[7];
         if(timeout>event_timeout_limit_us || timeout>UINT64_MAX-clock_us_)return Stop::model_limit;
         q.flag_waits[owner]=PpuThreadPair::FlagWait{id,mask,out,p.pc,timeout,mode,
@@ -1585,10 +1597,10 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
         if(count && !mem.valid_output(count,4))return ret(bad_ptr);
         if(f==last){if(count)mem.write(count,4,0);return ret(esrch);}
         if(waiting){
-            if(!validate_pair_flag_wait(other,main,mem))return Stop::model_limit;
+            if(!validate_pair_flag_wait(*other,main,mem))return Stop::model_limit;
             if(count && other_wait->out &&
                count>=other_wait->out && count-other_wait->out<8)return Stop::model_limit;
-            finish_pair_flag_wait(other,main,mem,f->pattern,0x80010013);
+            finish_pair_flag_wait(*other,main,mem,f->pattern,0x80010013);
             ++q.flag_stats.cancel_woken;
         }
         if(count)mem.write(count,4,waiting?1:0);
@@ -1602,9 +1614,9 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
     if(n==87){
         const auto incoming=f->pattern|p.gpr[4];
         if(waiting && satisfied(incoming,other_wait->mask,other_wait->mode)){
-            if(!validate_pair_flag_wait(other,main,mem))return Stop::model_limit;
+            if(!validate_pair_flag_wait(*other,main,mem))return Stop::model_limit;
             const auto final=cleared(incoming,other_wait->mask,other_wait->mode);
-            finish_pair_flag_wait(other,main,mem,incoming,0);
+            finish_pair_flag_wait(*other,main,mem,incoming,0);
             f->pattern=final;++q.flag_stats.set_woken;++event_flag_stats_.waits;
         }else f->pattern=incoming;
         ++event_flag_stats_.sets;return ret(0);
@@ -1651,9 +1663,9 @@ bool Lv2Process::validate_pair_mutex_wait(std::size_t index,const Ppu& main,cons
     const auto& q=*thread_pair_;
     const auto& opt=q.mutex_waits[index];
     if(!opt)return false;
-    const auto& w=*opt;const auto& cpu=index?q.worker:main;
+    const auto& w=*opt;const auto& cpu=q.cpu(main,index);
     if(cpu.pc!=w.pc || cpu.gpr[3]!=w.control || cpu.gpr[4]!=w.timeout ||
-       (index && q.child!=PpuThreadPair::Child::runnable) ||
+       !q.running(index) ||
        mem.data_prefix(w.control,24,true)!=24 || mem.data_prefix(w.control,24,false)!=24)return false;
     const auto queues=lwmutex_queues();const auto live=std::find_if(queues.begin(),queues.end(),[&](const auto& x){
         return x.control==w.control && x.id==w.queue_id;
@@ -1662,7 +1674,7 @@ bool Lv2Process::validate_pair_mutex_wait(std::size_t index,const Ppu& main,cons
        mem.read(w.control,4)!=w.owner || mem.read(w.control+4,4)!=1)return false;
     return !mem.read(w.control+12,4) || (live->attribute&0x10)!=0;
 }
-bool Lv2Process::pair_mutex_lifecycle_safe(const Memory& mem,bool worker_exit) const noexcept {
+bool Lv2Process::pair_mutex_lifecycle_safe(const Memory& mem,std::size_t exiting) const noexcept {
     const auto& q=*thread_pair_;
     constexpr std::uint32_t free_owner=UINT32_MAX;
     for(const auto& live:lwmutex_queues()){
@@ -1670,25 +1682,25 @@ bool Lv2Process::pair_mutex_lifecycle_safe(const Memory& mem,bool worker_exit) c
         if(mem.data_prefix(obj,24,true)!=24 || mem.data_prefix(obj,24,false)!=24 ||
            mem.read(obj+16,4)!=live.id || mem.read(obj+8,4)!=live.attribute)return false;
         const auto owner=mem.read(obj,4),waiters=mem.read(obj+4,4),depth=mem.read(obj+12,4);
-        if(owner!=free_owner && owner!=main_thread_id && owner!=pair_worker_id)return false;
+        if(owner!=free_owner && !q.valid_owner(owner))return false;
         if(depth && (owner==free_owner || !(live.attribute&0x10)))return false;
         std::uint32_t pending=0;
-        for(const auto& w:q.mutex_waits)if(w && w->control==obj)++pending;
+        for(const auto& w:q.mutex_waits)if(w && w->control==obj){
+            if(w->owner!=owner || w->queue_id!=live.id)return false;
+            ++pending;
+        }
         if(waiters!=pending)return false;
-        if(worker_exit){
-            if(owner==pair_worker_id || (pending && owner==pair_worker_id))return false;
+        if(exiting){
+            if(owner==q.id(exiting))return false;
             // Stack/TLS-backed mutex objects cannot outlive this child.
-            const auto a=std::uint64_t{obj};
-            if(a>=Memory::worker_stack_begin && a<std::uint64_t{Memory::worker_tls_base}+Memory::worker_tls_system+Memory::worker_tls_limit)
-                return false;
+            if(Memory::worker_address(obj,exiting-1))return false;
         }else if(owner!=free_owner || waiters || depth)return false;
     }
     return true;
 }
-Stop Lv2Process::pair_lwmutex_import(PrxKind op,Ppu& main,Ppu& p,Memory& mem,bool worker) noexcept {
+Stop Lv2Process::pair_lwmutex_import(PrxKind op,Ppu& main,Ppu& p,Memory& mem,std::size_t owner_index) noexcept {
     auto& q=*thread_pair_;
-    const auto owner_index=worker?std::size_t{1}:std::size_t{0},other=1-owner_index;
-    const std::uint64_t tid=worker?pair_worker_id:main_thread_id;
+    const std::uint64_t tid=q.id(owner_index);
     if(q.mutex_waits[owner_index])return Stop::model_limit;
     if(op==PrxKind::lwmutex_create){
         const auto before=mutex_count_;const auto outcome=create_lwmutex(p,mem);
@@ -1706,11 +1718,16 @@ Stop Lv2Process::pair_lwmutex_import(PrxKind op,Ppu& main,Ppu& p,Memory& mem,boo
     }
     if(mem.read(obj+16,4)!=live->id || mem.read(obj+8,4)!=live->attribute)return Stop::model_limit;
     const auto owner=mem.read(obj,4),waiters=mem.read(obj+4,4),depth=mem.read(obj+12,4);
-    const auto& other_wait=q.mutex_waits[other];const bool waiting=other_wait && other_wait->control==obj;
+    std::optional<std::size_t> other;
+    for(std::size_t i=0;i<q.context_limit;++i)if(i!=owner_index && q.mutex_waits[i] && q.mutex_waits[i]->control==obj){
+        if(other)return Stop::model_limit;
+        other=i;
+    }
+    const auto* other_wait=other?&*q.mutex_waits[*other]:nullptr;
+    const bool waiting=bool(other);
     const bool recursive=(live->attribute&0x10)!=0;
     if(waiters!=std::uint64_t{waiting} ||
-       (owner!=free_owner && owner!=main_thread_id &&
-        !(owner==pair_worker_id && q.child==PpuThreadPair::Child::runnable)) ||
+       (owner!=free_owner && !q.valid_owner(owner)) ||
        (depth && (owner==free_owner || !recursive)) ||
        (waiting && (owner!=other_wait->owner || owner!=tid)))return Stop::model_limit;
     if(op==PrxKind::lwmutex_destroy){
@@ -1737,19 +1754,19 @@ Stop Lv2Process::pair_lwmutex_import(PrxKind op,Ppu& main,Ppu& p,Memory& mem,boo
     if(owner!=tid){++q.mutex_stats.owner_errors;return ret(0x80010009);}
     if(depth){mem.write(obj+12,4,depth-1);++q.mutex_stats.unlocks;return ret(0);}
     if(waiting){
-        if(!validate_pair_mutex_wait(other,main,mem))return Stop::model_limit;
-        const auto next_tid=worker?main_thread_id:pair_worker_id;
+        if(!validate_pair_mutex_wait(*other,main,mem))return Stop::model_limit;
+        const auto next_tid=q.id(*other);
         // The entire high-level import is atomic in this single instruction
         // scheduler. No observable transitional reservation or host mutex.
         mem.write(obj,8,(next_tid<<32));
-        (worker?main:q.worker).gpr[3]=0;q.mutex_waits[other].reset();
+        q.cpu(main,*other).gpr[3]=0;q.mutex_waits[*other].reset();
         ++q.mutex_stats.transfers;++q.mutex_stats.locks;
     }else mem.write(obj,4,free_owner);
     ++q.mutex_stats.unlocks;return ret(0);
 }
 // Explicitly bounded production profile. The scheduler retires a single
 // instruction from each runnable context, then handles its synchronous trap.
-// One worker, fixed joinable stack/priority class, no host threads or clock.
+// Bounded one-child-per-parent stack/priority class; no host threads or clock.
 Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget) {
     auto& q=*thread_pair_;
     using Child=PpuThreadPair::Child;
@@ -1769,31 +1786,43 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         q.initialized=true;
     }
     std::uint64_t retired=0;
-    // Join must publish a result to memory that survives worker reaping.
-    const auto valid_join_out=[&](std::uint64_t a){
-        return mem.valid_output(a,8) &&
-            (a<Memory::worker_stack_begin || a>=std::uint64_t{Memory::worker_tls_base}+Memory::worker_tls_system+Memory::worker_tls_limit);
+    // Join must publish to memory that survives its particular child's
+    // reaping. A nested parent can use its own separate guarded stack.
+    const auto valid_join_out=[&](std::uint64_t a,std::size_t target){
+        return mem.valid_output(a,8) && !Memory::worker_address(a,target-1);
     };
-    const auto complete_join=[&](){
-        if(q.child!=Child::exited || !valid_join_out(q.join_out) || !mem.free_worker_thread())return false;
-        mem.write(q.join_out,8,q.exit_value);main.gpr[3]=0;q.child=Child::reaped;q.main_wait=false;++q.stats.joins;
-        return true;
+    const auto complete_join=[&](std::size_t parent){
+        if(!q.joins[parent])return false;
+        const auto join=*q.joins[parent];
+        auto& child=q.children[join.target-1];auto& caller=q.cpu(main,parent);
+        if(child.state!=Child::exited || child.parent!=parent || !q.running(parent) ||
+           caller.pc!=join.pc || caller.gpr[3]!=q.id(join.target) || caller.gpr[4]!=join.out ||
+           !valid_join_out(join.out,join.target) || !mem.free_worker_thread(join.target-1))return false;
+        mem.write(join.out,8,child.exit_value);caller.gpr[3]=0;child.state=Child::reaped;
+        q.joins[parent].reset();++q.stats.joins;return true;
     };
     while(retired<budget){
-        const bool main_runnable=!q.main_wait && !q.flag_waits[0] && !q.mutex_waits[0];
-        const bool worker_runnable=q.child==Child::runnable && !q.flag_waits[1] && !q.mutex_waits[1];
-        if(!main_runnable && !worker_runnable){
+        std::size_t current=q.context_limit;
+        for(std::size_t offset=0;offset<q.context_limit;++offset){
+            const auto idx=(q.next_context+offset)%q.context_limit;
+            if(q.running(idx) && !q.joins[idx] && !q.flag_waits[idx] && !q.mutex_waits[idx]){
+                current=idx;break;
+            }
+        }
+        if(current==q.context_limit){
             if(q.event_queues && advance_pair_deadline(main,mem))continue;
             return *(terminal_=Lv2Result{{Stop::model_limit,retired,main.pc,0}});
         }
-        const bool worker=worker_runnable && (!main_runnable || q.choose_worker);
-        Ppu& p=worker?q.worker:main;
-        if(worker && (p.gpr[1]<Memory::worker_stack_begin ||
-           p.gpr[1]>Memory::worker_stack_end-16 || (p.gpr[1]&15)))
-            return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
+        const bool worker=current!=0;q.stats.last_context=current;
+        Ppu& p=q.cpu(main,current);
+        if(worker){
+            const auto stack=Memory::worker_stack_at(current-1);
+            if(p.gpr[1]<stack || p.gpr[1]>stack+Memory::worker_stack_bytes-16 || (p.gpr[1]&15))
+                return *(terminal_=Lv2Result{{Stop::model_limit,retired,p.pc,0}});
+        }
         auto trap=p.step(mem);retired+=trap.retired;
-        (worker?q.stats.worker_retired:q.stats.main_retired)+=trap.retired;
-        q.choose_worker=!worker;trap.retired=retired;
+        (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:q.stats.nested_retired)+=trap.retired;
+        q.next_context=(current+1)%q.context_limit;trap.retired=retired;
         if(trap.reason==Stop::running)continue;
         if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});
         const auto fail=[&](Stop reason,std::uint64_t number=0){
@@ -1813,24 +1842,28 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             }
             if(imp->kind()==PrxKind::thread_id){
                 if(!mem.valid_output(p.gpr[3],8))return fail(Stop::memory);
-                mem.write(p.gpr[3],8,worker?pair_worker_id:main_thread_id);p.gpr[3]=0;++q.stats.identities;
+                mem.write(p.gpr[3],8,q.id(current));p.gpr[3]=0;++q.stats.identities;
                 continue;
             }
             if(imp->library=="sysPrxForUser" && imp->nid==0x24a1ea07){
                 const auto out=p.gpr[3],desc=p.gpr[4],arg=p.gpr[5],prio=p.gpr[6],sz=p.gpr[7],flags=p.gpr[8],name=p.gpr[9];
                 const auto name_bytes=mem.data_prefix(name,64,false);
-                if(worker || !tls_ready_ || q.child!=Child::absent || prio!=1500 ||
+                // One admitted child per allowed parent, never a peer spawn
+                // by main. The old pair profiles still have context_limit=2.
+                const auto target=current+1;
+                if(target>=q.context_limit || !tls_ready_ || q.children[target-1].state!=Child::absent || prio!=1500 ||
                    sz!=Memory::worker_stack_bytes || flags!=1 || !mem.valid_output(out,8) ||
                    !desc || (desc&7) || mem.data_prefix(desc,8,false)!=8 || !name_bytes ||
                    !mem.nul_within(name,name_bytes))return fail(Stop::model_limit);
                 const auto pc=mem.read(desc,4),toc=mem.read(desc+4,4);
                 if(!imports_.callback_target(pc) || (toc&3) || !q.initialized)return fail(Stop::model_limit);
-                if(!mem.map_worker_thread(std::span<const std::uint8_t>{q.tls_image.data(),tls_->filesz},tls_->memsz))
+                if(!mem.map_worker_thread(std::span<const std::uint8_t>{q.tls_image.data(),tls_->filesz},tls_->memsz,target-1))
                     return fail(Stop::model_limit);
-                q.worker=Ppu{};q.worker.pc=pc;q.worker.gpr[1]=Memory::worker_stack_end-0x70;
-                q.worker.gpr[2]=toc;q.worker.gpr[3]=arg;q.worker.gpr[13]=Memory::worker_tls_tp;
-                q.worker_priority=static_cast<std::uint32_t>(prio);
-                q.child=Child::runnable;mem.write(out,8,pair_worker_id);p.gpr[3]=0;++q.stats.creates;
+                auto& child=q.children[target-1];child.cpu=Ppu{};child.cpu.pc=pc;
+                child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
+                child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
+                child.parent=current;child.priority=static_cast<std::uint32_t>(prio);
+                child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;++q.stats.creates;
                 continue;
             }
             if(q.sync_services && (imp->kind()==PrxKind::clock || (!worker && (imp->kind()==PrxKind::on_exitspawn || imp->kind()==PrxKind::on_Exitspawn)))){
@@ -1839,7 +1872,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             }
             if(q.sync_services && (imp->kind()==PrxKind::lwmutex_create || imp->kind()==PrxKind::lwmutex_lock ||
                imp->kind()==PrxKind::lwmutex_unlock || imp->kind()==PrxKind::lwmutex_destroy)){
-                if(const auto outcome=pair_lwmutex_import(imp->kind(),main,p,mem,worker);outcome!=Stop::running)
+                if(const auto outcome=pair_lwmutex_import(imp->kind(),main,p,mem,current);outcome!=Stop::running)
                     return fail(outcome);
                 continue;
             }
@@ -1851,9 +1884,9 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         if(q.sync_services && n==48){
             // Only the admitted live worker's actual requested priority is
             // known; do not invent a main priority or implement scheduling.
-            if(!worker || p.gpr[3]!=pair_worker_id || q.child!=Child::runnable)return fail(Stop::model_limit,n);
+            if(!worker || p.gpr[3]!=q.id(current) || !q.running(current))return fail(Stop::model_limit,n);
             if(!mem.valid_output(p.gpr[4],4))return fail(Stop::memory,n);
-            mem.write(p.gpr[4],4,q.worker_priority);p.gpr[3]=0;continue;
+            mem.write(p.gpr[4],4,q.children[current-1].priority);p.gpr[3]=0;continue;
         }
         if(q.sync_services && (n==348 || n==352 || n==403)){
             const auto outcome=n==403?capture_tty(p,mem):query_or_allocate_memory(n,p,mem);
@@ -1861,28 +1894,33 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             continue;
         }
         if(q.event_queues && (n==82 || n==83 || n==85 || n==86 || n==87 || n==118 || n==132 || n==139)){
-            const auto outcome=pair_flag_syscall(n,main,p,mem,worker);
+            const auto outcome=pair_flag_syscall(n,main,p,mem,current);
             if(outcome!=Stop::running)return fail(outcome,n);
             continue;
         }
         if(worker && n==41){
-            if(q.sync_services && !pair_mutex_lifecycle_safe(mem,true))return fail(Stop::model_limit,n);
-            q.exit_value=p.gpr[3];q.child=Child::exited;++q.stats.exits;
-            if(q.main_wait && !complete_join())return fail(Stop::model_limit,n);
+            auto& child=q.children[current-1];
+            // A parent cannot exit while any admitted descendant is live or
+            // an exited child has not been joined.
+            if(current+1<q.context_limit && q.live(current+1))return fail(Stop::model_limit,n);
+            if(q.sync_services && !pair_mutex_lifecycle_safe(mem,current))return fail(Stop::model_limit,n);
+            child.exit_value=p.gpr[3];child.state=Child::exited;++q.stats.exits;
+            if(q.joins[child.parent] && !complete_join(child.parent))return fail(Stop::model_limit,n);
             continue;
         }
-        if(!worker && n==44){
-            if(p.gpr[3]!=pair_worker_id || (q.child!=Child::runnable && q.child!=Child::exited) ||
-               !valid_join_out(p.gpr[4]))return fail(Stop::model_limit,n);
-            q.join_out=p.gpr[4];
-            if(q.child==Child::runnable){q.main_wait=true;++q.stats.blocked_joins;}
-            else if(!complete_join())return fail(Stop::model_limit,n);
+        if(n==44 && (!worker || q.context_limit==3)){
+            const auto target=current+1;
+            if(target>=q.context_limit || p.gpr[3]!=q.id(target) || !q.live(target) ||
+               q.children[target-1].parent!=current || !valid_join_out(p.gpr[4],target))return fail(Stop::model_limit,n);
+            q.joins[current]=PpuThreadPair::JoinWait{target,p.gpr[4],p.pc};
+            if(q.children[target-1].state==Child::runnable)++q.stats.blocked_joins;
+            else if(!complete_join(current))return fail(Stop::model_limit,n);
             continue;
         }
         if(!worker && n==3){
-            if(q.child!=Child::reaped)return fail(Stop::model_limit,n);
+            if(q.children[0].state!=Child::reaped || (q.context_limit==3 && q.live(2)))return fail(Stop::model_limit,n);
             if(q.sync_services){
-                if(!pair_mutex_lifecycle_safe(mem,false))return fail(Stop::model_limit,n);
+                if(!pair_mutex_lifecycle_safe(mem,0))return fail(Stop::model_limit,n);
                 q.mutex_stats.reaped+=mutex_count_;mutex_count_=0;mutexes_.fill({});
             }
             if(q.event_queues)close_event_flags();
