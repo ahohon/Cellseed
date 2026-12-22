@@ -1177,3 +1177,48 @@ test-public-first-draw: $(APP) $(BUILD)/primitives_first_draw
 	$(PYTHON) tests/optional/primitives_first_draw.py $(APP) $(BUILD)/primitives_first_draw "$(PRIMITIVES_ELF)"
 
 test: test-primitive-state
+
+.PHONY: test-ppu-vmx-layout-042
+test: test-ppu-vmx-layout-042
+test-ppu-vmx-layout-042: $(BUILD)/ppu_vmx_layout_042_tests
+	$(BUILD)/ppu_vmx_layout_042_tests
+$(BUILD)/ppu_vmx_layout_042_tests: tests/ppu_vmx_layout_042_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/memory.o $(BUILD)/ppu.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-point-bridge test-owned-point-renderer
+$(BUILD)/point_bridge_tests: tests/point_bridge_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-point-bridge: $(APP) $(BUILD)/point_bridge_tests
+	@set -e; for mode in normal after-flip after-draw bad-begin bad-count bad-index-wrap no-end alias bad-shader; do \
+		$(PYTHON) tools/make_point_bridge_fixture.py $(BUILD)/point-$$mode.elf --mode $$mode; \
+	done
+	! $(APP) --lv2-cell-page-gcm-point-bridge $(BUILD)/point-normal.elf > $(BUILD)/point-default-no-renderer.txt
+	grep -Fx 'rsx.point_bridge renderer_calls=0 committed_draws=0 renderer_missing=1 renderer_refused=0 padding_refused=0 frame=0' $(BUILD)/point-default-no-renderer.txt
+	$(BUILD)/point_bridge_tests $(BUILD)/point-normal.elf $(BUILD)/point-after-flip.elf $(BUILD)/point-after-draw.elf $(BUILD)/point-bad-begin.elf $(BUILD)/point-bad-count.elf $(BUILD)/point-bad-index-wrap.elf $(BUILD)/point-no-end.elf $(BUILD)/point-alias.elf $(BUILD)/point-bad-shader.elf
+
+# Optional real, separately audited software renderer adapter. No renderer
+# is linked into the default app. Apply the independent adapter delta first.
+$(BUILD)/owned_point_renderer_tests: tests/point_bridge_tests.cpp $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DCELLSEED_TEST_POINT_RENDERER $< $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp $(LDFLAGS) $(LDLIBS) -o $@
+test-owned-point-renderer: test-point-bridge $(BUILD)/owned_point_renderer_tests
+	$(BUILD)/owned_point_renderer_tests $(BUILD)/point-normal.elf $(BUILD)/point-after-flip.elf $(BUILD)/point-after-draw.elf $(BUILD)/point-bad-begin.elf $(BUILD)/point-bad-count.elf $(BUILD)/point-bad-index-wrap.elf $(BUILD)/point-no-end.elf $(BUILD)/point-alias.elf $(BUILD)/point-bad-shader.elf
+
+.PHONY: test-public-point-bridge
+$(BUILD)/primitives_point_bridge: tests/optional/primitives_point_bridge.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-point-bridge: $(APP) $(BUILD)/primitives_point_bridge
+	$(PYTHON) tests/optional/primitives_point_bridge.py $(APP) $(BUILD)/primitives_point_bridge "$(PRIMITIVES_ELF)"
+
+
+.PHONY: test-event-timed
+test: test-event-timed
+$(BUILD)/lv2_event_timed_tests: tests/lv2_event_timed_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+test-event-timed: $(APP) $(BUILD)/lv2_event_timed_tests
+	$(BUILD)/lv2_event_timed_tests
+	$(PYTHON) tests/test_event_timed_cli.py $(APP) -v
+$(BUILD)/inspect_public_event_timed: tools/inspect_public_event_timed.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $^ $(LDFLAGS) -o $@
+
+test: test-owned-point-renderer

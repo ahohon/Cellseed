@@ -7,6 +7,7 @@
 #include <optional>
 #include <memory>
 #include "cellseed/ram_output.hpp"
+#include "cellseed/rsx_point_renderer.hpp"
 
 namespace cellseed {
 // CELL_LV2 initial r3/r4/r5/r6, above the 112-byte initial frame. Inputs
@@ -118,6 +119,10 @@ struct RsxPrimitiveState {
     std::optional<std::array<std::uint32_t,32>> polygon_stipple_pattern;
     std::uint64_t packets=0,writes=0,invalidations=0;
 };
+struct RsxPointBridgeStats {
+    std::uint64_t renderer_calls=0,committed_draws=0;
+    bool renderer_missing=false,renderer_refused=false,padding_refused=false;
+};
 struct RsxStateReject {
     std::uint32_t io,header,method,value,staged_packets,staged_writes;
     std::uint32_t staged_transform_packets=0,staged_transform_writes=0;
@@ -140,7 +145,7 @@ struct EventFlagState {
 };
 struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
-    std::uint64_t waits=0,trywaits=0,trywait_busy=0;
+    std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -154,6 +159,7 @@ class Lv2Process {
 public:
     static constexpr std::size_t lwmutex_limit=64;
     static constexpr std::size_t event_flag_limit=32;
+    static constexpr std::uint64_t event_timeout_limit_us=1'000'000'000;
     static constexpr std::uint32_t main_thread_id=1; // matches CellTls::thread in the integrated profile
     static constexpr std::size_t tty_capture_limit=16*1024;
     static constexpr std::size_t tty_large_capture_limit=16*1024*1024;
@@ -167,7 +173,9 @@ private:
     std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
     std::size_t mutex_count_=0;
     std::uint32_t mutex_generation_=0; // monotonic guest token; never reuse on destroy
-    bool event_flags_enabled_=false,event_flag_immediate_=false;
+    bool event_flags_enabled_=false,event_flag_immediate_=false,event_flag_timed_=false;
+    struct PendingFlagWait {std::uint64_t id,pattern,out,pc;};
+    std::optional<PendingFlagWait> pending_flag_wait_;
     std::array<EventFlagState,event_flag_limit> event_flags_{};
     std::size_t event_flag_count_=0;
     std::uint32_t event_flag_generation_=0;
@@ -199,6 +207,8 @@ private:
     std::optional<RsxSurfaceState> rsx_surface_state_;
     std::optional<RsxClearState> rsx_clear_state_;
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
+    std::optional<RsxPointBridgeStats> rsx_point_bridge_;
+    RsxPointRenderer point_renderer_=nullptr;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -242,9 +252,9 @@ public:
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
-    bool enable_event_flags(bool immediate=false) noexcept {
-        if(main_cpu_ || event_flags_enabled_)return false;
-        event_flags_enabled_=true;event_flag_immediate_=immediate;return true;
+    bool enable_event_flags(bool immediate=false,bool timed=false) noexcept {
+        if(main_cpu_ || event_flags_enabled_ || (timed && !immediate))return false;
+        event_flags_enabled_=true;event_flag_immediate_=immediate;event_flag_timed_=timed;return true;
     }
     [[nodiscard]] const EventFlagStats& event_flag_stats() const noexcept {return event_flag_stats_;}
     [[nodiscard]] std::span<const EventFlagState> event_flags() const noexcept {
@@ -339,6 +349,13 @@ public:
         if(!enable_rsx_clear_state())return false;
         rsx_primitive_state_.emplace();return true;
     }
+    // A renderer is only provided explicitly by an owned host test or
+    // approved adapter before the first guest instruction. CLI is null.
+    bool enable_rsx_point_bridge(RsxPointRenderer renderer=nullptr) noexcept {
+        if(!enable_rsx_primitive_state())return false;
+        rsx_point_bridge_.emplace();point_renderer_=renderer;return true;
+    }
+    [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}
     [[nodiscard]] const auto& rsx_primitive_state() const noexcept {return rsx_primitive_state_;}
     [[nodiscard]] const auto& rsx_clear_state() const noexcept {return rsx_clear_state_;}
     [[nodiscard]] const auto& rsx_surface_state() const noexcept {return rsx_surface_state_;}

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Owned bounded POINTS ELF: genuine guest FIFO and local shader/vertex writes."""
+import argparse,struct
+from pathlib import Path
+from make_gcm_first_segment_fixture import image as base
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('normal','after-flip','after-draw','bad-begin','bad-count','bad-index-wrap','no-end','alias','bad-shader'),default='normal');a=p.parse_args()
+b=bytearray(base())
+struct.pack_into('>IIIII',b,0x1d0,0x15bae46b,0xa547adde,0xe315a0b2,0x21ac3697,0x21397818)
+# Previously authored synthetic VP/FP fixture bytes, not external ELF/capture.
+root=Path(__file__).resolve().parent.parent
+vp=struct.unpack('>20I',bytes.fromhex((root/'vp-mov-reference/matrix.hex').read_text()))
+fp=bytearray.fromhex((root/'fp-mov-reference/identity.hex').read_text())
+if a.mode=='bad-shader':fp[0]^=0x40
+vertices=[]
+for x,y,c in ((3.5,4.5,0xff0000ff),(10.5,4.5,0x00ff00ff),(3.5,11.5,0x0000ffff),(10.5,11.5,0xffffffff)):
+    vertices.extend(struct.unpack('>3I',struct.pack('>3f',x/8-1,1-y/8,-1)));vertices.append(c)
+# Explicit format, state, shader load, local backed surfaces, clear and
+# POINTS command. Every packet is copied by actual guest instructions.
+fifo=[0x40324,0x01010101,0x40370,0,0x80a00,0x00100000,0x00100000,
+      0x80394,0,0x3f800000,
+      0x200a20,0x41000000,0x41000000,0x3f000000,0,0x41000000,0xc1000000,0x3f000000,0,
+      0x41d90,0x40404040,0x40a74,1,0x40a6c,0x201,
+      0x81e9c,0,0,0x500b80,*vp,
+      0x41ff0,9,0x41ff4,0x25,0x41ef8,0x20ffff,
+      0x441efc,0,0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,
+      0x41740,0x1032,0x41680,0 if a.mode=='alias' else 0x2100,
+      0x4174c,0x1044,0x4168c,0x210c,
+      0x408e4,0x2001,0x41d60,0x02000440,
+      0x40194,0xfeed0000,0x4018c,0xfeed0000,0x801b4,0xfeed0000,0xfeed0000,0x40198,0xfeed0000,
+      0x180208,0x04040148,128,0,0x800,0,64,0x4022c,128,
+      0x100280,64,64,0,0,0x40220,1,0x402b8,0,
+      0x80200,0x00100000,0x00100000,0x41d88,0x1010,
+      0x808c0,0x00100000,0x00100000,
+      0x41d94,0xf1,0x40100,0,0x41ee0,0x40400000,0x400c1714,0,0,0,
+      0x41808,2 if a.mode=='bad-begin' else 1,0x41814,0x04000000 if a.mode=='bad-count' else 0x03ffffff if a.mode=='bad-index-wrap' else 0x03000000]
+if a.mode!='no-end':fifo.extend([0x41808,0])
+if a.mode=='after-flip':fifo.extend([0x4feac,0])
+if a.mode=='after-draw':fifo.extend([0x41808,1,0x41814,0x03000000,0x41808,0])
+fifo.extend([0x40050,0x11223344])
+# Extra file-backed read-only table; guest copies it, no test host injection.
+data=struct.pack('>'+'I'*len(fifo),*fifo)+bytes(fp)+struct.pack('>16I',*vertices)
+assert len(b)==0x1400
+b.extend(data)
+struct.pack_into('>H',b,56,6)
+struct.pack_into('>IIQQQQQQ',b,0x1200+5*56,1,4,0x1400,0x24400,0x24400,len(data),len(data),0x100)
+w=[];fails=[]
+def add(*a):w.extend(a)
+def imm(r,n):
+    n&=0xffffffff
+    if n<32768:add(0x38000000|r<<21|n)
+    else:add(0x3c000000|r<<21|(n>>16),0x60000000|r<<21|r<<16|(n&65535))
+def eq(r,n):add(0x2c000000|r<<16|(n&65535));fails.append(len(w));add(0)
+def call(i):add(0x48000001|((0x500+i*64-len(w)*4)&0x03fffffc))
+def args(*args):
+    for r,n in enumerate(args,3):imm(r,n)
+def sys(n):imm(11,n);add(0x44000002)
+def copy_words(src,dst,count):
+    # r20 source, r21 destination, r19 counter, r18 word. Simple unrolled
+    # loop in the guest; no native memcpy or special host writes.
+    imm(20,src)
+    if dst is None:add(0x3ab00000) # destination = current r16
+    else:
+        imm(21,dst);add(0x92ae0008,0x82ae0008) # zero extend 32-bit local EA
+    imm(19,count);add(0x7e6903a6)
+    add(0x82540000,0x92550000,0x3a940004,0x3ab50004,0x4200fff0)
+imm(14,0x23040);args(0x100000,0x400,0x23040);sys(348);eq(3,0)
+args(0x23044,0x10000,0x100000);add(0x80ce0000);call(0);eq(3,0)
+add(0x81ee0004,0x820f0008);call(1);add(0x3ac30000) # r22 control
+copy_words(0x24400+len(fifo)*4,0xc0002000,4)
+copy_words(0x24400+len(fifo)*4+16,0xc0002100,16)
+copy_words(0x24400,None,len(fifo))
+add(0x3a300000|len(fifo)*4,0x922f0008,0x7c0004ac)
+imm(18,0x1000+len(fifo)*4);add(0x92560000)
+add(0x82760004);eq(19,0x1000+len(fifo)*4)
+imm(3,0);add(0x48000008)
+failed=len(w);imm(3,9);sys(3)
+for i in fails:w[i]=0x40820000|((failed-i)*4)
+assert len(w)*4<0x500
+struct.pack_into('>'+'I'*len(w),b,0x800,*w);a.output.write_bytes(b)

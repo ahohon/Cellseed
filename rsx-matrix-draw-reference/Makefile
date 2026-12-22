@@ -55,3 +55,11 @@ test-published-smooth-loop: test-published $(BUILD)/point-probe
 .PHONY: test-published-ordered13
 test-published-ordered13: test-published $(BUILD)/point-probe
 	python3 -B ordered_probe.py --include-smooth "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)" $(if $(OUTPUT_RGBA),"$(OUTPUT_RGBA)")
+
+.PHONY: test-owned-private-points
+$(BUILD)/owned-point-probe: owned_point_probe.cpp point_probe.cpp bridge.hpp $(SRC) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(COMMON) owned_point_probe.cpp $(SRC) $(LDFLAGS) $(VULKAN_LIBS) -o "$@"
+$(BUILD)/private-points-cpu: ../tests/rsx_points_cpu_tests.cpp ../src/rsx_point_renderer.cpp ../include/cellseed/rsx_points_cpu.hpp ../include/cellseed/rsx_point_renderer.hpp ../vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) -I../include $(CXXFLAGS) $(COMMON) ../tests/rsx_points_cpu_tests.cpp ../src/rsx_point_renderer.cpp ../vp-mov-reference/vp.cpp $(LDFLAGS) -o "$@"
+test-owned-private-points: $(BUILD)/owned-point-probe $(BUILD)/private-points-cpu
+	python3 -B owned_point_probe.py "$(abspath $(BUILD)/owned-point-probe)" "$(abspath $(BUILD)/private-points-cpu)" "$(GLSLANG)" "$(SPIRV_VAL)"

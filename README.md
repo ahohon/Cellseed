@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.41 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.42 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,6 +12,14 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.42
+
+- An opt-in POINTS transaction now accepts one bounded draw via a caller-provided renderer. An owned generated PS3 ELF retired 882 instructions, resolved two imports, completed one draw, and exited with code 0. Exactly 36 of 256 guest color pixels were drawn, 220 retained the clear color, and every depth/stencil and row-padding byte matched the independent expectation. The hardened test covers 17,767 assertions; a rejected transaction leaves guest memory and FIFO state unchanged.
+- The independent owned-input CPU and Vulkan diagnostics match all 256 target pixels and the full 921,600-pixel host reference surface. This is not a game frame or a completed flip. The default CLI installs no point renderer; the original external graphics ELF still explicitly stops at the first draw with its guest framebuffer unchanged.
+- Eleven VMX layout/shift operations: 45,056 full-state checks (including reserved and bounded model-limit cases). The pinned upstream PSL1GHT raw vector dot/transpose functions pass 1,024/1,024 and 4,096/4,096 result lanes respectively; corrupted-oracle controls reject. Raw syscall sentinels do not represent GameOS process exits.
+- Isolated private event-flag timed waits advance a deterministic virtual deadline without inventing scheduler wakeups. 25 targeted state checks and three CLI checks passed. The pinned original event-flag ELF produced 1,214 of 2,790 expected TTY bytes exactly after 116,164 instructions and then stopped at cancellation syscall132.
+- Integrated Linux Release regression and targeted ASan/UBSan passed (leak checking disabled in the sandbox). 255/255 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA and GitHub CI are pending.
+
 ## New in 0.41 (integrates 0.38–0.41)
 
 - Bounded fragment binding, surface DMA and descriptor state, transactional masked ARGB8/Z24S8 clear, and primitive raster-state parsing. Owned guest clear-only batches perform exact color/depth/stencil memory updates; rejected batches leave guest memory and FIFO state unchanged.
@@ -20,7 +28,7 @@
 - Four exact VMX fused/arithmetic instructions, 65,540 independent states. Pinned upstream PSL1GHT cross-product raw ELF checks 1,024/1,024 result lanes after 9,736 instructions and stops at its syscall with r3=0; a deliberately corrupted oracle is rejected. This is a raw self-check sentinel, not GameOS process termination.
 - Opt-in immediate event flag wait/trywait: bounded satisfied AND/OR modes and clear semantics. Real waits requiring scheduling/timer remain explicit model-limit. 258 direct cases and CLI checks pass independently; external event flag reference still matches 260/2790 bytes and stops at the genuine unsatisfied timeout syscall85.
 
-Integrated Linux Release and targeted ASan/UBSan passed, including 244/244 standalone Linux QA. Windows x64 cross-build and deterministic package verification passed; native Windows validation is pending. The previous 0.37 build passed native Windows 171/171 QA and both GitHub Actions workflows. No commercial games have booted; no gameplay FPS is claimed.
+Integrated Linux Release, targeted ASan/UBSan, 244/244 standalone Linux and native Windows QA passed. Windows x64 cross-build and deterministic package verification passed. The native original guest reproduced the expected first-draw rejection after 18,574 instructions. Both GitHub Actions workflows passed at commit `49f4e2c`. No commercial games have booted; no gameplay FPS is claimed.
 
 ## New in 0.37
 

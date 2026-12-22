@@ -1,0 +1,172 @@
+#include "cellseed/rsx_points_cpu.hpp"
+#include "cellseed/lv2.hpp"
+#include "../vp-mov-reference/vp.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace cellseed {
+namespace {
+constexpr std::array<std::uint8_t,16> identity_fp={
+    0x3e,0x01,0x01,0x00,0xc8,0x01,0x1c,0x9d,0xc8,0,0,1,0xc8,0,0x3f,0xe1
+};
+std::uint32_t be(std::span<const std::uint8_t> b,std::size_t n) noexcept {
+    return (std::uint32_t(b[n])<<24)|(std::uint32_t(b[n+1])<<16)|
+           (std::uint32_t(b[n+2])<<8)|b[n+3];
+}
+void put(std::span<std::uint8_t> b,std::size_t n,std::uint32_t w) noexcept {
+    for(unsigned i=0;i<4;++i)b[n+i]=static_cast<std::uint8_t>(w>>(24-8*i));
+}
+float f32(std::uint32_t raw) noexcept {return std::bit_cast<float>(raw);}
+std::uint32_t bits(float f) noexcept {return std::bit_cast<std::uint32_t>(f);}
+bool overlaps(std::uint64_t a,std::uint64_t n,std::uint64_t b,std::uint64_t m) noexcept {
+    return a<b+m && b<a+n;
+}
+bool byte_lane(float f,unsigned& byte) noexcept {
+    if(!std::isfinite(f)||f<0||f>1)return false;
+    const auto n=static_cast<unsigned>(std::floor(double(f)*255.0+0.5));
+    // Only exact decoded UNORM8 output values, not general quantization.
+    if(n>255||f!=static_cast<float>(double(n)/255.0))return false;
+    byte=n;return true;
+}
+bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned components,
+                   unsigned bytes,unsigned alignment,std::uint32_t first,std::uint32_t count,
+                   std::span<const std::uint8_t> data) noexcept {
+    if(!b.format||!b.offset||b.stride<bytes||b.stride>255||b.stride%alignment||
+       b.element_bytes!=bytes||b.alignment!=alignment||(*b.offset%alignment)||
+       *b.offset>=Memory::rsx_local_limit||first>b.capacity||count>b.capacity-first)return false;
+    if(*b.format!=((b.stride<<8)|(components<<4)|type))return false;
+    return data.size()==std::size_t(count-1)*b.stride+bytes;
+}
+}
+bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                       std::span<std::uint8_t> depth_be) noexcept {
+    try {
+        const auto& s=d.surface;const auto& r=d.raster;const auto& p=d.parameters;
+        if(!d.count||d.count>4||d.first>0xffffffu||d.count>0x1000000u-d.first||
+           !s.complete||!s.width||!s.height||s.width>64||s.height>64||
+           s.target!=1||s.window_offset!=0||
+           s.shader_window!=(0x1000u|s.height)||s.clip_h!=(s.width<<16)||s.clip_v!=(s.height<<16)||
+           !s.format||(*s.format&0xffffu)!=0x148u||
+           ((*s.format>>16)&255u)!=static_cast<unsigned>(std::bit_width(s.width)-1)||
+           (*s.format>>24)!=static_cast<unsigned>(std::bit_width(s.height)-1)||
+           r.color_mask!=0x01010101u||r.mrt_mask!=0||
+           r.viewport_horizontal!=(s.width<<16)||r.viewport_vertical!=(s.height<<16)||
+           r.clip_min!=0||r.clip_max!=0x3f800000u||r.depth_test!=1||r.depth_func!=0x201||
+           d.clear.depth_mask!=1||!d.primitive.point_size||
+           d.primitive.line_smooth.value_or(0)||d.primitive.line_stipple.value_or(0)||
+           d.primitive.polygon_smooth.value_or(0)||d.primitive.polygon_stipple.value_or(0))return false;
+        for(unsigned i=0;i<5;++i){
+            if(s.dma[i]!=0xfeed0000u||!s.offset[i]||!s.pitch[i]||
+               (*s.offset[i]&63u)||(*s.pitch[i]&63u)||*s.pitch[i]>1024||
+               *s.offset[i]>=Memory::rsx_local_limit)return false;
+            if(i>=1&&i<=3&&(*s.offset[i]||*s.pitch[i]!=64))return false;
+        }
+        const auto cp=*s.pitch[0],zp=*s.pitch[4],co=*s.offset[0],zo=*s.offset[4];
+        const std::uint64_t cn=std::uint64_t(s.height-1)*cp+4*s.width,
+                            zn=std::uint64_t(s.height-1)*zp+4*s.width;
+        if(cp<4*s.width||zp<4*s.width||cn!=s.color_span||zn!=s.depth_span||
+           cn!=color_be.size()||zn!=depth_be.size()||
+           cn>Memory::rsx_local_limit-co||zn>Memory::rsx_local_limit-zo||
+           overlaps(co,cn,zo,zn))return false;
+        // Only independent caller-owned target buffers, and no source
+        // alias against staged target ranges (otherwise read-your-writes
+        // would require a more general transactional memory overlay).
+        const auto actual_overlap=[](auto a,auto b){
+            return overlaps(reinterpret_cast<std::uintptr_t>(a.data()),a.size(),
+                            reinterpret_cast<std::uintptr_t>(b.data()),b.size());
+        };
+        if(actual_overlap(color_be,depth_be))return false;
+        const auto source_overlap=[&](std::uint64_t off,std::uint64_t n){
+            return off+n>Memory::rsx_local_limit||overlaps(off,n,co,cn)||overlaps(off,n,zo,zn);
+        };
+        const auto& position=d.arrays.attributes[0];const auto& color=d.arrays.attributes[3];
+        if(!valid_binding(position,2,3,12,4,d.first,d.count,d.attributes[0])||
+           !valid_binding(color,4,4,4,1,d.first,d.count,d.attributes[3]))return false;
+        for(unsigned i=0;i<16;++i)
+            if(i!=0&&i!=3&&!d.attributes[i].empty())return false;
+        if(source_overlap(std::uint64_t(*position.offset)+std::uint64_t(d.first)*position.stride,d.attributes[0].size())||
+           source_overlap(std::uint64_t(*color.offset)+std::uint64_t(d.first)*color.stride,d.attributes[3].size())||
+           actual_overlap(d.attributes[0],color_be)||actual_overlap(d.attributes[0],depth_be)||
+           actual_overlap(d.attributes[3],color_be)||actual_overlap(d.attributes[3],depth_be))return false;
+        if(!d.fragment.address||!d.fragment.local_offset||(*d.fragment.address&255u)!=1||
+           (*d.fragment.address&~255u)!=*d.fragment.local_offset||d.fragment.control!=0x02000440u||
+           d.fragment_code.size()!=identity_fp.size()||!std::equal(identity_fp.begin(),identity_fp.end(),d.fragment_code.begin())||
+           source_overlap(*d.fragment.local_offset,d.fragment_code.size())||
+           actual_overlap(d.fragment_code,color_be)||actual_overlap(d.fragment_code,depth_be))return false;
+        if(p.input_mask!=9||(p.output_mask!=0x21u&&p.output_mask!=0x25u)||p.requested_timeout!=0x20ffffu||
+           !p.constant_load||*p.constant_load>464||d.transform.start!=0||
+           !d.transform.load||!*d.transform.load||*d.transform.load>8)return false;
+        const auto first_constant=*p.constant_load;
+        vp_mov::ConstantBank constants{};
+        for(unsigned i=0;i<4;++i){
+            const auto& x=p.constants[first_constant+i];if(!x)return false;
+            for(auto lane:*x)if(!std::isfinite(f32(lane)))return false;
+            constants[first_constant+i]={*x,15};
+        }
+        std::vector<std::uint8_t> code;
+        for(unsigned i=0;i<*d.transform.load;++i){
+            if(!d.transform.program[i])return false;
+            for(auto word:*d.transform.program[i])
+                for(unsigned j=0;j<4;++j)code.push_back(static_cast<std::uint8_t>(word>>(24-8*j)));
+        }
+        const auto program=vp_mov::Program::microcode(code,vp_mov::Profile::direct_dp4_constants);
+        // Existing profile checker also enforces exact linked input slots,
+        // defined POSITION/COL0 and all constants in explicit four rows.
+        (void)program.fixture_matrix_color_glsl(first_constant);
+        const auto half_w=float(s.width)*.5f,half_h=float(s.height)*.5f;
+        const std::array<std::uint32_t,8> viewport={bits(half_w),bits(half_h),bits(.5f),0,
+                                                   bits(half_w),bits(-half_h),bits(.5f),0};
+        for(unsigned i=0;i<8;++i)if(r.viewport_transform[i]!=viewport[i])return false;
+        const float size=f32(*d.primitive.point_size);
+        if(size!=1&&size!=3&&size!=5)return false;
+        const int radius=(static_cast<int>(size)-1)/2;
+        const std::uint32_t sx=d.clear.scissor_h&0xffffu,sy=d.clear.scissor_v&0xffffu,
+                            sw=d.clear.scissor_h>>16,sh=d.clear.scissor_v>>16;
+        if(!sw||!sh||sx>=s.width||sy>=s.height||sw>s.width-sx||sh>s.height-sy)return false;
+        struct Point{int x,y;std::uint32_t argb;};
+        std::array<Point,4> points{};
+        for(unsigned i=0;i<d.count;++i){
+            vp_mov::Bank input{};
+            const auto pa=std::size_t(i)*position.stride,ca=std::size_t(i)*color.stride;
+            for(unsigned j=0;j<3;++j) {
+                const auto lane=be(d.attributes[0],pa+4*j);if(!std::isfinite(f32(lane)))return false;
+                input[0].bits[j]=lane;
+            }
+            input[0].bits[3]=bits(1);input[0].defined=15;
+            for(unsigned j=0;j<4;++j)input[3].bits[j]=bits(static_cast<float>(double(d.attributes[3][ca+j])/255.0));
+            input[3].defined=15;
+            const auto out=program.evaluate(input,constants);
+            if(out[0].defined!=15||out[1].defined!=15||out[0].bits[3]!=bits(1)||out[0].bits[2]!=bits(-1))return false;
+            const auto x=f32(out[0].bits[0]),y=f32(out[0].bits[1]);
+            if(!(x>-1&&x<1&&y>-1&&y<1))return false;
+            const double px=double(half_w)*(1+double(x)),py=double(half_h)*(1-double(y));
+            // Reject boundary ties/ambiguous subpixel precision; exact
+            // half-integer centers imply the square covers whole pixels.
+            if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
+            unsigned rgba[4]{};
+            for(unsigned j=0;j<4;++j)if(!byte_lane(f32(out[1].bits[j]),rgba[j]))return false;
+            points[i]={static_cast<int>(px),static_cast<int>(py),
+                       (rgba[3]<<24)|(rgba[0]<<16)|(rgba[1]<<8)|rgba[2]};
+        }
+        // Every input/profile check has now passed. No operation below
+        // allocates, throws or touches real guest memory; caller still owns
+        // private work buffers and decides if the entire FIFO can commit.
+        for(unsigned i=0;i<d.count;++i){
+            const auto q=points[i];
+            for(int y=std::max(q.y-radius,static_cast<int>(sy));y<=std::min(q.y+radius,static_cast<int>(sy+sh-1));++y)
+                for(int x=std::max(q.x-radius,static_cast<int>(sx));x<=std::min(q.x+radius,static_cast<int>(sx+sw-1));++x){
+                    const auto zi=std::size_t(y)*zp+std::size_t(x)*4;
+                    const auto old=be(depth_be,zi);
+                    // clip.z=-1, w=1, window depth exactly 0. LESS.
+                    if(!(old>>8))continue;
+                    put(color_be,std::size_t(y)*cp+std::size_t(x)*4,q.argb);
+                    put(depth_be,zi,old&255u); // preserve stencil
+                }
+        }
+        return true;
+    } catch(...) {return false;}
+}
+}

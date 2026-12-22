@@ -89,9 +89,18 @@ Stop Lv2Process::event_flag_syscall(std::uint64_t number,Ppu& p,Memory& m) noexc
         const auto before=present->pattern;
         const bool satisfied=condition==1 ? (before&mask)==mask : (before&mask)!=0;
         if(!satisfied){
-            // Even a finite timeout requires a scheduler/time model. In particular
-            // do not synthesize ETIMEDOUT or overwrite result/arguments on stop.
-            if(number==85)return Stop::model_limit;
+            if(number==85){
+                // Only a finite deadline in the isolated single-PPU private
+                // flag profile. No signal-producing second thread or device.
+                const auto timeout=p.gpr[7];
+                if(!event_flag_timed_ || !timeout || timeout>event_timeout_limit_us ||
+                    timeout>UINT64_MAX-clock_us_ || rsx_context_ || blocked_ || pending_flag_wait_)
+                    return Stop::model_limit;
+                // Result and return registers remain untouched while sleeping.
+                pending_flag_wait_=PendingFlagWait{id,before,out,p.pc};
+                wake_us_=clock_us_+timeout;++event_flag_stats_.timed_waits;
+                return Stop::timer_wait;
+            }
             ++event_flag_stats_.trywait_busy;return error(0x8001000a);
         }
         if(out)m.write(out,8,before);
@@ -249,6 +258,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto clear=rsx_clear_state_;
     auto primitive=rsx_primitive_state_;
     std::uint32_t primitive_packets=0,primitive_writes=0,invalidations=0;
+    enum class PointPhase { none,begun,batched,closed };
+    PointPhase point_phase=PointPhase::none;
+    std::uint32_t point_first=0,point_count=0;
     // Immutable clear plans: all validate against live guest backing;
     // no memory modifications until the entire PUT batch passes.
     struct ClearPlan {
@@ -386,6 +398,29 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         const auto word=m.read_rsx_io_word(next_get);
         if(!word)return reject(0,0,0);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
+            return reject(*word,*word&0xffffu,0);
+        if(rsx_point_bridge_ && (point_phase==PointPhase::begun || point_phase==PointPhase::batched ||
+                                 *word==0x00041808u || *word==0x00041814u)){
+            if(published-next_get<8)return reject(*word,*word&0xffffu,0);
+            const auto arg=m.read_rsx_io_word(next_get+4);
+            if(!arg)return reject(*word,*word&0xffffu,0);
+            if(point_phase==PointPhase::none && *word==0x00041808u && *arg==1u){
+                if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
+                point_phase=PointPhase::begun;next_get+=8;continue;
+            }
+            if(point_phase==PointPhase::begun && *word==0x00041814u){
+                point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
+                if(point_count>4 || point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
+                point_phase=PointPhase::batched;next_get+=8;continue;
+            }
+            if(point_phase==PointPhase::batched && *word==0x00041808u && !*arg){
+                point_phase=PointPhase::closed;next_get+=8;continue;
+            }
+            return reject(*word,*word&0xffffu,*arg);
+        }
+        // Frozen state after one complete point scope. Only NOP and
+        // SET_REF may follow; another draw, flip or register change rejects.
+        if(point_phase==PointPhase::closed && *word && *word!=0x00040050u)
             return reject(*word,*word&0xffffu,0);
         if(!*word){++nops;next_get+=4;continue;}
         if(*word==0x00040050) {
@@ -680,6 +715,106 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         ++state_packets;state_writes+=count;next_get+=4+4*count;
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
+    if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
+    if(point_phase==PointPhase::closed){
+        // Narrow owned POINTS interface. All source and attachment spans
+        // privately staged, never pass Memory or a live guest pointer.
+        if(!surface || !surface->complete || surface->width>64 || surface->height>64 ||
+           !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
+           !primitive->point_size || !parameters || parameters->input_mask!=9 ||
+           !transform || !transform->start || !transform->program[*transform->start] || !clear ||
+           !staged || !staged->color_mask || *staged->color_mask!=0x01010101u ||
+           surface->color_span>1024*1024 || surface->depth_span>1024*1024)
+            return reject(0,0x1814,0);
+        const auto color_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[0],
+                   depth_base=static_cast<std::uint64_t>(Memory::rsx_local_base)+*surface->offset[4];
+        const auto color_pitch=*surface->pitch[0],depth_pitch=*surface->pitch[4],row=surface->width*4;
+        const auto color_n=surface->color_span,depth_n=surface->depth_span;
+        const auto backed=[&](std::uint64_t at,std::uint64_t n,bool write){
+            return m.data_prefix(at,n,write)==n;
+        };
+        const auto overlaps=[&](std::uint64_t at,std::uint64_t n){
+            return (at<color_base+color_n && color_base<at+n) || (at<depth_base+depth_n && depth_base<at+n);
+        };
+        if(!backed(color_base,color_n,false) || !backed(color_base,color_n,true) ||
+           !backed(depth_base,depth_n,false) || !backed(depth_base,depth_n,true))
+            return reject(0,0x1814,0);
+        std::array<std::array<std::uint8_t,1024>,2> input_bytes{};
+        std::array<std::span<const std::uint8_t>,16> attrs{};
+        for(unsigned j=0;j<2;++j){
+            const auto index=j?3u:0u;const auto& a=vertex->attributes[index];
+            if(!a.format || !a.offset || (*a.format&0xffu)!=(j?0x44u:0x32u) ||
+               point_first>=a.capacity || point_count>a.capacity-point_first)
+                return reject(0,0x1814,index);
+            const auto at=static_cast<std::uint64_t>(Memory::rsx_local_base)+*a.offset+static_cast<std::uint64_t>(point_first)*a.stride;
+            const auto n=static_cast<std::uint64_t>(point_count-1)*a.stride+a.element_bytes;
+            if(n>input_bytes[j].size() || !backed(at,n,false) || overlaps(at,n))
+                return reject(0,0x1814,index);
+            for(std::size_t k=0;k<n;++k)input_bytes[j][k]=static_cast<std::uint8_t>(m.read(at+k,1));
+            attrs[index]={input_bytes[j].data(),static_cast<std::size_t>(n)};
+        }
+        std::array<std::uint8_t,16> fp{};
+        const auto fp_at=static_cast<std::uint64_t>(Memory::rsx_local_base)+*fragment->local_offset;
+        if(!backed(fp_at,fp.size(),false) || overlaps(fp_at,fp.size()))return reject(0,0x8e4,*fragment->local_offset);
+        for(std::size_t i=0;i<fp.size();++i)fp[i]=static_cast<std::uint8_t>(m.read(fp_at+i,1));
+        try{
+            std::vector<std::uint8_t> color_bytes(color_n),depth_bytes(depth_n);
+            for(std::size_t i=0;i<color_bytes.size();++i)color_bytes[i]=static_cast<std::uint8_t>(m.read(color_base+i,1));
+            for(std::size_t i=0;i<depth_bytes.size();++i)depth_bytes[i]=static_cast<std::uint8_t>(m.read(depth_base+i,1));
+            // Prior clear plans must target the exact current surface;
+            // this first draw profile cannot stage multiple surfaces.
+            const auto private_paint=[&](std::span<std::uint8_t> bytes,std::uint64_t base,std::uint32_t pitch,
+                                          std::uint64_t start,std::uint32_t plan_pitch,std::uint32_t width,
+                                          std::uint32_t height,std::uint32_t mask,std::uint32_t value){
+                if(!mask)return true;
+                if(start<base || pitch!=plan_pitch)return false;
+                const auto delta=start-base,x=delta%pitch,y=delta/pitch;
+                if(x+static_cast<std::uint64_t>(width)*4>row || y+height>surface->height)return false;
+                for(std::uint32_t yy=0;yy<height;++yy)
+                    for(std::uint32_t xx=0;xx<width;++xx){
+                        const auto at=static_cast<std::size_t>(delta+static_cast<std::uint64_t>(yy)*pitch+4*xx);
+                        if(at>bytes.size() || bytes.size()-at<4)return false;
+                        std::uint32_t old=0;for(unsigned i=0;i<4;++i)old=(old<<8)|bytes[at+i];
+                        auto word=(old&~mask)|(value&mask);
+                        for(unsigned i=0;i<4;++i){bytes[at+3-i]=static_cast<std::uint8_t>(word);word>>=8;}
+                    }
+                return true;
+            };
+            for(std::uint32_t i=0;i<plan_count;++i){
+                const auto& plan=plans[i];
+                if(!private_paint(color_bytes,color_base,color_pitch,plan.color_base,plan.color_pitch,plan.width,plan.height,plan.color_mask,plan.color) ||
+                   !private_paint(depth_bytes,depth_base,depth_pitch,plan.depth_base,plan.depth_pitch,plan.width,plan.height,plan.zmask,plan.zstencil))
+                    return reject(0,0x1d94,0);
+            }
+            const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
+                                    point_first,point_count,attrs,fp};
+            ++rsx_point_bridge_->renderer_calls;
+            if(!point_renderer_(draw,color_bytes,depth_bytes)){
+                rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
+            }
+            // Renderer must leave pitch padding untouched, even though no
+            // padding bytes will ever be published to guest backing.
+            const auto padding_ok=[&](std::span<const std::uint8_t> bytes,std::uint64_t base,std::uint32_t pitch){
+                for(std::uint32_t y=0;y+1<surface->height;++y)
+                    for(std::uint32_t x=row;x<pitch;++x){
+                        const auto off=static_cast<std::size_t>(y)*pitch+x;
+                        if(bytes[off]!=m.read(base+off,1))return false;
+                    }
+                return true;
+            };
+            if(!padding_ok(color_bytes,color_base,color_pitch) || !padding_ok(depth_bytes,depth_base,depth_pitch)){
+                rsx_point_bridge_->padding_refused=true;return reject(0,0x1814,0);
+            }
+            // Actual renderer accepted; publish only active pitched rows.
+            for(std::uint32_t y=0;y<surface->height;++y){
+                m.copy(color_base+static_cast<std::uint64_t>(y)*color_pitch,
+                    std::span<const std::uint8_t>(color_bytes).subspan(static_cast<std::size_t>(y)*color_pitch,row));
+                m.copy(depth_base+static_cast<std::uint64_t>(y)*depth_pitch,
+                    std::span<const std::uint8_t>(depth_bytes).subspan(static_cast<std::size_t>(y)*depth_pitch,row));
+            }
+            ++rsx_point_bridge_->committed_draws;
+        }catch(const std::bad_alloc&){return reject(0,0x1814,0);}
+    }else{
     // Every clear range, word and later packet is now validated. Apply in
     // stream order so overlapping sequential clear masks observe earlier
     // committed contents. Pixels outside the clip/scissor and pitch padding
@@ -697,6 +832,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         };
         paint(plan.color_base,plan.color_pitch,plan.color_mask,plan.color);
         paint(plan.depth_base,plan.depth_pitch,plan.zmask,plan.zstencil);
+    }
     }
     m.write(ref,4,next_ref);m.write(get,4,next_get);
     ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
@@ -1229,14 +1365,30 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     }
 
     if (blocked_) {
+        // A zero-instruction poll may still complete a wait. Never let a
+        // different CPU or address space consume the pending event result.
+        if(pending_flag_wait_ && (main_cpu_!=&ppu || main_memory_!=&memory))
+            return {{Stop::model_limit,0,ppu.pc,0}};
         if (clock_us_ < wake_us_) {
             auto result = *blocked_;
             result.cpu.retired = 0;
             return result;
         }
         // The sc was already retired when the wait was registered.
+        if(pending_flag_wait_){
+            const auto pending=*pending_flag_wait_;
+            const auto flags=event_flags();
+            const auto flag=std::find_if(flags.begin(),flags.end(),[&](const auto& f){return f.id==pending.id;});
+            if(ppu.pc!=pending.pc || flag==flags.end() || flag->pattern!=pending.pattern ||
+                (pending.out && !memory.valid_output(pending.out,8))){
+                auto result=*blocked_;result.cpu.reason=Stop::model_limit;result.cpu.retired=0;
+                terminal_=result;pending_flag_wait_.reset();blocked_.reset();return result;
+            }
+            if(pending.out)memory.write(pending.out,8,flag->pattern);
+            ppu.gpr[3]=signed_result(0x8001000b); // CELL_ETIMEDOUT
+            ++event_flag_stats_.timeouts;pending_flag_wait_.reset();
+        }else ppu.gpr[3] = 0;
         blocked_.reset();
-        ppu.gpr[3] = 0;
     }
     std::uint64_t retired = 0;
     while (retired < budget) {
@@ -1353,6 +1505,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         }
         case 82: case 83: case 85: case 86: case 87: case 118: case 139: {
             const auto outcome=(event_flags_enabled_ && ((number!=85 && number!=86) || event_flag_immediate_))?event_flag_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            if(outcome==Stop::timer_wait){trap.reason=outcome;blocked_=Lv2Result{trap,number};return *blocked_;}
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

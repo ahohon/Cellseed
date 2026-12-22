@@ -547,6 +547,36 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                             vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
                         }
                     }
+                } else if(va_xo==44) { // VSLDOI: concatenate A:B, select 16-byte window.
+                    if(vx&1024u)return unsupported;
+                    const unsigned sh=(vx>>6)&15u;
+                    const auto a=vr[ra],b=vr[rb];
+                    for(unsigned i=0;i<16;++i)vr[rt][i]=i+sh<16?a[i+sh]:b[i+sh-16];
+                } else if(vx==12||vx==76||vx==140||vx==268||vx==332||vx==396) {
+                    // VMRGH/VMRGL byte, halfword, word: interleave the selected halves.
+                    const unsigned bytes=1u<<((vx>>6)&3u),offset=(vx&256u)?8u:0u;
+                    const auto a=vr[ra],b=vr[rb];
+                    for(unsigned i=0;i<8;i+=bytes){
+                        for(unsigned j=0;j<bytes;++j){
+                            vr[rt][2*i+j]=a[offset+i+j];
+                            vr[rt][2*i+bytes+j]=b[offset+i+j];
+                        }
+                    }
+                } else if(vx==1036||vx==1100||vx==452||vx==708) {
+                    // Whole-vector shift (not the independent lane VSL*/VSR*).
+                    const auto a=vr[ra],b=vr[rb];
+                    const bool octet=vx==1036||vx==1100,right=vx==1100||vx==708;
+                    const unsigned sh=octet?(b[15]>>3)&15u:b[15]&7u;
+                    if(!octet)for(auto x:b)if((x&7u)!=sh)
+                        return {Stop::model_limit,retired,cia,w}; // ISA undefined result, no mutation.
+                    for(unsigned i=0;i<16;++i){
+                        std::uint32_t v;
+                        if(octet)v=right?(i>=sh?a[i-sh]:0u):(i+sh<16?a[i+sh]:0u);
+                        else if(!sh)v=a[i];
+                        else if(right)v=(a[i]>>sh)|(i?std::uint32_t{a[i-1]}<<(8-sh):0u);
+                        else v=(std::uint32_t{a[i]}<<sh)|(i<15?a[i+1]>>(8-sh):0u);
+                        vr[rt][i]=static_cast<std::uint8_t>(v);
+                    }
                 } else if(va_xo==46||va_xo==47||vx==10||vx==74) {
                     const bool multiply=va_xo==46||va_xo==47;
                     const auto a=vr[ra],b=vr[rb],c=vr[(vx>>6)&31u];

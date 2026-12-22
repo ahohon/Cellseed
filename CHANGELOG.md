@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.42
+
+- First bounded real guest POINTS writeback through an opt-in private renderer callback. Owned ELF commits one draw, 36 exact colored pixels, 220 clear pixels, exact depth/stencil and row padding. 17,767 transactional checks, independent Vulkan pixel agreement; no flip or original/game frame.
+- Eleven VMX layout and shift instructions; 45,056 complete-state checks and genuine PSL1GHT dot and transpose raw ELF self-checks.
+- Isolated deterministic virtual timeouts for private event flags, 25 state and three CLI checks. Original public ELF advances to 1,214 exact bytes, stops on cancellation syscall132.
+- Integrated Linux Release and targeted ASan/UBSan passed, as did 255/255 standalone Linux QA, Windows x64 cross-build and archive verification. Native Windows QA and GitHub CI are pending.
+
 ## 0.41 (integrates 0.38–0.41)
 
 - Bounded fragment binding, local surfaces, transactional real guest clears and primitive state.
@@ -8,7 +15,7 @@
 - Four exact VMX fused arithmetic operations; original PSL1GHT cross-product raw ELF self-check.
 - Bounded immediate private event-flag wait/trywait; unsupported blocking/timer behavior remains explicit.
 
-- Integrated Linux Release, targeted ASan/UBSan, 244/244 standalone Linux QA, Windows x64 cross-build and archive verification passed. Native Windows QA is pending.
+- Integrated Linux Release, targeted ASan/UBSan, 244/244 standalone QA on Linux and native Windows, and Windows x64 cross-build/archive verification passed. Both GitHub Actions workflows passed at commit `49f4e2c`.
 
 ## 0.37
 
