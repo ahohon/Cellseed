@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.47 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.48 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -11,6 +11,14 @@
 - Experimental GCM/RSX context setup, mapped FIFO commands, display-buffer registration and callback tracking. Unsupported operations stop explicitly rather than reporting fake success.
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
+
+## New in 0.48
+
+- Fifth actual original TRIANGLES prefix commits: 17,267 cumulative lit pixels, GET 0x1318, PUT 0x1554, REF unchanged, 18,576 retired guest instructions and 43 import calls; 74,057,519 exact checks. The sixth TRIANGLE_STRIP command is not yet accepted. No full frame or flip.
+- Separate actual TRIANGLE_STRIP reference: 32,256 unique lit pixels, exact full CPU/Vulkan RGBA and independent depth, 9,216 suppressed equal-depth conflicts and 14 atomic invalid cases.
+- Explicit opt-in owner-aware lwmutex and event synchronization for the real one-worker PPU pair. Fourteen owned ELF cases and 7,553 direct checks; default profiles preserved. The unchanged original public event-flag homebrew produced 1,881/2,790 exact TTY bytes, 18 more than the previous 1,863, emitted by the actual worker. 176,251 guest instructions (main 175,326, worker 925), one create, a real blocked join; nested thread creation is the next explicit stop, not successful exit.
+- Bounded SPU DFM normal/zero nearest-even multiplication with independently verified overflow/FPSCR. 23,576 exact full-state two-slice vectors. The unchanged original FPU advances to 68 instructions, ALU remains stopped at 163 on unsupported mailbox count. No successful guest completion.
+- Integrated Linux Release, seven independent Vulkan/CPU reference targets, the five-prefix original observer and actual original event-flag observer, 340/340 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Separate targeted ASan/UBSan for each new subsystem passed; integrated sanitizer run and native Windows QA are underway. No game frame or measured gameplay FPS.
 
 ## New in 0.47
 

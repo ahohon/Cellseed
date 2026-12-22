@@ -213,7 +213,7 @@ void spu_pc_branches() {
     s.pc = Spu::local_size - 4;
     s.local.write(s.pc, 4, 1u << 21); // lnop
     EXPECT(s.step().reason == Stop::running && s.pc == 0);
-    s.local.write(0, 4, 0x59c14203u); // DFM remains unsupported; 0xffffffff is legal FMS r127,...
+    s.local.write(0, 4, 0x6b814203u); // DFMA remains unsupported; 0xffffffff is legal FMS r127,...
     EXPECT(s.step().reason == Stop::unsupported && s.pc == 0);
 }
 void put(std::vector<std::uint8_t>& b, unsigned pos, unsigned n, std::uint64_t value) {

@@ -1,6 +1,7 @@
 #include "cellseed/cpu.hpp"
 #include "cellseed/mfc.hpp"
 #include "spu_positive_dfa.hpp"
+#include "spu_dfm.hpp"
 #include "spu_single_sum.hpp"
 #include "spu_single_convert.hpp"
 #include <bit>
@@ -361,7 +362,8 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 break;
             }
             case 0x2cc:   // dfa: bounded nonnegative normal/+0 profile
-            case 0x2cd: { // dfs: signed normal/zero profile, RA - RB
+            case 0x2cd:   // dfs: signed normal/zero profile, RA - RB
+            case 0x2ce: { // dfm: signed normal/zero inputs; exact normal/overflow, nearest-even
                 if ((fpscr_[0]&0x0f00u)!=0) return {Stop::unsupported, 0, cia, w};
                 const auto lane=[](const Quad& q,unsigned i) {
                     return (std::uint64_t{q[i*2]}<<32)|q[i*2+1];
@@ -369,7 +371,9 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 Quad out{}, status=fpscr_;
                 for (unsigned i=0;i<2;++i) {
                     const auto lhs=lane(gpr[ra],i), rhs=lane(gpr[rb],i);
-                    const auto sum=(w>>21)==0x2cd ? spu_fp::subtract(lhs,rhs)
+                    const auto opcode=w>>21;
+                    const auto sum=opcode==0x2ce ? spu_fp::multiply(lhs,rhs)
+                                  : opcode==0x2cd ? spu_fp::subtract(lhs,rhs)
                                                   : spu_fp::positive_add(lhs,rhs);
                     if (!sum) return {Stop::unsupported, 0, cia, w};
                     out[2*i]=static_cast<std::uint32_t>(sum->bits>>32);

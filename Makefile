@@ -1337,3 +1337,31 @@ $(BUILD)/lv2_pair_flags_tests: tests/lv2_pair_flags_tests.cpp $(OBJ) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
 test-lv2-pair-flags: $(APP) $(BUILD)/lv2_pair_flags_tests
 	$(PYTHON) -B tests/test_lv2_pair_flags.py $(APP) $(BUILD)/lv2_pair_flags_tests
+
+# Fifth original TRIANGLES prefix, independent exact raw RGBA reference.
+.PHONY: test-public-draw-prefix-five
+test-public-draw-prefix-five: $(BUILD)/primitives_draw_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["ad43dc4becaafc1c1b4167217de54863cb07bac9e4155a6480b3de33f4e8a76b","bebf2ad59e4b4ff8e63cc075f0559c3f173b99047aa4621f50d98eb86368a401","f2df4d65129fd577173f01a9cda946708f23ced96be58e4ab72c32d11ee97bd1","0befe1417ebceb686ea3b13d9b4f2e5cfba00888f0a1eb7988e790d025c1f3b4"]' "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)"
+	$(BUILD)/primitives_draw_prefix "$(PRIMITIVES_ELF)" "$(LINE_STRIP_RGBA)" "$(LINE_LOOP_RGBA)" "$(TRIANGLES_RGBA)"
+
+.PHONY: test-spu-dfm-048
+test: test-spu-dfm-048
+test-spu-dfm-048: $(BUILD)/spu_dfm_048_driver
+	$(PYTHON) tests/test_spu_dfm_048.py $(BUILD)/spu_dfm_048_driver
+$(BUILD)/spu_dfm_048_driver: tests/spu_dfm_048_driver.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_dfm_048: tools/inspect_public_spu_dfm_048.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-public-pair-sync
+$(BUILD)/inspect_public_pair_sync: tools/inspect_public_pair_sync.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-pair-sync: $(APP) $(BUILD)/inspect_public_pair_sync
+	$(PYTHON) -B tools/verify_public_pair_sync.py $(APP) "$(EVENT_FLAG_ELF)" "$(EVENT_FLAG_EXPECTED)" --observer $(BUILD)/inspect_public_pair_sync
+
+.PHONY: test-lv2-pair-mutex
+test: test-lv2-pair-mutex
+$(BUILD)/lv2_pair_mutex_tests: tests/lv2_pair_mutex_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-pair-mutex: $(APP) $(BUILD)/lv2_pair_mutex_tests
+	$(PYTHON) -B tests/test_lv2_pair_mutex.py $(APP) $(BUILD)/lv2_pair_mutex_tests

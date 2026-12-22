@@ -65,8 +65,8 @@ public:
         ++n;
     }
     void unsupported() {
-        // Double multiply and double fused operations remain out of scope.
-        for(unsigned w:{0x59c14203u,0x6b814203u,0x6ba14203u}) {
+        // Double fused operations remain out of scope.
+        for(unsigned w:{0x6b814203u,0x6ba14203u,0x6be14203u}) {
             s.pc=0;s.local.write(0,4,w);
             auto old=s.gpr;const auto flags=s.floating_status();const auto r=s.step();
             if(r.reason!=Stop::unsupported||r.retired||r.pc||r.opcode!=w||s.pc||s.gpr!=old||s.floating_status()!=flags)

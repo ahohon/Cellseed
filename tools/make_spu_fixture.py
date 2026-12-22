@@ -8,7 +8,7 @@ from pathlib import Path
 def spu_image() -> bytes:
     # Nonzero entry skips the first word. Only the e_entry-target sequence runs.
     words = (
-        0x59C14203,  # unsupported DFM marker at text base; not a NOP
+        0x6B814203,  # unsupported DFMA marker at text base; not a NOP
         0x42010001,  # ila $1,0x200
         0x34000083,  # lqd $3,0($1)     initial data
         0x1C014183,  # ai $3,$3,5

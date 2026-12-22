@@ -145,7 +145,8 @@ void Lv2Process::close_event_flags() noexcept {
 }
 
 Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
-    if (main_cpu_!=&p) return Stop::model_limit;
+    if(main_cpu_!=&p && !(thread_pair_ && thread_pair_->sync_services && &thread_pair_->worker==&p && main_memory_==&m))
+        return Stop::model_limit;
     const auto target=p.gpr[3], attr=p.gpr[4];
     // All checks precede resource creation and guest writes. Require a whole,
     // aligned 24-byte control object, including its untouched padding word.
@@ -438,15 +439,21 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
-                   *arg==std::array<std::uint32_t,4>{1u,2u,4u,3u}[rsx_draw_prefix_->committed]):*arg==1u)){
+               (rsx_draw_prefix_?(rsx_draw_prefix_->committed<(prefix_triangles_renderer_?5u:prefix_loop_renderer_?4u:prefix_strip_renderer_?3u:2u) &&
+                   *arg==std::array<std::uint32_t,5>{1u,2u,4u,3u,5u}[rsx_draw_prefix_->committed]):*arg==1u)){
                 draw_mode=*arg;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
             }
             if(point_phase==PointPhase::begun && *word==0x00041814u){
                 point_first=*arg&0x00ffffffu;point_count=(*arg>>24)+1u;
-                if(point_count>4 || point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
+                // Only the specifically admitted fifth original mode5 profile
+                // may stage eight vertices, and only the observed start16/count8.
+                // All earlier/owned profiles retain their original four cap.
+                const bool triangles_prefix=rsx_draw_prefix_ && prefix_triangles_renderer_ &&
+                    rsx_draw_prefix_->committed==4 && draw_mode==5;
+                if((triangles_prefix?(point_first!=16 || point_count!=8):point_count>4) ||
+                   point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
             if(point_phase==PointPhase::batched && *word==0x00041808u && !*arg){
@@ -764,7 +771,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             surface->pitch[0]==5120 && surface->pitch[4]==5120 &&
             surface->offset[0]==0 && surface->offset[4]==0x708000u &&
             surface->color_span==1280u*720u*4u && surface->depth_span==1280u*720u*4u &&
-            point_scopes==1 && point_ranges[0].count==4 &&
+            point_scopes==1 && point_ranges[0].count==(draw_mode==5?8u:4u) &&
             point_ranges[0].first==4u*rsx_draw_prefix_->committed;
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
@@ -857,7 +864,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
                                         first,count,sources[scope].attrs,fp};
                 ++rsx_point_bridge_->renderer_calls;
-                const auto renderer=draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
+                const auto renderer=draw_mode==5?prefix_triangles_renderer_:draw_mode==3?prefix_loop_renderer_:draw_mode==4?prefix_strip_renderer_:
                     draw_mode==2?prefix_line_renderer_:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
                     rsx_point_bridge_->renderer_refused=true;return reject(0,0x1814,0);
@@ -1479,11 +1486,16 @@ void Lv2Process::finish_pair_flag_wait(std::size_t index,Ppu& main,Memory& mem,s
     p.gpr[3]=signed_result(status);
     q.flag_waits[index].reset();
 }
-bool Lv2Process::advance_pair_flag_deadline(Ppu& main,Memory& mem) noexcept {
+bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     auto& q=*thread_pair_;
     std::optional<std::uint64_t> next;
     for(const auto& w:q.flag_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
-    if(!next){++q.flag_stats.deadlocks;return false;}
+    for(const auto& w:q.mutex_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
+    if(!next){
+        if(q.flag_waits[0] || q.flag_waits[1])++q.flag_stats.deadlocks;
+        if(q.mutex_waits[0] || q.mutex_waits[1])++q.mutex_stats.deadlocks;
+        return false;
+    }
     if(*next<clock_us_)return false;
     std::array<std::uint64_t,2> actual{};
     // Validate every simultaneously due publication before changing clock,
@@ -1496,12 +1508,25 @@ bool Lv2Process::advance_pair_flag_deadline(Ppu& main,Memory& mem) noexcept {
         if(f==flags.end())return false;
         actual[i]=f->pattern;
     }
+    for(std::size_t i=0;i<q.mutex_waits.size();++i){
+        const auto& w=q.mutex_waits[i];
+        if(w && w->deadline==next && !validate_pair_mutex_wait(i,main,mem))return false;
+    }
     clock_us_=*next;
     for(std::size_t i=0;i<q.flag_waits.size();++i){
         const auto& w=q.flag_waits[i];
         if(w && w->deadline==next){
             finish_pair_flag_wait(i,main,mem,actual[i],0x8001000b);
             ++q.flag_stats.timeouts;++event_flag_stats_.timeouts;
+        }
+    }
+    for(std::size_t i=0;i<q.mutex_waits.size();++i){
+        const auto& w=q.mutex_waits[i];
+        if(w && w->deadline==next){
+            auto& p=i?q.worker:main;
+            mem.write(w->control+4,4,0); // remove only the real sleeping waiter
+            p.gpr[3]=signed_result(0x8001000b);
+            q.mutex_waits[i].reset();++q.mutex_stats.timeouts;
         }
     }
     return true;
@@ -1586,6 +1611,142 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
     }
     return Stop::unhandled_syscall;
 }
+Stop Lv2Process::capture_tty(Ppu& p,Memory& memory) noexcept {
+    const auto channel=p.gpr[3],src=p.gpr[4],n=p.gpr[5],out=p.gpr[6];
+    if(channel>15 || n>UINT32_MAX){p.gpr[3]=signed_result(invalid);return Stop::running;}
+    if(!memory.valid_output(out,4) || (n && memory.data_prefix(src,n,false)!=n)){
+        p.gpr[3]=signed_result(bad_ptr);return Stop::running;
+    }
+    if(n>tty_capacity()-tty_size_)return Stop::model_limit;
+    // Read all original bytes before writing *written, even when it aliases
+    // src. No host terminal, file, format-string use or partial append.
+    const auto count=static_cast<std::size_t>(n);
+    auto* const capture=tty_large_capture_?tty_large_capture_.get():tty_capture_.data();
+    for(std::size_t i=0;i<count;++i)
+        capture[tty_size_+i]={static_cast<std::uint8_t>(channel),static_cast<std::uint8_t>(memory.read(src+i,1))};
+    memory.write(out,4,n);tty_size_+=count;p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::query_or_allocate_memory(std::uint64_t n,Ppu& p,Memory& memory) noexcept {
+    if(n==352){
+        const auto out=p.gpr[3];
+        if((out&3) || memory.data_prefix(out,8,true)!=8)return Stop::memory;
+        const auto size=memory.user_memory_size();
+        memory.write(out,4,size.total);memory.write(out+4,4,size.available);p.gpr[3]=0;return Stop::running;
+    }
+    if(n!=348)return Stop::unhandled_syscall;
+    const auto size=p.gpr[3],flags=p.gpr[4],out=p.gpr[5];
+    const std::uint32_t alignment=flags==0x200?0x10000:((flags==0x400 || flags==0)?0x100000:0);
+    std::uint32_t rc=0;
+    if(!size)rc=bad_align;
+    else if(!alignment)rc=invalid;
+    else if(size%alignment)rc=bad_align;
+    else if(!memory.valid_output(out,4))rc=bad_ptr;
+    else if(const auto addr=memory.allocate_pages(size,alignment))memory.write(out,4,addr);
+    else rc=no_mem;
+    p.gpr[3]=signed_result(rc);return Stop::running;
+}
+// A live mutex's guest words must match its registered process object and
+// the admitted pending context. Never wake on an invented/copied queue ID.
+bool Lv2Process::validate_pair_mutex_wait(std::size_t index,const Ppu& main,const Memory& mem) const noexcept {
+    const auto& q=*thread_pair_;
+    const auto& opt=q.mutex_waits[index];
+    if(!opt)return false;
+    const auto& w=*opt;const auto& cpu=index?q.worker:main;
+    if(cpu.pc!=w.pc || cpu.gpr[3]!=w.control || cpu.gpr[4]!=w.timeout ||
+       (index && q.child!=PpuThreadPair::Child::runnable) ||
+       mem.data_prefix(w.control,24,true)!=24 || mem.data_prefix(w.control,24,false)!=24)return false;
+    const auto queues=lwmutex_queues();const auto live=std::find_if(queues.begin(),queues.end(),[&](const auto& x){
+        return x.control==w.control && x.id==w.queue_id;
+    });
+    if(live==queues.end() || mem.read(w.control+16,4)!=live->id || mem.read(w.control+8,4)!=live->attribute ||
+       mem.read(w.control,4)!=w.owner || mem.read(w.control+4,4)!=1)return false;
+    return !mem.read(w.control+12,4) || (live->attribute&0x10)!=0;
+}
+bool Lv2Process::pair_mutex_lifecycle_safe(const Memory& mem,bool worker_exit) const noexcept {
+    const auto& q=*thread_pair_;
+    constexpr std::uint32_t free_owner=UINT32_MAX;
+    for(const auto& live:lwmutex_queues()){
+        const auto obj=live.control;
+        if(mem.data_prefix(obj,24,true)!=24 || mem.data_prefix(obj,24,false)!=24 ||
+           mem.read(obj+16,4)!=live.id || mem.read(obj+8,4)!=live.attribute)return false;
+        const auto owner=mem.read(obj,4),waiters=mem.read(obj+4,4),depth=mem.read(obj+12,4);
+        if(owner!=free_owner && owner!=main_thread_id && owner!=pair_worker_id)return false;
+        if(depth && (owner==free_owner || !(live.attribute&0x10)))return false;
+        std::uint32_t pending=0;
+        for(const auto& w:q.mutex_waits)if(w && w->control==obj)++pending;
+        if(waiters!=pending)return false;
+        if(worker_exit){
+            if(owner==pair_worker_id || (pending && owner==pair_worker_id))return false;
+            // Stack/TLS-backed mutex objects cannot outlive this child.
+            const auto a=std::uint64_t{obj};
+            if(a>=Memory::worker_stack_begin && a<std::uint64_t{Memory::worker_tls_base}+Memory::worker_tls_system+Memory::worker_tls_limit)
+                return false;
+        }else if(owner!=free_owner || waiters || depth)return false;
+    }
+    return true;
+}
+Stop Lv2Process::pair_lwmutex_import(PrxKind op,Ppu& main,Ppu& p,Memory& mem,bool worker) noexcept {
+    auto& q=*thread_pair_;
+    const auto owner_index=worker?std::size_t{1}:std::size_t{0},other=1-owner_index;
+    const std::uint64_t tid=worker?pair_worker_id:main_thread_id;
+    if(q.mutex_waits[owner_index])return Stop::model_limit;
+    if(op==PrxKind::lwmutex_create){
+        const auto before=mutex_count_;const auto outcome=create_lwmutex(p,mem);
+        if(outcome==Stop::running && mutex_count_==before+1)++q.mutex_stats.creates;
+        return outcome;
+    }
+    const auto obj=p.gpr[3];
+    if((obj&7) || mem.data_prefix(obj,24,false)!=24 || mem.data_prefix(obj,24,true)!=24)return Stop::memory;
+    const auto queues=lwmutex_queues();const auto live=std::find_if(queues.begin(),queues.end(),[&](const auto& x){return x.control==obj;});
+    constexpr std::uint32_t free_owner=UINT32_MAX,dead_owner=0xfffffffeu;
+    const auto ret=[&](std::uint32_t rc){p.gpr[3]=signed_result(rc);return Stop::running;};
+    if(live==queues.end()){
+        if(mem.read(obj,4)!=dead_owner)return Stop::model_limit;
+        return ret(op==PrxKind::lwmutex_unlock?0x80010009:invalid);
+    }
+    if(mem.read(obj+16,4)!=live->id || mem.read(obj+8,4)!=live->attribute)return Stop::model_limit;
+    const auto owner=mem.read(obj,4),waiters=mem.read(obj+4,4),depth=mem.read(obj+12,4);
+    const auto& other_wait=q.mutex_waits[other];const bool waiting=other_wait && other_wait->control==obj;
+    const bool recursive=(live->attribute&0x10)!=0;
+    if(waiters!=std::uint64_t{waiting} ||
+       (owner!=free_owner && owner!=main_thread_id &&
+        !(owner==pair_worker_id && q.child==PpuThreadPair::Child::runnable)) ||
+       (depth && (owner==free_owner || !recursive)) ||
+       (waiting && (owner!=other_wait->owner || owner!=tid)))return Stop::model_limit;
+    if(op==PrxKind::lwmutex_destroy){
+        if(owner!=free_owner || waiters)return ret(0x8001000a);
+        const auto idx=static_cast<std::size_t>(live-queues.begin());
+        mem.write(obj,4,dead_owner);mutexes_[idx]=mutexes_[--mutex_count_];mutexes_[mutex_count_]={};
+        ++q.mutex_stats.destroys;return ret(0);
+    }
+    if(op==PrxKind::lwmutex_lock){
+        if(owner==free_owner){mem.write(obj,4,tid);++q.mutex_stats.locks;return ret(0);}
+        if(owner==tid){
+            if(!recursive){++q.mutex_stats.owner_errors;return ret(0x80010008);}
+            if(depth==UINT32_MAX)return ret(0x80010011);
+            mem.write(obj+12,4,depth+1);++q.mutex_stats.locks;return ret(0);
+        }
+        const auto timeout=p.gpr[4];
+        if(waiters || timeout>event_timeout_limit_us || timeout>UINT64_MAX-clock_us_)return Stop::model_limit;
+        q.mutex_waits[owner_index]=PpuThreadPair::MutexWait{obj,live->id,owner,p.pc,timeout,
+            timeout?std::optional<std::uint64_t>{clock_us_+timeout}:std::nullopt};
+        mem.write(obj+4,4,1);++q.mutex_stats.enqueued;
+        return Stop::running; // leave genuine lock request pending
+    }
+    if(op!=PrxKind::lwmutex_unlock)return Stop::unhandled_import;
+    if(owner!=tid){++q.mutex_stats.owner_errors;return ret(0x80010009);}
+    if(depth){mem.write(obj+12,4,depth-1);++q.mutex_stats.unlocks;return ret(0);}
+    if(waiting){
+        if(!validate_pair_mutex_wait(other,main,mem))return Stop::model_limit;
+        const auto next_tid=worker?main_thread_id:pair_worker_id;
+        // The entire high-level import is atomic in this single instruction
+        // scheduler. No observable transitional reservation or host mutex.
+        mem.write(obj,8,(next_tid<<32));
+        (worker?main:q.worker).gpr[3]=0;q.mutex_waits[other].reset();
+        ++q.mutex_stats.transfers;++q.mutex_stats.locks;
+    }else mem.write(obj,4,free_owner);
+    ++q.mutex_stats.unlocks;return ret(0);
+}
 // Explicitly bounded production profile. The scheduler retires a single
 // instruction from each runnable context, then handles its synchronous trap.
 // One worker, fixed joinable stack/priority class, no host threads or clock.
@@ -1619,10 +1780,10 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         return true;
     };
     while(retired<budget){
-        const bool main_runnable=!q.main_wait && !q.flag_waits[0];
-        const bool worker_runnable=q.child==Child::runnable && !q.flag_waits[1];
+        const bool main_runnable=!q.main_wait && !q.flag_waits[0] && !q.mutex_waits[0];
+        const bool worker_runnable=q.child==Child::runnable && !q.flag_waits[1] && !q.mutex_waits[1];
         if(!main_runnable && !worker_runnable){
-            if(q.event_queues && advance_pair_flag_deadline(main,mem))continue;
+            if(q.event_queues && advance_pair_deadline(main,mem))continue;
             return *(terminal_=Lv2Result{{Stop::model_limit,retired,main.pc,0}});
         }
         const bool worker=worker_runnable && (!main_runnable || q.choose_worker);
@@ -1668,20 +1829,44 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                     return fail(Stop::model_limit);
                 q.worker=Ppu{};q.worker.pc=pc;q.worker.gpr[1]=Memory::worker_stack_end-0x70;
                 q.worker.gpr[2]=toc;q.worker.gpr[3]=arg;q.worker.gpr[13]=Memory::worker_tls_tp;
+                q.worker_priority=static_cast<std::uint32_t>(prio);
                 q.child=Child::runnable;mem.write(out,8,pair_worker_id);p.gpr[3]=0;++q.stats.creates;
                 continue;
             }
-            // No lock, callback, event, file, timer or device semantics are
-            // silently inherited from the earlier single-context implementation.
+            if(q.sync_services && (imp->kind()==PrxKind::clock || (!worker && (imp->kind()==PrxKind::on_exitspawn || imp->kind()==PrxKind::on_Exitspawn)))){
+                if(const auto outcome=dispatch_import(imp->kind(),p,mem);outcome!=Stop::running)return fail(outcome);
+                continue;
+            }
+            if(q.sync_services && (imp->kind()==PrxKind::lwmutex_create || imp->kind()==PrxKind::lwmutex_lock ||
+               imp->kind()==PrxKind::lwmutex_unlock || imp->kind()==PrxKind::lwmutex_destroy)){
+                if(const auto outcome=pair_lwmutex_import(imp->kind(),main,p,mem,worker);outcome!=Stop::running)
+                    return fail(outcome);
+                continue;
+            }
+            // No callback, file, timer or device semantics are silently
+            // inherited from the earlier single-context implementation.
             return fail(Stop::unhandled_import);
         }
         const auto n=p.gpr[11];
+        if(q.sync_services && n==48){
+            // Only the admitted live worker's actual requested priority is
+            // known; do not invent a main priority or implement scheduling.
+            if(!worker || p.gpr[3]!=pair_worker_id || q.child!=Child::runnable)return fail(Stop::model_limit,n);
+            if(!mem.valid_output(p.gpr[4],4))return fail(Stop::memory,n);
+            mem.write(p.gpr[4],4,q.worker_priority);p.gpr[3]=0;continue;
+        }
+        if(q.sync_services && (n==348 || n==352 || n==403)){
+            const auto outcome=n==403?capture_tty(p,mem):query_or_allocate_memory(n,p,mem);
+            if(outcome!=Stop::running)return fail(outcome,n);
+            continue;
+        }
         if(q.event_queues && (n==82 || n==83 || n==85 || n==86 || n==87 || n==118 || n==132 || n==139)){
             const auto outcome=pair_flag_syscall(n,main,p,mem,worker);
             if(outcome!=Stop::running)return fail(outcome,n);
             continue;
         }
         if(worker && n==41){
+            if(q.sync_services && !pair_mutex_lifecycle_safe(mem,true))return fail(Stop::model_limit,n);
             q.exit_value=p.gpr[3];q.child=Child::exited;++q.stats.exits;
             if(q.main_wait && !complete_join())return fail(Stop::model_limit,n);
             continue;
@@ -1696,6 +1881,10 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         }
         if(!worker && n==3){
             if(q.child!=Child::reaped)return fail(Stop::model_limit,n);
+            if(q.sync_services){
+                if(!pair_mutex_lifecycle_safe(mem,false))return fail(Stop::model_limit,n);
+                q.mutex_stats.reaped+=mutex_count_;mutex_count_=0;mutexes_.fill({});
+            }
             if(q.event_queues)close_event_flags();
             mem.close_user_pages();
             trap.reason=Stop::guest_exit;
@@ -1852,52 +2041,16 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
-        case 403: { // PSL1GHT sysTtyWrite(s32 channel, const void* src, u32 len, u32* written)
-            const auto channel=ppu.gpr[3], src=ppu.gpr[4], n=ppu.gpr[5], out=ppu.gpr[6];
-            if (channel>15 || n>UINT32_MAX) { ppu.gpr[3]=signed_result(invalid); break; }
-            if (!memory.valid_output(out,4) || (n && memory.data_prefix(src,n,false)!=n)) {
-                ppu.gpr[3]=signed_result(bad_ptr); break;
+        case 403: { // bounded capture, shared by the explicit sync profile
+            if(const auto outcome=capture_tty(ppu,memory);outcome!=Stop::running){
+                trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
             }
-            if (n>tty_capacity()-tty_size_) {
-                trap.reason=Stop::model_limit; terminal_=Lv2Result{trap,number}; return *terminal_;
-            }
-            // Read the original bytes before writing *written, even when it aliases src.
-            // No host terminal, file, format-string use, dynamic allocation or partial append.
-            const auto count=static_cast<std::size_t>(n);
-            auto* const capture=tty_large_capture_?tty_large_capture_.get():tty_capture_.data();
-            for (std::size_t i=0;i<count;++i)
-                capture[tty_size_+i]={static_cast<std::uint8_t>(channel),
-                                           static_cast<std::uint8_t>(memory.read(src+i,1))};
-            memory.write(out,4,n);
-            tty_size_+=count;
-            ppu.gpr[3]=0;
             break;
         }
-        case 348: { // sysMemoryAllocate(size, flags, u32 *out)
-            const auto size = ppu.gpr[3], flags = ppu.gpr[4], out = ppu.gpr[5];
-            const std::uint32_t alignment = flags == 0x200 ? 0x10000 :
-                                            (flags == 0x400 || flags == 0) ? 0x100000 : 0;
-            std::uint32_t rc = 0;
-            if (!size) rc = bad_align;
-            else if (!alignment) rc = invalid;
-            else if (size % alignment) rc = bad_align;
-            else if (!memory.valid_output(out, 4)) rc = bad_ptr;
-            else if (const auto address = memory.allocate_pages(size, alignment)) memory.write(out, 4, address);
-            else rc = no_mem;
-            ppu.gpr[3] = signed_result(rc);
-            break;
-        }
-        case 352: { // sys_memory_get_user_memory_size(sys_memory_info_t *out)
-            const auto out=ppu.gpr[3];
-            if ((out&3) || memory.data_prefix(out,8,true)!=8) {
-                trap.reason=Stop::memory; terminal_=Lv2Result{trap,number}; return *terminal_;
+        case 348: case 352: { // process-private allocation and quota query
+            if(const auto outcome=query_or_allocate_memory(number,ppu,memory);outcome!=Stop::running){
+                trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
             }
-            const auto size=memory.user_memory_size();
-            // The structure contains two BE u32s, with four-byte (not eight-byte)
-            // alignment. Both words are authorized before either is committed.
-            memory.write(out,4,size.total);
-            memory.write(out+4,4,size.available);
-            ppu.gpr[3]=0;
             break;
         }
         case 349: // sysMemoryFree(start_addr): only an exact live start can be released.

@@ -30,9 +30,10 @@ const PrxImport* PrxImports::at_trap(U pc) const noexcept {
 std::size_t PrxImports::known_count(bool cell_thread,bool gcm_first_segment,bool virtual_video,bool display_setup,bool sysutil_registry,bool sysutil_poll,bool flip_waiting,bool flip_append) const noexcept {
     return static_cast<std::size_t>(std::count_if(entries_.begin(), entries_.end(), [cell_thread,gcm_first_segment,virtual_video,display_setup,sysutil_registry,sysutil_poll,flip_waiting,flip_append](const auto& e){return e.kind()!=PrxKind::unsupported || (cell_thread && e.initialize_tls()) || (gcm_first_segment && e.gcm_first_segment()) || (virtual_video && e.virtual_video()) || (display_setup && e.display_setup()) || (sysutil_registry && e.sysutil_registry()) || (sysutil_poll && e.sysutil_poll()) || (flip_waiting && e.flip_waiting()) || (flip_append && e.flip_append());}));
 }
-std::size_t PrxImports::thread_pair_known_count() const noexcept {
-    return static_cast<std::size_t>(std::count_if(entries_.begin(),entries_.end(),[](const auto& e){
-        return e.initialize_tls() || e.kind()==PrxKind::thread_id ||
+std::size_t PrxImports::thread_pair_known_count(bool sync_services) const noexcept {
+    return static_cast<std::size_t>(std::count_if(entries_.begin(),entries_.end(),[sync_services](const auto& e){
+        const auto k=e.kind();
+        return (sync_services && (k==PrxKind::lwmutex_create || k==PrxKind::lwmutex_lock || k==PrxKind::lwmutex_unlock || k==PrxKind::lwmutex_destroy || k==PrxKind::clock || k==PrxKind::on_exitspawn || k==PrxKind::on_Exitspawn)) || e.initialize_tls() || e.kind()==PrxKind::thread_id ||
                (e.library=="sysPrxForUser" && e.nid==0x24a1ea07);
     }));
 }

@@ -44,6 +44,10 @@ int main(int argc,char** argv)try{
     for(;;){
         if(retired>last)throw std::runtime_error("next natural stop changed");
         const auto opcode=static_cast<U>(spu.local.read(spu.pc,4)),op=opcode>>21;
+        if(retired==last){
+            if(spu.pc!=last_pc||opcode!=last_opcode)throw std::runtime_error("next natural boundary changed");
+            break;
+        }
         if(op==0x0c8||op==0x1a9){
             const auto rd=opcode&127u,ra=(opcode>>7)&127u,rb=(opcode>>14)&127u;
             const auto old=spu.gpr;auto oracle=old;
@@ -84,12 +88,10 @@ int main(int argc,char** argv)try{
         }else{
             const auto r=spu.step();
             if(r.reason==Stop::running){++retired;continue;}
-            if(r.reason!=Stop::unsupported||r.retired||r.pc!=last_pc||r.opcode!=last_opcode||retired!=last)
-                throw std::runtime_error("next natural stop changed");
-            break;
+            throw std::runtime_error("unexpected stop before historical boundary");
         }
     }
     std::cout<<"real-state AH="<<ah<<" BISL="<<bisl<<" full-LS=unchanged\n";
-    std::cout<<"stop=unsupported-instruction pc=0x"<<std::hex<<last_pc<<" opcode=0x"<<std::setw(8)<<std::setfill('0')<<last_opcode<<std::dec<<" retired="<<retired<<"\n";
+    std::cout<<"boundary pc=0x"<<std::hex<<last_pc<<" opcode=0x"<<std::setw(8)<<std::setfill('0')<<last_opcode<<std::dec<<" retired="<<retired<<"\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

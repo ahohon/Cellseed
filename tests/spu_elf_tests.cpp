@@ -32,7 +32,7 @@ std::vector<std::uint8_t> image() {
     put(b, data_ph + 16, 4, 0x10); put(b, data_ph + 20, 4, 0x20);
     put(b, data_ph + 24, 4, 6); put(b, data_ph + 28, 4, 16);
 
-    put(b, 0x90, 4, 0x59c14203u); // unsupported DFM marker before e_entry
+    put(b, 0x90, 4, 0x6b814203u); // unsupported DFMA marker before e_entry
     put(b, 0x94, 4, 0x4080'0383u); // il $3,7
     put(b, 0x98, 4, 0x2123u); // stop
     put(b, 0xb0, 4, 0x0102'0304u);

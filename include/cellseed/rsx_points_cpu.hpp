@@ -22,4 +22,8 @@ bool render_rsx_smooth_line_loop(const RsxPointDraw&,std::span<std::uint8_t> col
 // plus incomplete two-vertex suffix; no generalized edge tie policy.
 bool render_rsx_triangle_list(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                               std::span<std::uint8_t> depth_be) noexcept;
+// Optional original TRIANGLE_STRIP host reference: six ordered triangles
+// with observed overlaps resolved by depth LESS; no general strip policy.
+bool render_rsx_triangle_strip(const RsxPointDraw&,std::span<std::uint8_t> color_be,
+                               std::span<std::uint8_t> depth_be) noexcept;
 }

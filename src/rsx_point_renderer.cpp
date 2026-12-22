@@ -42,7 +42,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -53,13 +53,14 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const bool lines=topology==PrivateTopology::stippled_horizontal_lines;
         const bool strip=topology==PrivateTopology::wide_line_strip;
         const bool loop=topology==PrivateTopology::smooth_line_loop;
-        const bool tris=topology==PrivateTopology::triangle_list;
+        const bool tri_strip=topology==PrivateTopology::triangle_strip;
+        const bool tris=topology==PrivateTopology::triangle_list||tri_strip;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
                          s.offset[0]==0&&s.offset[4]==0x708000u&&d.count==(tris?8u:4u)&&
                          (lines?d.first==4&&d.primitive.point_size==bits(1):
                           strip?d.first==8&&d.primitive.point_size==bits(1):
                           loop?d.first==12&&d.primitive.point_size==bits(1):
-                          tris?d.first==16&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
+                          tris?d.first==(tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
         if(strip&&(!large||d.primitive.line_width!=40||d.primitive.line_stipple!=0))return false;
@@ -282,9 +283,10 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             }
             if(loop_samples.size()!=1192)return false;
         }
-        // Narrow original triangle-list scope: two complete triangles
-        // followed by exactly two incomplete suffix vertices. Validate
-        // all eight guest VP outputs, draw only the first six in order.
+        // Narrow original triangle list/strip scopes. The list has two
+        // complete triangles and an incomplete two-vertex suffix; the
+        // strip assembles six alternating-order triangles from all eight.
+        // Validate every guest VP output before private-buffer changes.
         // Bounded geometry uses integer-near centers. No edge tie policy
         // inferred: any sample on a covered boundary is rejected.
         std::vector<Point> triangle_samples;
@@ -293,21 +295,24 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             const int dys[]={0,0,-108,-108,0,0,-108,-108};
             for(unsigned i=0;i<8;++i)
                 if(points[i].x-points[0].x!=dxs[i]||points[i].y-points[0].y!=dys[i])return false;
-            triangle_samples.reserve(13824);
+            const unsigned max_samples=tri_strip?41472u:13824u;
+            triangle_samples.reserve(max_samples);
             const auto edge=[](const Point a,const Point b,int X,int Y){
                 // Doubled pixel-grid coordinates and exact signed area.
                 return (2*b.x-2*a.x)*(Y-2*a.y)-(2*b.y-2*a.y)*(X-2*a.x);
             };
-            for(unsigned i=0;i<6;i+=3){
-                const auto a=points[i],b=points[i+1],c=points[i+2];
-                const int area=-edge(a,b,2*c.x,2*c.y);
-                if(area!=55296)return false;
+            for(unsigned i=0;i<6;i+=tri_strip?1u:3u){
+                const bool odd=tri_strip&&(i&1u);
+                const auto a=points[i+(odd?1u:0u)],b=points[i+(odd?0u:1u)],c=points[i+2];
+                const int signed_area=edge(a,b,2*c.x,2*c.y);
+                const int sign=signed_area<0?-1:1,area=sign*signed_area;
+                if(area!=55296||(!tri_strip&&sign!=-1))return false;
                 for(int y=std::min({a.y,b.y,c.y});y<std::max({a.y,b.y,c.y});++y)
                     for(int x=std::min({a.x,b.x,c.x});x<std::max({a.x,b.x,c.x});++x){
                         const int X=2*x+1,Y=2*y+1;
-                        const int wa=-edge(b,c,X,Y),wb=-edge(c,a,X,Y),wc=-edge(a,b,X,Y);
+                        const int wa=sign*edge(b,c,X,Y),wb=sign*edge(c,a,X,Y),wc=sign*edge(a,b,X,Y);
                         if(wa<0||wb<0||wc<0)continue;
-                        if(!wa||!wb||!wc||wa+wb+wc!=area||triangle_samples.size()>=13824)return false;
+                        if(!wa||!wb||!wc||wa+wb+wc!=area||triangle_samples.size()>=max_samples)return false;
                         std::uint32_t argb=0;
                         for(unsigned shift=0;shift<32;shift+=8){
                             const auto av=(a.argb>>shift)&255u,bv=(b.argb>>shift)&255u,cv=(c.argb>>shift)&255u;
@@ -318,7 +323,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                         triangle_samples.push_back({x,y,argb});
                     }
             }
-            if(triangle_samples.size()!=13824)return false;
+            if(triangle_samples.size()!=max_samples)return false;
         }
         // Every input/profile check has now passed. No operation below
         // allocates, throws or touches real guest memory; caller still owns
@@ -387,5 +392,9 @@ bool render_rsx_smooth_line_loop(const RsxPointDraw& d,std::span<std::uint8_t> c
 bool render_rsx_triangle_list(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                               std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::triangle_list);
+}
+bool render_rsx_triangle_strip(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                               std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::triangle_strip);
 }
 }

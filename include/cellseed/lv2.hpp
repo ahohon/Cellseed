@@ -75,11 +75,11 @@ struct HeadlessFlipState {
     std::array<std::uint8_t,64*64*4> front_pixels{};
     std::uint64_t submitted=0,completed=0;
 };
-// Separate host-only incremental puller: at most four fully validated
+// Separate host-only incremental puller: at most five fully validated
 // draw scopes, each with its own atomic A/Z and GET/REF commit.
 struct RsxDrawPrefixState {
     std::uint32_t committed=0;
-    std::array<std::uint32_t,4> end{},mode{};
+    std::array<std::uint32_t,5> end{},mode{};
 };
 struct FlipAppendState {
     std::uint64_t commands=0;
@@ -166,6 +166,9 @@ struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
     std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0,cancels=0;
 };
+struct PpuPairMutexStats {
+    std::uint64_t creates=0,locks=0,unlocks=0,destroys=0,enqueued=0,transfers=0,timeouts=0,deadlocks=0,owner_errors=0,reaped=0;
+};
 struct PpuPairFlagStats {
     std::uint64_t enqueued=0,set_woken=0,cancel_woken=0,timeouts=0,deadlocks=0;
 };
@@ -235,7 +238,7 @@ private:
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
-    RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr,prefix_loop_renderer_=nullptr;
+    RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr,prefix_loop_renderer_=nullptr,prefix_triangles_renderer_=nullptr;
     std::optional<RsxDrawPrefixState> rsx_draw_prefix_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
@@ -277,8 +280,9 @@ private:
         Ppu worker{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::uint64_t join_out=0,exit_value=0;
+        std::uint32_t worker_priority=0;
         bool main_wait=false,choose_worker=false,initialized=false;
-        bool event_queues=false;
+        bool event_queues=false,sync_services=false;
         struct FlagWait {
             std::uint64_t id,mask,out,pc,timeout;
             std::uint32_t mode;
@@ -288,6 +292,12 @@ private:
         // by a real set/cancel/finite virtual deadline in the same process.
         std::array<std::optional<FlagWait>,2> flag_waits{};
         PpuPairFlagStats flag_stats{};
+        struct MutexWait {
+            std::uint64_t control,queue_id,owner,pc,timeout;
+            std::optional<std::uint64_t> deadline;
+        };
+        std::array<std::optional<MutexWait>,2> mutex_waits{};
+        PpuPairMutexStats mutex_stats{};
         PpuThreadPairStats stats{};
     };
     static constexpr std::uint64_t pair_worker_id=0x1000002;
@@ -297,7 +307,12 @@ private:
     [[nodiscard]] Stop pair_flag_syscall(std::uint64_t,Ppu&,Ppu&,Memory&,bool) noexcept;
     [[nodiscard]] bool validate_pair_flag_wait(std::size_t,const Ppu&,const Memory&) const noexcept;
     void finish_pair_flag_wait(std::size_t,Ppu&,Memory&,std::uint64_t,std::uint32_t) noexcept;
-    [[nodiscard]] bool advance_pair_flag_deadline(Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool advance_pair_deadline(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop capture_tty(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop query_or_allocate_memory(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop pair_lwmutex_import(PrxKind,Ppu&,Ppu&,Memory&,bool) noexcept;
+    [[nodiscard]] bool validate_pair_mutex_wait(std::size_t,const Ppu&,const Memory&) const noexcept;
+    [[nodiscard]] bool pair_mutex_lifecycle_safe(const Memory&,bool) const noexcept;
     std::optional<CellTls> tls_;
     bool tls_ready_=false;
     std::optional<Lv2Result> terminal_;
@@ -315,6 +330,16 @@ public:
         if(!enable_thread_pair())return false;
         thread_pair_->event_queues=true;return true;
     }
+    [[nodiscard]] bool enable_thread_pair_sync() noexcept {
+        if(!enable_thread_pair_events())return false;
+        thread_pair_->sync_services=true;return true;
+    }
+    [[nodiscard]] const PpuPairMutexStats* thread_pair_mutex_stats() const noexcept {
+        return thread_pair_&&thread_pair_->sync_services?&thread_pair_->mutex_stats:nullptr;
+    }
+    [[nodiscard]] std::size_t thread_pair_mutex_waiters() const noexcept {
+        return thread_pair_?std::size_t{bool(thread_pair_->mutex_waits[0])}+std::size_t{bool(thread_pair_->mutex_waits[1])}:0;
+    }
     [[nodiscard]] const PpuPairFlagStats* thread_pair_flag_stats() const noexcept {
         return thread_pair_&&thread_pair_->event_queues?&thread_pair_->flag_stats:nullptr;
     }
@@ -329,7 +354,7 @@ public:
                                 thread_pair_->child==PpuThreadPair::Child::exited);
     }
     [[nodiscard]] bool thread_pair_main_waiting() const noexcept {
-        return thread_pair_ && (thread_pair_->main_wait || thread_pair_->flag_waits[0]);
+        return thread_pair_ && (thread_pair_->main_wait || thread_pair_->flag_waits[0] || thread_pair_->mutex_waits[0]);
     }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
@@ -445,10 +470,10 @@ public:
     [[nodiscard]] bool latch_headless_flip(Memory&) noexcept;
     [[nodiscard]] const auto& headless_flip() const noexcept {return headless_flip_;}
     // Separate profile for independently validated original-sized POINTS,
-    // stippled LINES, optional wide LINE_STRIP and smooth LINE_LOOP. No headless flip.
-    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines,RsxPointRenderer strip=nullptr,RsxPointRenderer loop=nullptr) noexcept {
-        if(!points || !lines || (loop && !strip) || !enable_rsx_point_bridge(points))return false;
-        prefix_line_renderer_=lines;prefix_strip_renderer_=strip;prefix_loop_renderer_=loop;rsx_draw_prefix_.emplace();return true;
+    // stippled LINES, optional wide LINE_STRIP, smooth LINE_LOOP and TRIANGLES. No headless flip.
+    bool enable_rsx_draw_prefix(RsxPointRenderer points,RsxPointRenderer lines,RsxPointRenderer strip=nullptr,RsxPointRenderer loop=nullptr,RsxPointRenderer triangles=nullptr) noexcept {
+        if(!points || !lines || (loop && !strip) || (triangles && !loop) || !enable_rsx_point_bridge(points))return false;
+        prefix_line_renderer_=lines;prefix_strip_renderer_=strip;prefix_loop_renderer_=loop;prefix_triangles_renderer_=triangles;rsx_draw_prefix_.emplace();return true;
     }
     [[nodiscard]] const auto& rsx_draw_prefix() const noexcept {return rsx_draw_prefix_;}
     [[nodiscard]] const auto& rsx_point_bridge() const noexcept {return rsx_point_bridge_;}

@@ -40,10 +40,10 @@ int main(){
             execute(s,enc(0x05b,d,76,b));
             for(unsigned i=0;i<4;++i)CHECK(s.gpr[d][i]==scalar(a[i],other[i]%64));
         }
-    // A different quadword register shift and double floating multiply remain unsupported.
-    for(unsigned code:{0x1dbu,0x2ceu}){
+    // A different quadword register shift and double floating multiply-add remain unsupported.
+    for(unsigned code:{0x1dbu,0x35cu}){
         const auto w=enc(code,3,3,5);const auto regs=s.gpr;s.pc=0;s.local.write(0,4,w);auto r=s.step();
         CHECK(r.reason==Stop::unsupported && !r.retired && r.opcode==w && s.pc==0 && s.gpr==regs);
     }
-    std::cout<<"SHL per-lane counts/aliases; SHLQBII all 128 source bits and I7 encodings; DFM remains unsupported\n";
+    std::cout<<"SHL per-lane counts/aliases; SHLQBII all 128 source bits and I7 encodings; DFMA remains unsupported\n";
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.48
+
+- Fifth original TRIANGLES draw commits: 17,267 lit pixels, next TRIANGLE_STRIP; no frame or flip.
+- Separate actual TRIANGLE_STRIP exact reference: 32,256 lit pixels, independent color/depth.
+- Bounded owner-aware lwmutex in the one-worker PPU pair; 14 owned scenarios and 7,553 direct checks. Original public event-flag homebrew now actually creates and executes a worker, producing 1,881/2,790 exact bytes, then stops at nested create.
+- Bounded DFM normal/zero and overflow; 23,576 exact full-state vectors, real FPU natural stop at 68.
+- Integrated Linux Release, seven Vulkan/CPU references, 340/340 Linux QA, Windows x64 cross-build and deterministic archive verification passed. Separate targeted ASan/UBSan passed; integrated sanitizer and native Windows QA underway.
+
 ## 0.47
 
 - Fourth actual original LINE_LOOP guest prefix commits; 3,443 lit pixels, next TRIANGLES stops.
