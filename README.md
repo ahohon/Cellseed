@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.42 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.43 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.43
+
+- Two bounded sequential POINTS draws now share transaction-local color and depth. The owned guest retired 1,007 instructions, resolved two imports, committed two draws and exited with code 0; exact 54 colored pixels and 202 clear pixels, equal-depth overlap preserved. Failure in the second draw or padding validation rolls back both draws, clear, state and GET/REF. No flip.
+- A separate private CPU evaluation of the first actual published POINTS scope (1280×720) matches the Vulkan color reference at 921,600/921,600 pixels. Exact CPU depth/stencil oracle, 100 lit pixels. The scoped host rasterization tie convention differs from the public expected PNG; therefore physical PS3 pixel equivalence is not established. The original guest transaction remains unconsumed.
+- Six VMX floating-point extrema/comparison instruction families with Rc variants: 81,920 complete-state checks and exact pinned PSL1GHT raw function self-check, 3,072/3,072 lanes. A corrupted oracle is rejected; raw syscall sentinel is not a GameOS process exit.
+- Bounded private event-flag cancel with no possible sleepers: 15 isolated cases and two CLI cases. The original public event test advances to 1,863/2,790 exact bytes, then stops at unimplemented PPU thread creation after 175,295 instructions. Actual waiters and thread creation are not simulated as successful.
+- Integrated Linux Release and targeted ASan/UBSan (sandbox leak check disabled), 260/260 standalone Linux QA, Windows x64 cross-build and deterministic packaging passed. Native Windows QA and GitHub CI are pending. No game frame or measured gameplay FPS.
+
 ## New in 0.42
 
 - An opt-in POINTS transaction now accepts one bounded draw via a caller-provided renderer. An owned generated PS3 ELF retired 882 instructions, resolved two imports, completed one draw, and exited with code 0. Exactly 36 of 256 guest color pixels were drawn, 220 retained the clear color, and every depth/stencil and row-padding byte matched the independent expectation. The hardened test covers 17,767 assertions; a rejected transaction leaves guest memory and FIFO state unchanged.
 - The independent owned-input CPU and Vulkan diagnostics match all 256 target pixels and the full 921,600-pixel host reference surface. This is not a game frame or a completed flip. The default CLI installs no point renderer; the original external graphics ELF still explicitly stops at the first draw with its guest framebuffer unchanged.
 - Eleven VMX layout/shift operations: 45,056 full-state checks (including reserved and bounded model-limit cases). The pinned upstream PSL1GHT raw vector dot/transpose functions pass 1,024/1,024 and 4,096/4,096 result lanes respectively; corrupted-oracle controls reject. Raw syscall sentinels do not represent GameOS process exits.
 - Isolated private event-flag timed waits advance a deterministic virtual deadline without inventing scheduler wakeups. 25 targeted state checks and three CLI checks passed. The pinned original event-flag ELF produced 1,214 of 2,790 expected TTY bytes exactly after 116,164 instructions and then stopped at cancellation syscall132.
-- Integrated Linux Release regression and targeted ASan/UBSan passed (leak checking disabled in the sandbox). 255/255 standalone Linux QA, Windows x64 cross-build and deterministic package verification passed. Native Windows QA and GitHub CI are pending.
+- Integrated Linux Release and targeted ASan/UBSan, 255/255 Linux and native Windows QA passed. Windows x64 cross-build and deterministic packaging passed. Both GitHub Actions workflows passed at `5095efa`.
 
 ## New in 0.41 (integrates 0.38–0.41)
 

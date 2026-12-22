@@ -161,7 +161,8 @@ void rotate_shift(){
 void rejected(){
     std::mt19937 rng(813);auto p=initial(rng,256);
     // No adjacent encodings or shifted Rc bit alias to supported instructions.
-    for(unsigned xo:{9u,136u,137u,201u,320u,262u,326u,390u,966u,1929u,1411u,901u})run(p,p,word(0,3,5,xo),Stop::unsupported);
+    // 966 is now valid VCMPBFP; 967 is its still-reserved low-bit mutation.
+    for(unsigned xo:{9u,136u,137u,201u,320u,262u,326u,390u,967u,1929u,1411u,901u})run(p,p,word(0,3,5,xo),Stop::unsupported);
 }
 }
 int main(){try{

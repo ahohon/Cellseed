@@ -34,9 +34,11 @@ struct RsxPointDraw {
 
 // Called only after the whole bounded batch has validated. The target spans
 // are independent, private pitched BE bytes, already containing staged
-// clear effects. Return false on unsupported input; the caller discards
+// clear effects and any preceding accepted draw in the same transaction.
+// Return false on unsupported input; the caller discards
 // both buffers and all staged state. True is only allowed after actual
-// renderer execution; caller validates padding then commits valid ranges.
+// renderer execution; caller validates padding after each call and commits
+// valid ranges only after EVERY planned draw accepts.
 // Renderer must not retain spans, throw, access live guest memory, or have
 // external side effects. No renderer is installed by the default CLI.
 using RsxPointRenderer=bool(*)(const RsxPointDraw&,std::span<std::uint8_t>,

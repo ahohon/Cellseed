@@ -23,12 +23,17 @@ bool refuse(const RsxPointDraw& d,std::span<std::uint8_t> color,std::span<std::u
 #ifdef CELLSEED_TEST_POINT_RENDERER
 // Actual renderer execution followed by a deliberate test-only padding
 // corruption; caller must reject, not publish successful-looking pixels.
+bool corrupt_second_padding(const RsxPointDraw& d,std::span<std::uint8_t> color,std::span<std::uint8_t> depth) noexcept {
+    if(!render_rsx_points(d,color,depth))return false;
+    if(d.first==4)depth[64]^=0xff;
+    return true;
+}
 bool corrupt_padding(const RsxPointDraw& d,std::span<std::uint8_t> color,std::span<std::uint8_t> depth) noexcept {
     if(!render_rsx_points(d,color,depth))return false;
     color[64]^=0xff;return true;
 }
 #endif
-void run(const char* path,RsxPointRenderer renderer,bool accepted,unsigned calls,bool missing,bool refused,bool padding=false){
+void run(const char* path,RsxPointRenderer renderer,bool accepted,unsigned calls,bool missing,bool refused,bool padding=false,unsigned draws=1){
     std::ifstream in(path,std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
     Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e);
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[12]=0x100000;
@@ -44,6 +49,12 @@ void run(const char* path,RsxPointRenderer renderer,bool accepted,unsigned calls
                     if((top||bottom)&&(left||right)){
                         expected=top?(left?0xffff0000u:0xff00ff00u):(left?0xff0000ffu:0xffffffffu);
                         z=0;
+                    }
+                    // Second draw overlaps red and white at equal depth;
+                    // LESS preserves both originals. Only new yellow/cyan
+                    // squares fill the otherwise untouched central columns.
+                    if(draws==2 && x>=6 && x<=8 && (top||bottom)){
+                        expected=top?0xffffff00u:0xff00ffffu;z=0;
                     }
                 }
                 CHECK(m.read(0xc0000000+128*y+4*x,4)==expected);
@@ -64,11 +75,11 @@ void run(const char* path,RsxPointRenderer renderer,bool accepted,unsigned calls
     }
     const auto& stats=*proc.rsx_point_bridge();
     CHECK(stats.renderer_calls==calls && stats.renderer_missing==missing && stats.renderer_refused==refused &&
-          stats.committed_draws==(accepted?1u:0u) && stats.padding_refused==padding);
+          stats.committed_draws==(accepted?draws:0u) && stats.padding_refused==padding);
     if(accepted){
         CHECK(seen && r.cpu.reason==Stop::guest_exit && !r.exit_status && proc.rsx_clear_state()->clears==1 &&
               proc.rsx_surface_state()->complete && proc.rsx_primitive_state()->point_size==0x40400000);
-        std::cout<<"owned POINTS guest retired="<<total<<" imports="<<proc.import_calls()<<" accepted_draws=1 exit=0\n";
+        std::cout<<"owned POINTS guest retired="<<total<<" imports="<<proc.import_calls()<<" accepted_draws="<<draws<<" exit=0\n";
     }else{
         CHECK(!seen && r.cpu.reason==Stop::model_limit && proc.rsx_state_reject() &&
               !proc.rsx_clear_state()->clears && !proc.rsx_surface_state()->complete);
@@ -77,7 +88,7 @@ void run(const char* path,RsxPointRenderer renderer,bool accepted,unsigned calls
     }
 }
 int main(int argc,char** argv){
-    CHECK(argc==10);
+    CHECK(argc==15);
     run(argv[1],nullptr,false,0,true,false);
     run(argv[1],refuse,false,1,false,true);
     CHECK(refusal_calls==1);
@@ -85,10 +96,18 @@ int main(int argc,char** argv){
     // valid-looking prior point scope must never call adapter.
     for(int i=2;i<=8;++i)run(argv[i],refuse,false,0,false,false);
     CHECK(refusal_calls==1);
+    // Second scope malformed, flip, or state mutation: no invocation.
+    for(int i=12;i<=14;++i)run(argv[i],refuse,false,0,false,false);
+    CHECK(refusal_calls==1);
+    run(argv[10],nullptr,false,0,true,false);
 #ifdef CELLSEED_TEST_POINT_RENDERER
     run(argv[1],render_rsx_points,true,1,false,false);
     run(argv[9],render_rsx_points,false,1,false,true);
     run(argv[1],corrupt_padding,false,1,false,false,true);
+    run(argv[10],render_rsx_points,true,2,false,false,false,2);
+    run(argv[11],render_rsx_points,false,2,false,true);
+    run(argv[10],corrupt_second_padding,false,2,false,false,true);
+    std::cout<<"owned two POINTS draws: 54 colored pixels, 202 clear; equal-depth overlap preserved, second refusal and padding rollback verified\n";
     std::cout<<"owned POINTS real renderer exact guest commit: 36 point pixels, 220 clear, complete Z/padding verified\n";
 #endif
     std::cout<<"point bridge transactional checks="<<checks<<" refused callbacks="<<refusal_calls<<"\n";

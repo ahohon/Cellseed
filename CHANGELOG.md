@@ -1,11 +1,20 @@
 # Changelog
 
+## 0.43
+
+- Two sequential owned POINTS draws share transactional guest color/depth; exact rollback on later error.
+- Actual first original POINTS scope private CPU vs Vulkan, 921,600 exact color pixels and independent depth oracle; no live original transaction, and no physical-console tie claim.
+- Six VMX FP extrema and compare families, 81,920 complete-state tests and 3,072 exact original raw ELF self-check lanes.
+- Bounded private event flag cancel with zero possible waiters; exact public prefix 1,863/2,790, next blocker thread creation.
+
+- Integrated Linux Release, targeted ASan/UBSan, 260/260 standalone Linux QA, Windows x64 cross-build and archive verification passed. Native Windows QA and GitHub CI pending.
+
 ## 0.42
 
 - First bounded real guest POINTS writeback through an opt-in private renderer callback. Owned ELF commits one draw, 36 exact colored pixels, 220 clear pixels, exact depth/stencil and row padding. 17,767 transactional checks, independent Vulkan pixel agreement; no flip or original/game frame.
 - Eleven VMX layout and shift instructions; 45,056 complete-state checks and genuine PSL1GHT dot and transpose raw ELF self-checks.
 - Isolated deterministic virtual timeouts for private event flags, 25 state and three CLI checks. Original public ELF advances to 1,214 exact bytes, stops on cancellation syscall132.
-- Integrated Linux Release and targeted ASan/UBSan passed, as did 255/255 standalone Linux QA, Windows x64 cross-build and archive verification. Native Windows QA and GitHub CI are pending.
+- Integrated Linux Release, targeted ASan/UBSan, 255/255 Linux and native Windows QA, Windows x64 cross-build and archive verification passed. Both GitHub Actions workflows passed at `5095efa`.
 
 ## 0.41 (integrates 0.38–0.41)
 

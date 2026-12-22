@@ -45,8 +45,14 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                        std::span<std::uint8_t> depth_be) noexcept {
     try {
         const auto& s=d.surface;const auto& r=d.raster;const auto& p=d.parameters;
+        // Narrow second host-reference profile: the published primitives
+        // first scope's exact surface geometry and point-size setup.
+        // Do not change the original owned small-target subpixel guard.
+        const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
+                         s.offset[0]==0&&s.offset[4]==0x708000u&&d.first==0&&d.count==4&&
+                         d.primitive.point_size==bits(5);
         if(!d.count||d.count>4||d.first>0xffffffu||d.count>0x1000000u-d.first||
-           !s.complete||!s.width||!s.height||s.width>64||s.height>64||
+           !s.complete||!s.width||!s.height||(!large&&(s.width>64||s.height>64))||
            s.target!=1||s.window_offset!=0||
            s.shader_window!=(0x1000u|s.height)||s.clip_h!=(s.width<<16)||s.clip_v!=(s.height<<16)||
            !s.format||(*s.format&0xffffu)!=0x148u||
@@ -60,7 +66,7 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
            d.primitive.polygon_smooth.value_or(0)||d.primitive.polygon_stipple.value_or(0))return false;
         for(unsigned i=0;i<5;++i){
             if(s.dma[i]!=0xfeed0000u||!s.offset[i]||!s.pitch[i]||
-               (*s.offset[i]&63u)||(*s.pitch[i]&63u)||*s.pitch[i]>1024||
+               (*s.offset[i]&63u)||(*s.pitch[i]&63u)||*s.pitch[i]>(large?5120u:1024u)||
                *s.offset[i]>=Memory::rsx_local_limit)return false;
             if(i>=1&&i<=3&&(*s.offset[i]||*s.pitch[i]!=64))return false;
         }
@@ -123,8 +129,11 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const float size=f32(*d.primitive.point_size);
         if(size!=1&&size!=3&&size!=5)return false;
         const int radius=(static_cast<int>(size)-1)/2;
-        const std::uint32_t sx=d.clear.scissor_h&0xffffu,sy=d.clear.scissor_v&0xffffu,
-                            sw=d.clear.scissor_h>>16,sh=d.clear.scissor_v>>16;
+        const std::uint32_t sx=d.clear.scissor_h&0xffffu,sy=d.clear.scissor_v&0xffffu;
+        auto sw=d.clear.scissor_h>>16,sh=d.clear.scissor_v>>16;
+        // The observed original initial scissor is the existing scoped
+        // clear-state reference reset (4096x4096), clipped by the surface.
+        if(large&&d.clear.scissor_h==0x10000000u&&d.clear.scissor_v==0x10000000u){sw=s.width;sh=s.height;}
         if(!sw||!sh||sx>=s.width||sy>=s.height||sw>s.width-sx||sh>s.height-sy)return false;
         struct Point{int x,y;std::uint32_t argb;};
         std::array<Point,4> points{};
@@ -143,12 +152,25 @@ bool render_rsx_points(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             const auto x=f32(out[0].bits[0]),y=f32(out[0].bits[1]);
             if(!(x>-1&&x<1&&y>-1&&y<1))return false;
             const double px=double(half_w)*(1+double(x)),py=double(half_h)*(1-double(y));
-            // Reject boundary ties/ambiguous subpixel precision; exact
-            // half-integer centers imply the square covers whole pixels.
-            if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
+            int center_x=0,center_y=0;
+            if(large){
+                // Constrained software reference to the independently
+                // measured llvmpipe 8-subpixel-bit point rasterization.
+                // Integer-centered square ties choose left/top edges:
+                // origin of size5 is rounded center - 3. Do NOT infer
+                // this tie policy for other surfaces, sizes or hardware.
+                const auto ix=std::round(px),iy=std::round(py);
+                if(std::abs(px-ix)>=1.0/512||std::abs(py-iy)>=1.0/512||
+                   !(ix>=3&&ix<=s.width-2&&iy>=3&&iy<=s.height-2))return false;
+                center_x=static_cast<int>(ix)-1;center_y=static_cast<int>(iy)-1;
+            }else{
+                // Preserve exact half-integer owned-fixture centers.
+                if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
+                center_x=static_cast<int>(px);center_y=static_cast<int>(py);
+            }
             unsigned rgba[4]{};
             for(unsigned j=0;j<4;++j)if(!byte_lane(f32(out[1].bits[j]),rgba[j]))return false;
-            points[i]={static_cast<int>(px),static_cast<int>(py),
+            points[i]={center_x,center_y,
                        (rgba[3]<<24)|(rgba[0]<<16)|(rgba[1]<<8)|rgba[2]};
         }
         // Every input/profile check has now passed. No operation below

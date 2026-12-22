@@ -1,0 +1,99 @@
+#include "bridge.hpp"
+#include "cellseed/rsx_points_cpu.hpp"
+#include "cellseed/lv2.hpp"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+using namespace cellseed;
+using Bytes=std::vector<std::uint8_t>;
+namespace {
+Bytes read(const char* path){std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("input open");return {std::istreambuf_iterator<char>(in),{}};}
+std::uint32_t be(const Bytes& b,std::size_t n){return (std::uint32_t(b.at(n))<<24)|(std::uint32_t(b.at(n+1))<<16)|(std::uint32_t(b.at(n+2))<<8)|b.at(n+3);}
+void put(Bytes& b,std::size_t n,std::uint32_t v){for(unsigned i=0;i<4;++i)b.at(n+i)=static_cast<std::uint8_t>(v>>(24-8*i));}
+void write(const char* path,const Bytes& b){std::ofstream out(path,std::ios::binary);if(!out.write(reinterpret_cast<const char*>(b.data()),static_cast<std::streamsize>(b.size())))throw std::runtime_error("output write");}
+void require(bool v){if(!v)throw std::runtime_error("original isolated POINTS state mismatch");}
+}
+int main(int argc,char** argv){
+    try{
+        require(argc==6);
+        const auto fifo=read(argv[1]),frag_bytes=read(argv[2]),verts=read(argv[3]);
+        const std::array<matrix_draw_ref::Window,2> windows={{{0xa8c000,frag_bytes},{0xa8c400,verts}}};
+        const auto observed=matrix_draw_ref::inspect(fifo,windows);
+        require(observed.pending_flip==0&&observed.draws.size()==14);
+        const auto& d=observed.draws[0];
+        require(d.primitive==1&&d.batches.size()==1&&d.batches[0].start==0&&d.batches[0].count==4);
+        std::map<unsigned,std::uint32_t> state;
+        for(auto w:d.deferred_state)state[w.method]=w.value;
+        const auto get=[&](unsigned m){return state.at(m);};
+        RsxRasterState raster;
+        raster.color_mask=get(0x324);raster.mrt_mask=get(0x370);raster.viewport_horizontal=get(0xa00);raster.viewport_vertical=get(0xa04);
+        raster.clip_min=get(0x394);raster.clip_max=get(0x398);raster.clear_color=get(0x1d90);raster.depth_test=get(0xa74);raster.depth_func=get(0xa6c);
+        for(unsigned i=0;i<8;++i)raster.viewport_transform[i]=get(0xa20+i*4);
+        RsxTransformState transform;transform.start=0;
+        require(d.vp_code.size()==80);transform.load=static_cast<unsigned>(d.vp_code.size()/16);
+        for(unsigned i=0;i<5;++i){
+            RsxTransformState::Instruction inst{};
+            for(unsigned j=0;j<4;++j)inst[j]=be(d.vp_code,i*16+j*4);
+            transform.program[i]=inst;
+        }
+        RsxShaderParameters parameters;parameters.input_mask=d.input_mask;parameters.output_mask=d.result_mask;
+        parameters.requested_timeout=d.transform_timeout;parameters.constant_load=d.matrix.first;
+        for(unsigned i=0;i<4;++i){
+            RsxShaderParameters::Constant row{};
+            for(unsigned j=0;j<4;++j)row[j]=d.matrix.words[4*i+j];
+            parameters.constants[d.matrix.first+i]=row;
+        }
+        RsxVertexArrays arrays;
+        arrays.attributes[0]={(d.position.stride<<8)|(d.position.components<<4)|d.position.type,d.position.offset,12,d.position.stride,4,4};
+        arrays.attributes[3]={(d.color.stride<<8)|(d.color.components<<4)|d.color.type,d.color.offset,4,d.color.stride,1,4};
+        RsxFragmentBinding fragment;fragment.address=d.fp_address|1u;fragment.local_offset=d.fp_address;fragment.control=d.fp_control;
+        RsxSurfaceState surface;
+        const unsigned dma[]={0x194,0x18c,0x1b4,0x1b8,0x198},
+            pitch[]={0x20c,0x21c,0x280,0x284,0x22c},off[]={0x210,0x218,0x288,0x28c,0x214};
+        for(unsigned i=0;i<5;++i){surface.dma[i]=get(dma[i]);surface.pitch[i]=get(pitch[i]);surface.offset[i]=get(off[i]);}
+        surface.format=get(0x208);surface.target=get(0x220);surface.clip_h=get(0x200);surface.clip_v=get(0x204);
+        surface.window_offset=get(0x2b8);surface.shader_window=get(0x1d88);
+        surface.width=*surface.clip_h>>16;surface.height=*surface.clip_v>>16;
+        surface.color_span=*surface.pitch[0]*(surface.height-1)+surface.width*4;
+        surface.depth_span=*surface.pitch[4]*(surface.height-1)+surface.width*4;
+        surface.complete=true; // isolated snapshot; live validated by companion GCM
+        require(surface.width==1280&&surface.height==720&&surface.color_span==3686400&&surface.depth_span==3686400);
+        RsxClearState clear; // same scoped reference reset as existing GCM
+        RsxPrimitiveState primitive;primitive.point_size=get(0x1ee0);
+        require(get(0x1d94)==0xf1&&raster.clear_color==0x40404040u);
+        // Original staged clear requests color + depth, no stencil mask;
+        // use known reference initial stencil=0, clear-depth reset 1.
+        Bytes color(surface.color_span),depth(surface.depth_span);
+        std::fill(color.begin(),color.end(),std::uint8_t(64));
+        for(std::size_t i=0;i<depth.size();i+=4)put(depth,i,clear.zstencil);
+        const auto color_initial=color,depth_initial=depth;
+        RsxPointDraw draw{raster,transform,parameters,arrays,fragment,surface,clear,primitive,0,4,{},frag_bytes};
+        auto position=std::span<const std::uint8_t>(verts).subspan(d.position.offset-0xa8c400,3*d.position.stride+12);
+        auto colors=std::span<const std::uint8_t>(verts).subspan(d.color.offset-0xa8c400,3*d.color.stride+4);
+        draw.attributes[0]=position;draw.attributes[3]=colors;
+        require(render_rsx_points(draw,color,depth));
+        const auto good_color=color,good_depth=depth;
+        // Re-run same actual scope at equal depth with different source
+        // colors: original destination must not change.
+        Bytes altered(colors.begin(),colors.end());altered[0]^=255;
+        draw.attributes[3]=altered;
+        require(render_rsx_points(draw,color,depth)&&color==good_color&&depth==good_depth);
+        draw.attributes[3]=colors;
+        // Three rejected large-profile mutations leave private targets
+        // unchanged, including a late invalid point and an ambiguous tie.
+        for(unsigned mode=0;mode<3;++mode){
+            color=color_initial;depth=depth_initial;
+            auto modified_draw=draw;auto bad_position=Bytes(position.begin(),position.end());
+            if(mode==0)primitive.point_size=0x40400000;
+            if(mode==1)clear.scissor_h=0x10010000;
+            if(mode==2){put(bad_position,3*d.position.stride,0x3e051eb8);modified_draw.attributes[0]=bad_position;}
+            require(!render_rsx_points(modified_draw,color,depth)&&color==color_initial&&depth==depth_initial);
+            primitive.point_size=get(0x1ee0);clear=RsxClearState{};
+        }
+        write(argv[4],good_color);write(argv[5],good_depth);
+        std::cout<<"actual published first POINTS CPU private target, 1280x720, 4 source verts, equal-depth witness blocked, 3 unsupported mutations rolled back; no guest GET/flip\n";
+        return 0;
+    } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

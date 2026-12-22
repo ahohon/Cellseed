@@ -63,3 +63,9 @@ $(BUILD)/private-points-cpu: ../tests/rsx_points_cpu_tests.cpp ../src/rsx_point_
 	$(CXX) $(CPPFLAGS) -I../include $(CXXFLAGS) $(COMMON) ../tests/rsx_points_cpu_tests.cpp ../src/rsx_point_renderer.cpp ../vp-mov-reference/vp.cpp $(LDFLAGS) -o "$@"
 test-owned-private-points: $(BUILD)/owned-point-probe $(BUILD)/private-points-cpu
 	python3 -B owned_point_probe.py "$(abspath $(BUILD)/owned-point-probe)" "$(abspath $(BUILD)/private-points-cpu)" "$(GLSLANG)" "$(SPIRV_VAL)"
+
+.PHONY: test-published-private-points
+$(BUILD)/original-point-cpu: original_point_cpu.cpp bridge.hpp $(SRC) ../src/rsx_point_renderer.cpp ../include/cellseed/rsx_points_cpu.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) -I../include $(CXXFLAGS) $(COMMON) original_point_cpu.cpp $(SRC) ../src/rsx_point_renderer.cpp $(LDFLAGS) -o "$@"
+test-published-private-points: test-published $(BUILD)/original-point-cpu $(BUILD)/point-probe
+	python3 -B original_point_cpu.py "$(abspath $(BUILD)/original-point-cpu)" "$(abspath $(BUILD)/point-probe)" "$(GLSLANG)" "$(SPIRV_VAL)" "$(CAPTURE_FIFO)" "$(CAPTURE_FP)" "$(CAPTURE_VERTS)"

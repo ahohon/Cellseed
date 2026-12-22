@@ -266,6 +266,16 @@ constexpr std::uint32_t vmx_fp_arith(std::uint32_t a,std::uint32_t b,std::uint32
     const bool sn=(cmp>=0?na:nb)!=negate;
     return vmx_grid_round(sum,sn,nj);
 }
+// IEEE binary32 numerical ordering from raw encodings. Unordered is
+// independent of host NaN behavior. Signed zeros compare equal.
+constexpr int vmx_fp_compare(std::uint32_t a,std::uint32_t b) {
+    constexpr std::uint32_t sign=0x80000000u,inf=0x7f800000u;
+    const auto ma=a&~sign,mb=b&~sign;
+    if(ma>inf||mb>inf)return 2;
+    if(a==b||(!ma&&!mb))return 0;
+    if((a^b)&sign)return a&sign?-1:1;
+    return a&sign?(ma>mb?-1:1):(ma<mb?-1:1);
+}
 constexpr FpRawResult fp_add(std::uint64_t a,std::uint64_t b,FpFormat fmt,bool subtract) {
     const auto sign=fmt.sign(), inf=fmt.infinity(), quiet=fmt.hidden()/2;
     const auto orig_a=a&~sign,orig_b=b&~sign;
@@ -546,6 +556,37 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                             if(va_xo==41) sum=clamp(sum,INT32_MIN,INT32_MAX);
                             vector_put(vr[rt],i,4,static_cast<std::uint32_t>(sum));
                         }
+                    }
+                } else if(vx==1034||vx==1098||(vx&1023u)==198||(vx&1023u)==454||
+                          (vx&1023u)==710||(vx&1023u)==966) {
+                    const bool extremum=vx==1034||vx==1098;
+                    const auto kind=vx&1023u;
+                    const bool nj=(vscr&0x10000u)!=0;
+                    const auto a=vr[ra],b=vr[rb];
+                    bool all=true,none=true;
+                    for(unsigned i=0;i<16;i+=4){
+                        const auto x=vmx_flush_input(vector_get(a,i,4),nj),y=vmx_flush_input(vector_get(b,i,4),nj);
+                        const auto c=vmx_fp_compare(x,y);
+                        std::uint32_t v;
+                        if(extremum){
+                            // NaN precedence VRA then VRB; no sign/payload change except quieting.
+                            if(c==2)v=((x&0x7fffffffu)>0x7f800000u?x:y)|0x00400000u;
+                            else if(!(x&0x7fffffffu)&&!(y&0x7fffffffu))v=vx==1034?x&y:x|y;
+                            else v=(vx==1034?c>0:c<0)?x:y;
+                        }else if(kind==966){ // Bounds compares x <= y and x >= -y independently.
+                            const auto d=vmx_fp_compare(x,y^0x80000000u);
+                            v=(c==2||c>0?0x80000000u:0u)|(d==2||d<0?0x40000000u:0u);
+                            all&=v==0;
+                        }else{
+                            const bool pred=c!=2&&(kind==198?c==0:kind==454?c>=0:c>0);
+                            v=pred?UINT32_MAX:0u;
+                            all&=pred;none&=!pred;
+                        }
+                        vector_put(vr[rt],i,4,v);
+                    }
+                    if(!extremum&&(vx&1024u)){
+                        const unsigned flags=kind==966?(all?0x20u:0u):all?0x80u:none?0x20u:0u;
+                        cr=(cr&~0xf0u)|flags;
                     }
                 } else if(va_xo==44) { // VSLDOI: concatenate A:B, select 16-byte window.
                     if(vx&1024u)return unsupported;

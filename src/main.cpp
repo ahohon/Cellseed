@@ -118,6 +118,7 @@ int usage() {
               << "       cellseed --lv2-event-flags | --lv2-cell-page-event-flags FILE [budget] (opt-in private flag state; no waits or scheduling)\n"
               << "       cellseed --lv2-event-flags-immediate | --lv2-cell-page-event-flags-immediate FILE [budget] (immediate wait/trywait only)\n"
               << "       cellseed --lv2-event-flags-timed | --lv2-cell-page-event-flags-timed FILE [budget] (isolated finite virtual timeout)\n"
+              << "       cellseed --lv2-event-flags-cancel | --lv2-cell-page-event-flags-cancel FILE [budget] (private cancel, zero queued waiters only)\n"
               << "       cellseed --lv2-rsx-resources FILE [budget] (opt-in device/VRAM only; no GCM context)\n"
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
@@ -302,9 +303,10 @@ int main(int argc, char** argv) {
         const bool display_setup=sysutil_registry || command=="--lv2-cell-page-gcm-display-setup";
         const bool virtual_video=display_setup || command=="--lv2-cell-page-gcm-virtual-video";
         const bool gcm_first_segment=virtual_video || command=="--lv2-cell-page-gcm-first-segment";
-        const bool timed_flags=command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-event-flags-timed";
+        const bool cancel_flags=command=="--lv2-event-flags-cancel" || command=="--lv2-cell-page-event-flags-cancel";
+        const bool timed_flags=cancel_flags || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-event-flags-timed";
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
-        const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed";
+        const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
         const bool default_page=gcm_first_segment || page_event_flags || command=="--lv2-cell-page" || page_ramfs;
         const bool ramfs=command=="--lv2-ramfs" || page_ramfs;
@@ -329,7 +331,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags))throw std::logic_error("event flag profile unavailable");
+                if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
                 if(rsx_primitive_state && !rsx_point_bridge && !process.enable_rsx_primitive_state()) throw std::logic_error("RSX primitive state profile unavailable");
@@ -400,6 +402,7 @@ int main(int argc, char** argv) {
                              <<" sets="<<s.sets<<" clears="<<s.clears<<" reaped="<<s.reaped<<" live="<<process.event_flags().size()<<'\n';
                     if(immediate_flags)std::cout<<"lv2.event_immediate waits="<<s.waits<<" trywaits="<<s.trywaits<<" busy="<<s.trywait_busy<<'\n';
                     if(timed_flags)std::cout<<"lv2.event_timed waits="<<s.timed_waits<<" timeouts="<<s.timeouts<<'\n';
+                    if(cancel_flags)std::cout<<"lv2.event_cancel calls="<<s.cancels<<" woken=0"<<'\n';
                     for(const auto& f:process.event_flags())std::cout<<"lv2.event_flag id=0x"<<std::hex<<f.id<<" pattern=0x"<<f.pattern<<std::dec<<" protocol="<<f.protocol<<" type="<<f.type<<'\n';
                 }
                 print_tty(process.tty());

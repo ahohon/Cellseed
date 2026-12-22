@@ -145,7 +145,7 @@ struct EventFlagState {
 };
 struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
-    std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0;
+    std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0,cancels=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -173,7 +173,7 @@ private:
     std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
     std::size_t mutex_count_=0;
     std::uint32_t mutex_generation_=0; // monotonic guest token; never reuse on destroy
-    bool event_flags_enabled_=false,event_flag_immediate_=false,event_flag_timed_=false;
+    bool event_flags_enabled_=false,event_flag_immediate_=false,event_flag_timed_=false,event_flag_cancel_=false;
     struct PendingFlagWait {std::uint64_t id,pattern,out,pc;};
     std::optional<PendingFlagWait> pending_flag_wait_;
     std::array<EventFlagState,event_flag_limit> event_flags_{};
@@ -252,9 +252,9 @@ public:
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
-    bool enable_event_flags(bool immediate=false,bool timed=false) noexcept {
-        if(main_cpu_ || event_flags_enabled_ || (timed && !immediate))return false;
-        event_flags_enabled_=true;event_flag_immediate_=immediate;event_flag_timed_=timed;return true;
+    bool enable_event_flags(bool immediate=false,bool timed=false,bool cancel=false) noexcept {
+        if(main_cpu_ || event_flags_enabled_ || (timed && !immediate) || (cancel && !timed))return false;
+        event_flags_enabled_=true;event_flag_immediate_=immediate;event_flag_timed_=timed;event_flag_cancel_=cancel;return true;
     }
     [[nodiscard]] const EventFlagStats& event_flag_stats() const noexcept {return event_flag_stats_;}
     [[nodiscard]] std::span<const EventFlagState> event_flags() const noexcept {
