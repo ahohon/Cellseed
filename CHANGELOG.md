@@ -5,7 +5,7 @@
 - Bounded transform load/start and vertex-program memory state, without shader execution.
 - Two additional isolated actual-input line topology probes.
 - Exact architectural subset for four VMX estimate operations; hardware-dependent estimates still stop explicitly.
-- Recovery verification: integrated Linux Release, 132/132 Linux QA, targeted ASan/UBSan and six standalone Vulkan diagnostics passed.
+- Recovery verification: integrated Linux Release, 132/132 QA on Linux and native Windows, targeted ASan/UBSan and six standalone Vulkan diagnostics passed. GitHub CI passed both Linux and Windows UCRT64 at release commit `84a75af`.
 
 ## 0.34
 

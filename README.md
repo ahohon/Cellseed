@@ -18,7 +18,7 @@
 - Two additional independently rendered authentic guest-input line scopes (LINES and LINE_STRIP), bringing the standalone Vulkan check to six of 14 draw scopes. Each isolated 1280×720 readback was independently validated and reproduced after recovery. These are not portions of a completed integrated framebuffer.
 - Four VMX estimate instructions support only ISA-guaranteed results; normal hardware-dependent estimates remain explicit transactional model-limit. A separate CPU test suite covers 32,772 states. The original VPU produced 8,093,799 of 11,757,642 reference bytes exactly after 1,581,125,203 guest instructions, then encountered an uncovered VREFP estimate. No fabricated approximation, reference output substitution or successful guest exit.
 
-Release 0.34 passed Linux and native Windows 117/117 QA and both GitHub workflows. 0.35 passed 132/132 Linux QA both before and after the environment reset; integrated Linux Release, targeted ASan/UBSan and all six isolated Vulkan diagnostics passed again. Native Windows 0.35 validation is pending. No commercial game has booted.
+Release 0.34 passed Linux and native Windows 117/117 QA and both GitHub workflows. 0.35 passed 132/132 Linux QA both before and after the environment reset; integrated Linux Release, targeted ASan/UBSan and all six isolated Vulkan diagnostics passed again. Native Windows QA also passed 132/132 cases, and the original guest reproduced the expected transform-state transaction rejection. Both Linux and Windows UCRT64 GitHub Actions passed on release commit `84a75af`. No commercial game has booted.
 
 ## New in 0.34
 
