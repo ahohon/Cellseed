@@ -52,6 +52,43 @@ struct GcmFlipHandlerState {
     std::uint64_t initial_toc=0,registrations=0,unregistrations=0;
     bool operator==(const GcmFlipHandlerState&) const = default;
 };
+
+// Capture-only semantics for one pinned public static1 first publication.
+// The caller supplies independent expected source bytes (not bundled ELF).
+// Validated never means executable: compression/tiling metadata gate remains.
+struct Static1CaptureSource {
+    std::array<std::uint32_t,24> vp_words{};
+    std::array<std::uint8_t,48> fp_bytes{};
+    std::array<std::uint8_t,144> vertex_bytes{};
+};
+enum class Static1CaptureFailure : std::uint8_t { unattempted, none, boundary, metadata, packet, payload, source };
+struct Static1LiveFifoObservation {
+    Static1CaptureFailure failure=Static1CaptureFailure::unattempted;
+    std::uint32_t reject_io=0,reject_method=0,reject_value=0;
+    std::uint32_t guest_put=0,guest_get=0,guest_ref=0;
+    std::uint32_t packets=0,draw_scopes=0,draw_mode=0,draw_first=0,draw_count=0;
+    std::uint32_t color_offset=0,depth_offset=0,fp_offset=0,vertex_offset=0;
+    std::uint32_t begin_io=0,end_io=0,attempted_reference=0;
+    std::array<std::uint32_t,159> fifo{};
+    Static1CaptureSource source;
+    bool validated() const noexcept {return failure==Static1CaptureFailure::none;}
+};
+// Separate opt-in state-only consumer for the first static1 metadata
+// prefix. No renderer state is installed and no attachment is written.
+struct Static1MetadataRegister {
+    std::uint32_t method=0,value=0,writes=0;
+};
+struct Static1MetadataPrefixState {
+    std::array<Static1MetadataRegister,42> registers{};
+    std::uint32_t unique=0,packets=0,writes=0,commits=0;
+    std::uint32_t input_get=0,output_get=0,published_put=0,guest_ref=0;
+    std::uint32_t blocker_io=0,blocker_method=0,blocker_value=0;
+    [[nodiscard]] std::optional<std::uint32_t> value(std::uint32_t method) const noexcept {
+        for(std::uint32_t i=0;i<unique;++i)if(registers[i].method==method)return registers[i].value;
+        return {};
+    }
+};
+
 // A deliberately virtual display configuration, not host monitor state or
 // evidence of a rendered frame. The profile admits only primary output 0.
 struct VirtualVideoState {
@@ -228,6 +265,8 @@ struct EventFlagStats {
     std::uint64_t creates=0,destroys=0,gets=0,sets=0,clears=0,reaped=0;
     std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0,cancels=0;
 };
+struct SemaphoreState {std::uint32_t id,protocol;std::int32_t value,maximum;std::uint64_t name_be;};
+struct PpuSemaphoreStats {std::uint64_t creates=0,destroys=0,gets=0,acquired=0,try_busy=0,posts=0,enqueued=0,woken=0,timeouts=0,deadlocks=0,reaped=0,peak_waiters=0;};
 struct PpuMutexMultiStats {
     std::uint64_t peak_waiters=0,partial_transfers=0,last_owner=0,last_woken=0,last_remaining=0;
 };
@@ -240,6 +279,7 @@ struct PpuPairFlagStats {
 struct PpuSleepStats {
     std::uint64_t enqueued=0,completed=0,immediate=0,last_caller=0,last_seconds=0,last_deadline=0;
 };
+struct PpuSequentialJoinStats {std::uint64_t creates=0,joined=0,retired=0,id=0,exit_value=0;};
 struct PpuJoinableWaveStats {
     std::uint64_t creates=0,joined=0,retired=0,id=0,slot=0,exit_value=0;
 };
@@ -316,6 +356,11 @@ private:
     std::optional<GcmTileInfoState> gcm_tile_info_;
     bool gcm_bind_tile_enabled_=false,gcm_depth_tile_metadata_enabled_=false;
     std::optional<GcmFlipHandlerState> gcm_flip_handler_;
+    std::optional<Static1CaptureSource> static1_capture_expected_;
+    std::optional<Static1LiveFifoObservation> static1_live_fifo_observation_;
+    std::optional<Static1MetadataPrefixState> static1_metadata_prefix_;
+    [[nodiscard]] bool stage_static1_metadata_prefix(Static1MetadataPrefixState&) const noexcept;
+    void inspect_static1_live_fifo(const Memory&,std::uint32_t,std::uint32_t,std::uint32_t) noexcept;
     std::optional<RsxRasterState> rsx_raster_state_;
     std::optional<RsxTransformState> rsx_transform_state_;
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
@@ -377,7 +422,7 @@ private:
             Ppu cpu{};Child state=Child::absent;
             std::size_t parent=0;
             std::uint64_t exit_value=0,tid=0,creator_id=0;
-            bool tls_released=false,detached=false,wave_joinable=false;
+            bool tls_released=false,detached=false,wave_joinable=false,sequential_joinable=false;
             std::uint32_t priority=0;
         };
         std::array<ChildSlot,10> children{};
@@ -385,7 +430,7 @@ private:
         std::array<std::optional<JoinWait>,11> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
-        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false;
+        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false;
         [[nodiscard]] static constexpr std::uint64_t original_id(std::size_t i) noexcept {
             return i?0x1000001ull+i:main_thread_id;
         }
@@ -426,6 +471,11 @@ private:
         PpuPairMutexStats mutex_stats{};
         PpuMutexMultiStats multi_mutex_stats{};
         std::uint64_t mutex_sequence=0;
+        struct SemaphoreWait {std::uint64_t id,pc,timeout,sequence;std::optional<std::uint64_t> deadline;};
+        std::array<std::optional<SemaphoreWait>,11> semaphore_waits{};
+        std::array<SemaphoreState,32> semaphores{};
+        std::size_t semaphore_count=0;std::uint32_t semaphore_generation=0;std::uint64_t semaphore_sequence=0;
+        PpuSemaphoreStats semaphore_stats{};
         struct SleepWait {std::uint64_t pc,seconds,deadline;};
         std::array<std::optional<SleepWait>,11> sleep_waits{};
         PpuSleepStats sleep_stats{};
@@ -433,6 +483,7 @@ private:
         PpuZombieStats zombie_stats{};
         PpuDetachedReuseStats reuse_stats{};
         PpuJoinableWaveStats wave_stats{};
+        PpuSequentialJoinStats sequential_stats{};
         static constexpr std::uint64_t reuse_limit=4;
         PpuThreadPairStats stats{};
         std::optional<PpuCreateProbe> last_create,last_accepted;
@@ -440,6 +491,8 @@ private:
     std::optional<PpuThreadPair> thread_pair_;
     [[nodiscard]] Lv2Result run_thread_pair(Ppu&,Memory&,std::uint64_t);
     [[nodiscard]] Stop initialize_main_tls(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop pair_semaphore_syscall(std::uint64_t,Ppu&,Ppu&,Memory&,std::size_t) noexcept;
+    [[nodiscard]] bool validate_pair_semaphore_wait(std::size_t,const Ppu&) const noexcept;
     [[nodiscard]] Stop pair_flag_syscall(std::uint64_t,Ppu&,Ppu&,Memory&,std::size_t) noexcept;
     [[nodiscard]] bool validate_pair_flag_wait(std::size_t,const Ppu&,const Memory&) const noexcept;
     void finish_pair_flag_wait(std::size_t,Ppu&,Memory&,std::uint64_t,std::uint32_t) noexcept;
@@ -527,6 +580,34 @@ public:
     [[nodiscard]] bool enable_thread_multi_mutex() noexcept {
         if(!enable_thread_joinable_wave())return false;
         thread_pair_->multi_mutex=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_semaphores() noexcept {
+        if(!enable_thread_multi_mutex())return false;
+        thread_pair_->semaphore_enabled=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_semaphore_reuse() noexcept {
+        if(!enable_thread_semaphores())return false;
+        thread_pair_->sequential_reuse=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_semaphore_detached() noexcept {
+        if(!enable_thread_semaphore_reuse())return false;
+        thread_pair_->semaphore_detached_first=true;return true;
+    }
+    [[nodiscard]] const PpuSequentialJoinStats* sequential_join_stats() const noexcept {
+        return thread_pair_&&thread_pair_->sequential_reuse?&thread_pair_->sequential_stats:nullptr;
+    }
+    [[nodiscard]] bool sequential_join_live() const noexcept {
+        return thread_pair_&&thread_pair_->sequential_reuse&&thread_pair_->children[0].sequential_joinable&&thread_pair_->live(1);
+    }
+    [[nodiscard]] const PpuSemaphoreStats* semaphore_stats() const noexcept {
+        return thread_pair_&&thread_pair_->semaphore_enabled?&thread_pair_->semaphore_stats:nullptr;
+    }
+    [[nodiscard]] std::span<const SemaphoreState> semaphores() const noexcept {
+        if(!thread_pair_)return {};
+        return {thread_pair_->semaphores.data(),thread_pair_->semaphore_count};
+    }
+    [[nodiscard]] std::size_t semaphore_waiters() const noexcept {
+        std::size_t count=0;if(thread_pair_)for(const auto& w:thread_pair_->semaphore_waits)if(w)++count;return count;
     }
     [[nodiscard]] const PpuMutexMultiStats* thread_pair_multi_mutex_stats() const noexcept {
         return thread_pair_&&thread_pair_->multi_mutex?&thread_pair_->multi_mutex_stats:nullptr;
@@ -622,7 +703,7 @@ public:
         return thread_pair_&&thread_pair_->live(2);
     }
     [[nodiscard]] bool thread_pair_worker_waiting() const noexcept {
-        return thread_pair_&&(thread_pair_->joins[1]||thread_pair_->flag_waits[1]||thread_pair_->mutex_waits[1]||thread_pair_->sleep_waits[1]);
+        return thread_pair_&&(thread_pair_->joins[1]||thread_pair_->flag_waits[1]||thread_pair_->mutex_waits[1]||thread_pair_->sleep_waits[1]||thread_pair_->semaphore_waits[1]);
     }
     [[nodiscard]] const PpuPairMutexStats* thread_pair_mutex_stats() const noexcept {
         return thread_pair_&&thread_pair_->sync_services?&thread_pair_->mutex_stats:nullptr;
@@ -643,7 +724,7 @@ public:
         return thread_pair_ && thread_pair_->live(1);
     }
     [[nodiscard]] bool thread_pair_main_waiting() const noexcept {
-        return thread_pair_ && (thread_pair_->joins[0] || thread_pair_->flag_waits[0] || thread_pair_->mutex_waits[0] || thread_pair_->sleep_waits[0]);
+        return thread_pair_ && (thread_pair_->joins[0] || thread_pair_->flag_waits[0] || thread_pair_->mutex_waits[0] || thread_pair_->sleep_waits[0] || thread_pair_->semaphore_waits[0]);
     }
     static constexpr std::uint32_t guest_pid = 1;
     static constexpr std::uint64_t libc_call_limit=1u<<20, libc_process_limit=64u<<20;
@@ -714,6 +795,17 @@ public:
     }
     // Explicit capture-only profile: depth/stencil compression tag metadata
     // must not coexist with any surface/raster/shader/renderer profile.
+    bool enable_static1_metadata_prefix(const Static1CaptureSource& expected) noexcept {
+        if(!enable_static1_live_fifo_validation(expected))return false;
+        static1_metadata_prefix_.emplace();
+        return true;
+    }
+    bool enable_static1_live_fifo_validation(const Static1CaptureSource& expected) noexcept {
+        if(!enable_gcm_flip_handler())return false;
+        static1_capture_expected_=expected;
+        static1_live_fifo_observation_.emplace();
+        return true;
+    }
     bool enable_gcm_flip_handler() noexcept {
         if(!enable_gcm_depth_tile_metadata())return false;
         gcm_flip_handler_.emplace();return true;
@@ -847,6 +939,8 @@ public:
     [[nodiscard]] const auto& display_setup() const noexcept {return display_setup_;}
     [[nodiscard]] const auto& virtual_video() const noexcept {return virtual_video_;}
     [[nodiscard]] const auto& gcm_flip_handler() const noexcept {return gcm_flip_handler_;}
+    [[nodiscard]] const auto& static1_live_fifo_observation() const noexcept {return static1_live_fifo_observation_;}
+    [[nodiscard]] const auto& static1_metadata_prefix() const noexcept {return static1_metadata_prefix_;}
     [[nodiscard]] const auto& gcm_tile_info() const noexcept {return gcm_tile_info_;}
     [[nodiscard]] const auto& gcm_debug_output() const noexcept {return gcm_debug_output_;}
     [[nodiscard]] const auto& gcm_first_segment() const noexcept {return gcm_first_segment_;}

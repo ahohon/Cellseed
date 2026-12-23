@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.56 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.57 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.57
+
+- Bounded host-owned SPU printf draining with an explicit 1 MiB cumulative cap (prior 8/64/256 KiB sinks remain unchanged). Strict SFH and SFX and a separately opt-in observed SFX carry-LSB-only policy. Original untouched ALU advances to 16,521 output records, 1,048,524 exact bytes against both modern and historical references; strict SFX stops at 11,027 records/696,908 bytes on reserved carry bits. Actual SFX 5,497 instructions, 4,973 reserved-input witnesses. The FPU drain proof covers all 16,490 concrete reference records /1,048,100 bytes; seven missing reference records remain explicitly unverified. No universal reserved-input behaviour or guest exit claim.
+- Explicit bounded semaphore profiles implement validated object count, waiter ordering, post, timeout, real join and safe fresh-ID slot reuse, then first detached worker after two real joins. Original unchanged semaphore test now reproduces 1,841/2,072 reference TTY bytes at 178,454 retired, first actual detached worker pending semaphore wait, next creation refused. Old event-flag output remains exact but actual raw syscall 988 remains unsupported.
+- Static1 original first live FIFO capture independently validates all 45 packets and source VP/FP/vertices, without executing tiles. Separate explicitly enabled metadata prefix advances GET from 0x1000 to 0x1124, 23 state packets /50 writes /42 registers, preserving memory and REF, then refuses actual CLEAR_SURFACE method 0x1d94 while compressed depth remains unsupported. No renderer or publication claim.
+- Separate bounded offscreen reference for the original static1 capture: six VP results (72 words), 4096 exact-half pixels and 921600 logical D24 depth samples; not live RSX. Public expected PNG center comparison retains 32 mismatches of 512 eligible samples (maximum channel delta 1). New FRC and MIN reference instructions from original static4 shader: exact Vulkan probes and 20,520 raw binary32 words per operation, bounded domains only; no full shader or PS3 hardware fidelity claim.
+- Integrated Linux Release and 639/639 portable Linux QA passed; 43 new standalone cases, package tests 5/5, prior original event and experimental two-frame regressions, merged real semaphore/SPU/static1 and Vulkan FRC/MIN/capture proofs. Independently targeted ASan/UBSan passed. Native Windows and automated CI validation are tracked separately.
+
 ## New in 0.56
 
 - Explicit two-frame experimental headless profile: two original FIFO publications, real double-buffer A0/A1, 28 actual draws and 30 FIFO commits; first actual flip releases mapped label and second actual guest semaphore acquire reads zero, then original FLIP id1 and host latch. Actual guest second DONE at 26,878 retired /52 imports, GET0x1ab8. Both 1280x720 front images contain identical 182,663 lit pixels because the original sample repeats the scene, rendered separately. Per-buffer quality taint0x400 persists, verified host-reference prefix10; 178,053,113 independent A/Z/front/quality checks across 8 normal scenarios. Third actual publication is refused. No physical PS3 fidelity or present/FPS claim.
 - Explicit final joinable worker and bounded multiwait lwmutex with actual owner/scheduling and atomic timeout/alias refusals. Original unmodified public event-flag homebrew now reproduces all 2,790/2,790 reference TTY bytes exactly at 251,991 retired; 11 real exits, 2 joins, 4 real detached reaps, five original zombies retained. Natural unsupported raw syscall 988 in the guest exit path remains refused; no fake guest process exit.
 - Explicit negative signaling QNaN policy preserves all prior profiles; 528,794 independent full-state vectors. New separate fixed 256 KiB output sink retains previous 8/64 KiB caps. Original ALU 4,164 calls /262,086 exact bytes, FPU 4,209 calls /262,116 exact bytes against both modern and historical public references, genuine next record capacity refusal, no full guest execution.
 - Real static1 with explicit compressed-depth metadata-only gate progresses through two tile records and actual flip-handler descriptor registration without invocation. Original guest now attempts publication of 636 FIFO bytes (159 words, 45 packets) at 54,125 retired/133 imports; actual VP96/FP48 bytes match original shader containers and six guest vertices/16 matrix constants captured. GET remains 0x1000 and accepted_publications=0 because execution is refused. No tiled-memory render or fake callback.
-- Integrated Linux Release and 596/596 portable Linux QA passed, including 30 new standalone cases; merged original CPU and two-frame graphics proofs and independently focused ASan/UBSan passed. Native Windows and automated CI validation are tracked separately.
+- Integrated Linux Release and 596/596 portable Linux QA passed, including 30 new standalone cases; merged original CPU and two-frame graphics proofs and independently focused ASan/UBSan passed. Native Windows QA 596/596 and all eight diagnostics passed; initial Linux CI passed at `39bfc1a`. The test-harness-only Windows executable-path fix passed native 9 modes/25,366 checks and both GitHub Actions at `3891d2a`.
 
 ## New in 0.55
 

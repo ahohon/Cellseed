@@ -40,3 +40,24 @@ test-vulkan: test $(BUILD)/worker
 	python3 -B test_half_constant.py "$(abspath $(BUILD)/worker)" "$(GLSLANG)" "$(SPIRV_VAL)" $(DEVICE_ARG)
 test-oracle:
 	python3 -B oracle.py "$(RSX_CGC)"
+
+.PHONY: test-frc test-frc-vulkan
+$(BUILD)/frc-raw-vulkan: frc_raw_vulkan.cpp
+	mkdir -p "$(BUILD)"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Wall -Wextra -Wpedantic -Werror $< $(LDFLAGS) $(VULKAN_LIBS) -o "$@"
+test-frc:
+	python3 -B test_frc.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-frc-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_frc.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-frc
+test-vulkan: test-frc-vulkan
+
+.PHONY: test-min test-min-vulkan
+# The FRC raw storage-buffer worker is operation-agnostic: it supplies
+# no arithmetic or inputs, only dispatch and result-byte readback.
+test-min:
+	python3 -B test_min.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-min-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_min.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-min
+test-vulkan: test-min-vulkan

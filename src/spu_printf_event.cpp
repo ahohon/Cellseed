@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cassert>
 #include <new>
+#include <cstring>
 
 namespace cellseed {
 namespace {
@@ -76,6 +77,7 @@ std::string_view name(SpuPrintfEventStatus status) noexcept {
     case SpuPrintfEventStatus::bad_ls_span:return "bad-ls-span";
     case SpuPrintfEventStatus::unsupported_format:return "unsupported-format";
     case SpuPrintfEventStatus::no_capacity:return "no-capacity";
+    case SpuPrintfEventStatus::no_cumulative_capacity:return "no-cumulative-capacity";
     case SpuPrintfEventStatus::record_changed:return "record-changed";
     }
     return "unknown";
@@ -84,8 +86,10 @@ std::string_view name(SpuPrintfEventStatus status) noexcept {
 SpuPrintfEventHost::SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment,
                                        SpuPrintfSinkProfile sink) noexcept
     : spu_(spu),channels_(channels),attachment_(attachment),
-      sink_capacity_(sink==SpuPrintfSinkProfile::extended_256k?max_sink_limit_:
+      sink_capacity_(sink==SpuPrintfSinkProfile::extended_256k||sink==SpuPrintfSinkProfile::drainable_256k_1m?max_sink_limit_:
                      sink==SpuPrintfSinkProfile::extended_64k?medium_sink_limit_:default_sink_limit_),
+      drain_enabled_(sink==SpuPrintfSinkProfile::drainable_256k_1m),
+      cumulative_capacity_(drain_enabled_?max_cumulative_limit_:sink_capacity_),
       output_(new(std::nothrow) std::uint8_t[sink_capacity_]) {
     if(attachment_fields_valid()&&!channels_.printf_event_owner_)
         channels_.printf_event_owner_=this;
@@ -150,6 +154,7 @@ SpuPrintfEventStatus SpuPrintfEventHost::capture_arguments() noexcept {
     // No queue/host/output mutation until all input, ownership, capacity
     // and formatter checks have completed.
     if(*channels_.inbound_capacity()<2||length>sink_capacity_-output_size_)return S::no_capacity;
+    if(length>cumulative_capacity_-produced_size_)return S::no_cumulative_capacity;
 
     // First host action: acknowledge the real ordinary word so DSYNC
     // can finish. No event, output or response yet; all validation
@@ -186,6 +191,7 @@ SpuPrintfEventStatus SpuPrintfEventHost::accept_event() noexcept {
     if(*interrupt!=printf_command)return S::bad_port;
     if(spu_.gpr[1][0]!=argument_+argument_bytes_||!record_unchanged())return S::record_changed;
     if(*channels_.inbound_capacity()<2||stage_size_>sink_capacity_-output_size_)return S::no_capacity;
+    if(stage_size_>cumulative_capacity_-produced_size_)return S::no_cumulative_capacity;
     // Second host action: privileged drain and W1C, then real owned
     // queue enqueue. No automatic consumer or printf result.
     const auto interrupted=channels_.host_read_interrupt_outbound();
@@ -211,12 +217,33 @@ SpuPrintfEventStatus SpuPrintfEventHost::dispatch_event() noexcept {
     if(pending_->data_1!=attachment_.thread_id||pending_->queue_id!=attachment_.queue_id||
        !record_unchanged())return S::record_changed;
     if(stage_size_>sink_capacity_-output_size_||*channels_.inbound_capacity()<1)return S::no_capacity;
+    if(stage_size_>cumulative_capacity_-produced_size_)return S::no_cumulative_capacity;
     // Fixed-capacity copy cannot fail. Handler return is exact produced
     // byte count, not the format length or a guessed success response.
     const auto status=channels_.host_write_inbound(stage_size_);
     assert(status==InboundWriteStatus::accepted);(void)status;
     std::copy_n(stage_.begin(),stage_size_,output_.get()+output_size_);
-    output_size_+=stage_size_;pending_.reset();
+    output_size_+=stage_size_;produced_size_+=stage_size_;pending_.reset();
     return S::dispatched;
+}
+SpuPrintfDrainResult SpuPrintfEventHost::drain_committed(std::span<std::uint8_t> destination) noexcept {
+    using D=SpuPrintfDrainStatus;
+    if(!attachment_valid())return {D::bad_attachment,0};
+    if(!drain_enabled_)return {D::not_enabled,0};
+    if(captured_||pending_)return {D::busy,0};
+    const auto irq=channels_.host_class2_mailbox_state();
+    // Caller may drain only at a completely settled boundary. In particular
+    // the guest must consume the actual return word before any drain.
+    if(channels_.inbound_count()!=0||channels_.outbound_count()!=0||
+       channels_.interrupt_outbound_count()!=0||!irq||irq->status||channels_.fault())
+        return {D::mailbox_state,0};
+    if(!output_size_)return {D::empty,0};
+    if(destination.size()<output_size_)return {D::no_capacity,0};
+    const auto count=output_size_;
+    // memmove provides defined behavior even for a caller-supplied overlap.
+    // No guest address is used; only the trusted explicit span is written.
+    std::memmove(destination.data(),output_.get(),count);
+    output_size_=0; // cumulative produced_size_ is deliberately unchanged
+    return {D::drained,count};
 }
 } // namespace cellseed

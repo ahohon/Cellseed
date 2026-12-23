@@ -139,6 +139,10 @@ public:
     [[nodiscard]] UserMemorySize user_memory_size() const noexcept;
     [[nodiscard]] bool free_pages(std::uint64_t start) noexcept;
     [[nodiscard]] std::size_t size() const { return bytes_.size(); }
+    // Diagnostic comparison of the primary flat byte extent only. SPU
+    // local stores have no mapped auxiliary regions; this compares every
+    // LS byte without exposing raw storage or creating guest access.
+    [[nodiscard]] bool flat_bytes_equal(const Memory& other) const noexcept {return bytes_==other.bytes_;}
     [[nodiscard]] bool covers(std::uint64_t address, std::uint64_t count) const;
     // Instruction fetch uses one range check and fixed-width big-endian assembly.
     [[nodiscard]] bool fetch32(std::uint64_t address, std::uint32_t& word) const noexcept {
@@ -186,12 +190,15 @@ enum class SpuFesdNanProfile {
 // Default refuses reserved upper old-RT carry bits. Experimental
 // compatibility profile uses only the architecturally described LSB.
 enum class SpuAddxCarryProfile { strict_reserved, low_bit_only_experimental };
+// Independent SFX reserved-input compatibility profile; strict by default.
+enum class SpuSfxCarryProfile { strict_reserved, low_bit_only_experimental };
 
 class Spu {
     // Standalone default environment: nearest-even in both slices, clear sticky flags.
     std::array<std::uint32_t,4> fpscr_{};
     SpuFesdNanProfile fesd_nan_profile_=SpuFesdNanProfile::strict;
     SpuAddxCarryProfile addx_carry_profile_=SpuAddxCarryProfile::strict_reserved;
+    SpuSfxCarryProfile sfx_carry_profile_=SpuSfxCarryProfile::strict_reserved;
     friend class MfcChannels;
     [[nodiscard]] Result step_with_channels(MfcChannels* channels);
     [[nodiscard]] Result run_with_channels(std::uint64_t budget, MfcChannels* channels);
@@ -199,6 +206,8 @@ public:
     Spu()=default;
     explicit Spu(SpuFesdNanProfile profile) : fesd_nan_profile_(profile) {}
     explicit Spu(SpuAddxCarryProfile profile) : addx_carry_profile_(profile) {}
+    explicit Spu(SpuSfxCarryProfile profile) : sfx_carry_profile_(profile) {}
+    Spu(SpuAddxCarryProfile addx, SpuSfxCarryProfile sfx) : addx_carry_profile_(addx), sfx_carry_profile_(sfx) {}
     static constexpr std::uint32_t local_size = 256 * 1024;
     using Quad = std::array<std::uint32_t, 4>; // lane 0 is preferred word
     [[nodiscard]] const Quad& floating_status() const noexcept { return fpscr_; }

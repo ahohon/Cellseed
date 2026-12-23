@@ -1,5 +1,7 @@
 #include "cellseed/spu_printf_event.hpp"
 #include <cstdint>
+#include <algorithm>
+#include <vector>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -76,16 +78,17 @@ struct Snapshot {
     std::optional<U> ordinary,interrupt;
     std::optional<Class2MailboxState> m;
     std::string output;
+    unsigned produced,cumulative;
     std::optional<OwnedSpuPrintfEvent> event;
     Snapshot(Fixture& f):regs(f.spu.gpr),flags(f.spu.floating_status()),pc(f.spu.pc),ls(f.spu.local),ram(f.ram),
         in(f.channels.inbound_count()),out(f.channels.outbound_count()),irq(f.channels.interrupt_outbound_count()),
         ordinary(f.channels.host_peek_outbound()),interrupt(f.channels.host_peek_interrupt_outbound()),
-        m(f.channels.host_class2_mailbox_state()),output(bytes(f.host)),event(f.host.pending_event()){}
+        m(f.channels.host_class2_mailbox_state()),output(bytes(f.host)),produced(f.host.produced_bytes()),cumulative(f.host.cumulative_capacity()),event(f.host.pending_event()){}
     void same(Fixture& f){
         REQUIRE(regs==f.spu.gpr&&flags==f.spu.floating_status()&&pc==f.spu.pc&&
                 in==f.channels.inbound_count()&&out==f.channels.outbound_count()&&irq==f.channels.interrupt_outbound_count()&&
                 ordinary==f.channels.host_peek_outbound()&&interrupt==f.channels.host_peek_interrupt_outbound()&&
-                m==f.channels.host_class2_mailbox_state()&&output==bytes(f.host)&&event==f.host.pending_event());
+                m==f.channels.host_class2_mailbox_state()&&output==bytes(f.host)&&produced==f.host.produced_bytes()&&cumulative==f.host.cumulative_capacity()&&event==f.host.pending_event());
         for(unsigned i=0;i<Spu::local_size;i+=4)REQUIRE(ls.read(i,4)==f.spu.local.read(i,4));
         for(unsigned i=0;i<ram.size();i+=4)REQUIRE(ram.read(i,4)==f.ram.read(i,4));
     }
@@ -218,6 +221,105 @@ void bounded_sink_capacity(SpuPrintfSinkProfile profile,unsigned capacity){
     }
     Fixture standard;REQUIRE(standard.host.sink_capacity()==8192);
 }
+void drainable_sink(){
+    using D=SpuPrintfDrainStatus;
+    const auto checked_refusal=[](Fixture& f,std::span<std::uint8_t> dest,D status){
+        auto before=Snapshot(f);
+        const std::vector<std::uint8_t> input(dest.begin(),dest.end());
+        const auto r=f.host.drain_committed(dest);
+        REQUIRE(r.status==status&&!r.count&&std::equal(input.begin(),input.end(),dest.begin()));
+        before.same(f);
+    };
+    {
+        Fixture standard;
+        std::array<std::uint8_t,16> dest{};dest.fill(0xcc);
+        checked_refusal(standard,dest,D::not_enabled);
+        REQUIRE(standard.host.cumulative_capacity()==8192&&standard.host.produced_bytes()==0);
+    }
+    {
+        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        std::vector<std::uint8_t> dest(262144,0xcc);
+        REQUIRE(f.host.attached()&&f.host.sink_capacity()==262144&&f.host.cumulative_capacity()==1048576);
+        checked_refusal(f,dest,D::empty);
+        SpuPrintfEventHost duplicate(f.spu,f.channels,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        REQUIRE(!duplicate.attached());
+        auto prior=Snapshot(f);
+        auto r=duplicate.drain_committed(dest);
+        REQUIRE(r.status==D::bad_attachment&&!r.count&&std::all_of(dest.begin(),dest.end(),[](auto b){return b==0xcc;}));
+        prior.same(f);
+        f.at_capture();checked_refusal(f,dest,D::mailbox_state);
+        f.at_accept();checked_refusal(f,dest,D::busy);
+        REQUIRE(f.host.accept_event()==S::accepted);checked_refusal(f,dest,D::busy);
+        REQUIRE(f.channels.run(100).reason==Stop::channel_wait&&f.host.dispatch_event()==S::dispatched);
+        checked_refusal(f,dest,D::mailbox_state); // return still queued
+        REQUIRE(f.channels.run(100).reason==Stop::signal);
+        const auto want=std::string(bytes(f.host));REQUIRE(!want.empty());
+        checked_refusal(f,std::span(dest).first(want.size()-1),D::no_capacity);
+        auto before=Snapshot(f);r=f.host.drain_committed(dest);
+        REQUIRE(r.status==D::drained&&r.count==want.size()&&f.host.output().empty()&&
+                f.host.produced_bytes()==want.size()&&f.host.cumulative_capacity()==1048576);
+        REQUIRE(std::equal(want.begin(),want.end(),dest.begin())&&std::all_of(dest.begin()+static_cast<std::ptrdiff_t>(want.size()),dest.end(),[](auto b){return b==0xcc;}));
+        // Only committed local sink changed; adjust expected output for
+        // full-state snapshot. Produced cumulative count remains unchanged.
+        before.output.clear();before.same(f);
+        checked_refusal(f,dest,D::empty);
+    }
+    for(bool full:{false,true}){
+        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        std::vector<std::uint8_t> dest(262144,0xcc);
+        unsigned consumed=0;
+        auto drain=[&](){
+            const std::string want(bytes(f.host));
+            REQUIRE(!want.empty()&&f.host.produced_bytes()==consumed+want.size());
+            auto before=Snapshot(f);
+            const auto r=f.host.drain_committed(dest);
+            REQUIRE(r.status==D::drained&&r.count==want.size()&&f.host.output().empty()&&
+                    std::equal(want.begin(),want.end(),dest.begin()));
+            REQUIRE(std::all_of(dest.begin()+r.count,dest.end(),[](auto b){return b==0xcc;}));
+            for(unsigned i=0;i<r.count;++i)REQUIRE(dest[i]==(consumed+i<1048560?'z':'x'));
+            consumed+=r.count;before.output.clear();before.same(f);
+            std::fill(dest.begin(),dest.end(),0xcc);
+        };
+        auto emit=[&](std::string_view text){
+            f.prepare(text);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+            REQUIRE(f.channels.host_set_class2_mailbox_mask(true));
+            REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+            REQUIRE(f.host.accept_event()==S::accepted&&f.channels.run(100).reason==Stop::channel_wait);
+            REQUIRE(f.host.dispatch_event()==S::dispatched&&f.channels.run(100).reason==Stop::signal);
+            REQUIRE(f.spu.gpr[3]==(Q{static_cast<U>(text.size()),0,0,0}));
+            if(f.host.output().size()>=200000)drain();
+        };
+        const std::string line(255,'z');
+        for(unsigned n=0;n<4112;++n)emit(line);
+        REQUIRE(f.host.produced_bytes()==1048560);
+        if(full){emit(std::string(16,'x'));REQUIRE(f.host.produced_bytes()==1048576);}
+        if(!f.host.output().empty())drain();
+        REQUIRE(consumed==(full?1048576u:1048560u)&&f.host.output().empty());
+        f.prepare(std::string(full?1u:17u,'x'));f.at_capture();auto before=Snapshot(f);
+        REQUIRE(f.host.capture_arguments()==S::no_cumulative_capacity);before.same(f);
+        REQUIRE(f.channels.run(1).reason==Stop::channel_wait&&f.host.capture_arguments()==S::no_cumulative_capacity);before.same(f);
+        checked_refusal(f,dest,D::mailbox_state);
+    }
+    // A drainable profile still cannot silently consume output or drain
+    // while the next ordinary word is outstanding at DSYNC.
+    {
+        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        const std::string line(255,'q');std::vector<std::uint8_t> dest(262144,0xcc);
+        for(unsigned n=0;n<1028;++n){
+            f.prepare(line);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+            REQUIRE(f.channels.host_set_class2_mailbox_mask(true)&&f.channels.run(100).reason==Stop::channel_wait);
+            REQUIRE(f.host.accept_event()==S::accepted&&f.channels.run(100).reason==Stop::channel_wait);
+            REQUIRE(f.host.dispatch_event()==S::dispatched&&f.channels.run(100).reason==Stop::signal);
+        }
+        REQUIRE(f.host.output().size()==262140&&f.host.produced_bytes()==262140);
+        f.prepare("xxxxx");f.at_capture();auto before=Snapshot(f);
+        REQUIRE(f.host.capture_arguments()==S::no_capacity);before.same(f);
+        checked_refusal(f,dest,D::mailbox_state);
+    }
+    Memory flat(64), identical=flat;
+    REQUIRE(flat.flat_bytes_equal(identical));identical.write(63,1,1);
+    REQUIRE(!flat.flat_bytes_equal(identical));
+}
 int main(int argc,char** argv)try{
     if(argc==2&&std::string_view(argv[1])=="--extended-sink"){
         bounded_sink_capacity(SpuPrintfSinkProfile::extended_64k,65536);
@@ -227,6 +329,11 @@ int main(int argc,char** argv)try{
     if(argc==2&&std::string_view(argv[1])=="--large-sink"){
         bounded_sink_capacity(SpuPrintfSinkProfile::extended_256k,262144);
         std::cout<<"SPU owned large sink: exact 262144/262144 bytes, atomic refusals before/at cap, default8192 and medium65536 unchanged\n";
+        return 0;
+    }
+    if(argc==2&&std::string_view(argv[1])=="--drainable-sink"){
+        drainable_sink();
+        std::cout<<"SPU owned drain: exact 1048576/1048576 cumulative, full/settled/ownership controls, atomic span/capacity refusals, default caps unchanged\n";
         return 0;
     }
     REQUIRE(argc==1);

@@ -1,4 +1,4 @@
-"""Bounded full-float MOV, MUL, ADD, exact-grid DP3, exact-half literal MOV and texture-unit-zero TEX programs."""
+"""Bounded full-float MOV, MUL, ADD, exact-grid DP3/FRC, multi-register MIN, exact-half literal MOV and texture-unit-zero TEX programs."""
 from dataclasses import dataclass
 import math
 from struct import pack, unpack
@@ -98,6 +98,104 @@ def decode_dp3_instruction(raw, *, end):
     return Dot3Instruction(_swizzle(x),_swizzle(y),mask)
 
 
+@dataclass(frozen=True)
+class FrcInstruction:
+    lanes: tuple
+    write_mask: int
+
+    def execute(self, register):
+        if len(register)!=4:
+            raise Unsupported("incomplete FRC register")
+        def fraction(lane):
+            value=register[lane]
+            if value is None or not math.isfinite(value) or abs(value)>2 or value*256!=int(value*256):
+                raise Unsupported("FRC requires defined finite exact 1/256-grid lanes in [-2,2]")
+            # Integer remainder uses a positive divisor, hence [0,255].
+            # This implements x-floor(x), not truncation, even for negatives.
+            return (int(value*256)%256)/256
+        # Snapshot all read lanes before a masked overlapping destination write.
+        return tuple(fraction(self.lanes[i]) if self.write_mask&(1<<i) else value
+                     for i,value in enumerate(register))
+
+    def glsl_statement(self, name="r0"):
+        active=tuple(i for i in range(4) if self.write_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        src=_swizzle_glsl(tuple(self.lanes[i] for i in active))
+        return f"{name}.{dst}=fract({name}.{src});"
+
+def decode_frc_instruction(raw, *, end):
+    """Canonical full-float unconditional FRC R0.mask, R0.swizzle."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~(15<<9)!=(0x10000000|int(end)) or not mask or
+            x & ~(255<<9)!=0x1c9c0000 or y!=0x0001c800 or z!=0x0001c800):
+        raise Unsupported("expected canonical full-float FRC R0 mask, R0.swizzle")
+    return FrcInstruction(_swizzle(x),mask)
+
+
+@dataclass(frozen=True)
+class MinInstruction:
+    dst: int
+    lhs_reg: int
+    rhs_reg: int
+    lhs: tuple
+    rhs: tuple
+    write_mask: int
+
+    def execute(self, bank):
+        if len(bank)!=4 or any(len(r)!=4 for r in bank):
+            raise Unsupported("incomplete MIN register bank")
+        def normal(reg,lane):
+            value=bank[reg][lane]
+            if value is None or not math.isfinite(value) or _float32(value)!=value or (value!=0 and abs(value)<2**-126):
+                raise Unsupported("MIN requires defined finite-normal binary32 or zero")
+            return value
+        result=[]
+        for i in range(4):
+            if self.write_mask&(1<<i):
+                a,b=normal(self.lhs_reg,self.lhs[i]),normal(self.rhs_reg,self.rhs[i])
+                if a==b==0 and math.copysign(1,a)!=math.copysign(1,b):
+                    raise Unsupported("MIN mixed signed-zero tie outside reference domain")
+                result.append(a if a<=b else b)
+            else:result.append(bank[self.dst][i])
+        # Snapshot all active operands before replacing the destination.
+        return tuple(tuple(result) if j==self.dst else tuple(r) for j,r in enumerate(bank))
+
+    def glsl_statement(self):
+        active=tuple(i for i in range(4) if self.write_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        lhs=_swizzle_glsl(tuple(self.lhs[i] for i in active))
+        rhs=_swizzle_glsl(tuple(self.rhs[i] for i in active))
+        return f"r{self.dst}.{dst}=min(r{self.lhs_reg}.{lhs},r{self.rhs_reg}.{rhs});"
+
+def decode_min_instruction(raw, *, end):
+    """Canonical full-float unconditional MIN; bounded R0..R3 register bank."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~((15<<9)|(3<<1)) != (0x08000000|int(end)) or not mask or
+            x & ~((255<<9)|(3<<2)) != 0x1c9c0000 or
+            y & ~((255<<9)|(3<<2)) != 0 or z!=0x0001c800):
+        raise Unsupported("expected canonical full-float MIN R0..3, two R0..3 swizzled operands")
+    return MinInstruction((w>>1)&3,(x>>2)&3,(y>>2)&3,_swizzle(x),_swizzle(y),mask)
+
+@dataclass(frozen=True)
+class RegisterInputMov:
+    source: str
+    dst: int
+    lanes: tuple
+    write_mask: int
+
+def decode_register_input_mov(raw):
+    """Reuse exact old initial MOV grammar after stripping bounded dst bits."""
+    w,x,y,z=_instruction(raw)
+    dst=(w>>1)&63
+    if dst>3:raise Unsupported("input MOV temp outside bounded bank")
+    # Delegate all unchanged encoding validation to old canonical R0 decoder.
+    stripped=w&~(63<<1)
+    first=pack(">HH",stripped&65535,stripped>>16)+raw[4:]
+    program,mask=_input_mov(first,False)
+    return RegisterInputMov(program.source,dst,program.lanes,mask)
+
 def _input_mov(raw, end):
     if len(raw)!=16: raise Unsupported("supported fragment program: exactly one 16-byte instruction")
     # File words are big endian, with the two 16-bit halves exchanged; not a byte reversal.
@@ -196,6 +294,76 @@ class Dot3Program(Program):
                 f"void main(){{{first}float d=dot(r0.{lhs},r0.{rhs});r0.{dst}={result};target=r0;}}\n")
 
 
+@dataclass(frozen=True)
+class FractionProgram(Program):
+    defined_mask: int
+    operation: FrcInstruction
+
+    def evaluate(self,varying):
+        if len(varying)!=4:raise Unsupported("incomplete varying")
+        register=tuple(varying[s] if self.defined_mask&(1<<i) else None
+                       for i,s in enumerate(self.lanes))
+        return self.operation.execute(register)
+
+    def glsl(self):
+        active=tuple(i for i in range(4) if self.defined_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        src=_swizzle_glsl(tuple(self.lanes[i] for i in active))
+        first=f"vec4 r0={self.source}.{src};" if self.defined_mask==15 else f"vec4 r0;r0.{dst}={self.source}.{src};"
+        return ("#version 450\nlayout(location=0) in vec4 "+self.source+";\n"
+                "layout(location=0) out vec4 target;\n"
+                f"void main(){{{first}{self.operation.glsl_statement()}target=r0;}}\n")
+
+
+@dataclass(frozen=True)
+class MultiMinProgram(Program):
+    initializers: tuple
+    operation: MinInstruction
+    input_lanes: tuple
+
+    def evaluate(self,varying):
+        if len(varying)!=4:raise Unsupported("incomplete varying")
+        bank=[[None]*4 for _ in range(4)]
+        for m in self.initializers:
+            for i in range(4):
+                if m.write_mask&(1<<i):bank[m.dst][i]=varying[m.lanes[i]]
+        return self.operation.execute(bank)[0]
+
+    def glsl(self):
+        first="vec4 r0,r1,r2,r3;"
+        for m in self.initializers:
+            active=tuple(i for i in range(4) if m.write_mask&(1<<i))
+            dst=_swizzle_glsl(active);src=_swizzle_glsl(tuple(m.lanes[i] for i in active))
+            first+=f"r{m.dst}.{dst}={self.source}.{src};"
+        return ("#version 450\nlayout(location=0) in vec4 "+self.source+";\n"
+                "layout(location=0) out vec4 target;\n"
+                f"void main(){{{first}{self.operation.glsl_statement()}target=r0;}}\n")
+
+def _decode_multi_min(local,offset):
+    # At most three input MOVs with distinct destination registers and one
+    # terminal MIN to R0. All MOVs read the same proven COL0 or TEX0 varying.
+    # This is isolated instruction coverage, not arbitrary shader control.
+    moves=[];masks=[0]*4
+    for i in range(4):
+        raw=local[offset+i*16:offset+(i+1)*16]
+        w,_,_,_=_instruction(raw)
+        if (w>>24)&63==8:
+            if len(moves)<2:raise Unsupported("multi-register MIN requires at least two input MOVs")
+            op=decode_min_instruction(raw,end=True)
+            if op.dst!=0:raise Unsupported("terminal fragment output must be R0")
+            for j in range(4):
+                if op.write_mask&(1<<j) and (not masks[op.lhs_reg]&(1<<op.lhs[j]) or not masks[op.rhs_reg]&(1<<op.rhs[j])):
+                    raise Unsupported("MIN reads undefined temporary lane")
+            if masks[0]|op.write_mask!=15:raise Unsupported("MIN leaves undefined R0 output lane")
+            selected=tuple(m.lanes[j] for m in moves for j in range(4) if m.write_mask&(1<<j))
+            return MultiMinProgram(moves[0].source,(),tuple(moves),op,selected)
+        if len(moves)==3:raise Unsupported("MIN prelude exceeds three MOVs")
+        m=decode_register_input_mov(raw)
+        if masks[m.dst] or (moves and moves[0].source!=m.source):raise Unsupported("duplicate temp MOV or mixed varying semantics")
+        masks[m.dst]=m.write_mask;moves.append(m)
+    raise Unsupported("missing terminal MIN")
+
+
 def _exact_half(value):
     """Finite exact binary16 normal or +0 only: no half rounding is inferred."""
     try:
@@ -271,9 +439,22 @@ def _decode_bound_input(local, offset):
         return decode(first)
     if (w>>24)&63==1 and (w>>22)&3==1:
         return decode_half_constant(local[offset:offset+48])
+    # Multi-register path is separately admitted only for MOV prelude,
+    # never as a replacement for existing MOV/MUL/ADD/DP3/FRC paths.
+    if len(local)>=offset+32:
+        second_word,_,_,_=_instruction(local[offset+16:offset+32])
+        if (w>>24)&63==1 and (second_word>>24)&63==1:
+            return _decode_multi_min(local,offset)
     initial, mask = _input_mov(first, False)
     second=local[offset+16:offset+32]
     word,_,_,_=_instruction(second)
+    if (word>>24)&63==0x10:
+        op=decode_frc_instruction(second,end=True)
+        if any(not (mask&(1<<op.lanes[i])) for i in range(4) if op.write_mask&(1<<i)):
+            raise Unsupported("FRC reads a lane not written by input MOV")
+        if mask|op.write_mask!=15:
+            raise Unsupported("FRC leaves an undefined output lane")
+        return FractionProgram(initial.source,initial.lanes,mask,op)
     if (word>>24)&63==5:
         op=decode_dp3_instruction(second,end=True)
         if any(not (mask&(1<<lane)) for lane in op.lhs[:3]+op.rhs[:3]):
@@ -412,8 +593,8 @@ def bind(fifo, local):
         return _texture(state, local, offset)
     p=_decode_bound_input(local, offset)
     # In this pinned compiler's canonical loader output flag bit 0 means no .zw used.
-    mask = p.defined_mask if isinstance(p,(BinaryProgram,Dot3Program,HalfConstantProgram)) else 15
-    selected = tuple(p.lanes[i] for i in range(4) if mask & (1<<i))
+    mask = p.defined_mask if isinstance(p,(BinaryProgram,Dot3Program,FractionProgram,HalfConstantProgram)) else 15
+    selected = p.input_lanes if isinstance(p,MultiMinProgram) else tuple(p.lanes[i] for i in range(4) if mask & (1<<i))
     want=(0x00040b40,int(max(selected)<2)) if p.source=="tex0" else ()
     if words[2:-2]!=want: raise Unsupported("TEX0 coord control absent, contradictory or unsupported")
     return p

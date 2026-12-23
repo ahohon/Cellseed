@@ -1863,6 +1863,96 @@ test-lv2-multi-mutex: $(APP) $(BUILD)/lv2_multi_mutex_tests
 test-public-experimental-two-frame: PREFIX_TWO_FRAME=1
 test-public-experimental-two-frame: test-public-experimental-ideal-smooth-prefix
 
+
+.PHONY: test-spu-printf-drain-065
+test: test-spu-printf-drain-065
+test-spu-printf-drain-065: $(BUILD)/spu_printf_event_053
+	$(BUILD)/spu_printf_event_053 --drainable-sink
+
+$(BUILD)/inspect_public_spu_printf_drain_065: tools/inspect_public_spu_printf_drain_065.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_public_spu_sfh_066: tools/inspect_public_spu_sfh_066.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-sfh-066
+test: test-spu-sfh-066
+test-spu-sfh-066: $(BUILD)/spu_sfh_066
+	$(BUILD)/spu_sfh_066
+$(BUILD)/spu_sfh_066: tests/spu_sfh_066.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+$(BUILD)/inspect_public_spu_sfx_067: tools/inspect_public_spu_sfx_067.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-sfx-067
+test: test-spu-sfx-067
+test-spu-sfx-067: $(BUILD)/spu_sfx_067
+	$(BUILD)/spu_sfx_067
+$(BUILD)/spu_sfx_067: tests/spu_sfx_067.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-public-semaphore test-lv2-semaphore
+test: test-lv2-semaphore
+$(BUILD)/inspect_public_semaphore: tools/inspect_public_semaphore.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-semaphore: $(APP) $(BUILD)/inspect_public_semaphore
+	$(PYTHON) -B tools/verify_public_semaphore.py $(APP) $(BUILD)/inspect_public_semaphore "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+$(BUILD)/lv2_semaphore_tests: tests/lv2_semaphore_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-semaphore: $(APP) $(BUILD)/lv2_semaphore_tests
+	$(PYTHON) -B tests/test_lv2_semaphore.py $(APP) $(BUILD)/lv2_semaphore_tests
+
+
+.PHONY: test-public-semaphore-reuse test-lv2-semaphore-reuse
+test: test-lv2-semaphore-reuse
+$(BUILD)/inspect_public_semaphore_reuse: tools/inspect_public_semaphore_reuse.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-semaphore-reuse: $(APP) $(BUILD)/inspect_public_semaphore_reuse
+	$(PYTHON) -B tools/verify_public_semaphore_reuse.py $(APP) $(BUILD)/inspect_public_semaphore_reuse "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+$(BUILD)/lv2_semaphore_reuse_tests: tests/lv2_semaphore_reuse_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-semaphore-reuse: $(APP) $(BUILD)/lv2_semaphore_reuse_tests
+	$(PYTHON) -B tests/test_lv2_semaphore_reuse.py $(APP) $(BUILD)/lv2_semaphore_reuse_tests
+
+
+$(BUILD)/static1_live_fifo_validation: tests/optional/static1_live_fifo_validation.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-static1-live-fifo-validation
+test-public-static1-live-fifo-validation: $(BUILD)/static1_live_fifo_validation
+	$(PYTHON) tests/optional/static1_live_fifo_validation.py $(BUILD)/static1_live_fifo_validation "$(STATIC1_ELF)"
+
+
+.PHONY: test-public-static1-metadata-prefix
+test-public-static1-metadata-prefix: $(BUILD)/static1_live_fifo_validation
+	$(PYTHON) tests/optional/static1_live_fifo_validation.py $(BUILD)/static1_live_fifo_validation "$(STATIC1_ELF)" --state-prefix
+
+
+$(BUILD)/inspect_public_spu_sfx_068: tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-sfx-carry-068
+test: test-spu-sfx-carry-068
+test-spu-sfx-carry-068: $(BUILD)/spu_sfx_carry_068
+	$(BUILD)/spu_sfx_carry_068
+$(BUILD)/spu_sfx_carry_068: tests/spu_sfx_carry_068.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-public-semaphore-detached test-lv2-semaphore-detached
+test: test-lv2-semaphore-detached
+$(BUILD)/inspect_public_semaphore_detached: tools/inspect_public_semaphore_detached.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-semaphore-detached: $(APP) $(BUILD)/inspect_public_semaphore_detached
+	$(PYTHON) -B tools/verify_public_semaphore_detached.py $(APP) $(BUILD)/inspect_public_semaphore_detached "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+$(BUILD)/lv2_semaphore_detached_tests: tests/lv2_semaphore_detached_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-semaphore-detached: $(APP) $(BUILD)/lv2_semaphore_detached_tests
+	$(PYTHON) -B tests/test_lv2_semaphore_detached.py $(APP) $(BUILD)/lv2_semaphore_detached_tests
+
 .PHONY: test-resolve-test-program
 test: test-resolve-test-program
 test-resolve-test-program:

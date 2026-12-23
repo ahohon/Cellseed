@@ -324,7 +324,10 @@ int main(int argc, char** argv) {
         const bool immediate_flags=timed_flags || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-event-flags-immediate";
         const bool page_event_flags=command=="--lv2-cell-page-event-flags" || command=="--lv2-cell-page-event-flags-immediate" || command=="--lv2-cell-page-event-flags-timed" || command=="--lv2-cell-page-event-flags-cancel";
         const bool event_flags=page_event_flags || immediate_flags || command=="--lv2-event-flags";
-        const bool multi_mutex=command=="--lv2-cell-page-thread-multi-mutex";
+        const bool semaphore_detached=command=="--lv2-cell-page-thread-semaphore-detached";
+        const bool semaphore_reuse=semaphore_detached || command=="--lv2-cell-page-thread-semaphore-reuse";
+        const bool semaphores=semaphore_reuse || command=="--lv2-cell-page-thread-semaphores";
+        const bool multi_mutex=semaphores || command=="--lv2-cell-page-thread-multi-mutex";
         const bool joinable_wave=multi_mutex || command=="--lv2-cell-page-thread-joinable-wave";
         const bool detached_quartet=joinable_wave || command=="--lv2-cell-page-thread-detached-quartet";
         const bool detached_trio=detached_quartet || command=="--lv2-cell-page-thread-detached-trio";
@@ -363,7 +366,7 @@ int main(int argc, char** argv) {
             ppu.gpr[11] = elf.environment;
             if (lv2) {
                 Lv2Process process(elf.tls);
-                if(thread_pair && !(multi_mutex?process.enable_thread_multi_mutex():joinable_wave?process.enable_thread_joinable_wave():detached_quartet?process.enable_thread_detached_quartet():detached_trio?process.enable_thread_detached_trio():detached_pair?process.enable_thread_detached_pair():detached_reuse?process.enable_thread_detached_reuse():zombie_master_exit?process.enable_thread_fifth_sibling_zombies():exit_wrapper?process.enable_thread_fifth_sibling_exit():fifth_sibling_sync?process.enable_thread_fifth_sibling_sync():fourth_sibling_sync?process.enable_thread_fourth_sibling_sync():third_sibling_sync?process.enable_thread_third_sibling_sync():sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
+                if(thread_pair && !(semaphore_detached?process.enable_thread_semaphore_detached():semaphore_reuse?process.enable_thread_semaphore_reuse():semaphores?process.enable_thread_semaphores():multi_mutex?process.enable_thread_multi_mutex():joinable_wave?process.enable_thread_joinable_wave():detached_quartet?process.enable_thread_detached_quartet():detached_trio?process.enable_thread_detached_trio():detached_pair?process.enable_thread_detached_pair():detached_reuse?process.enable_thread_detached_reuse():zombie_master_exit?process.enable_thread_fifth_sibling_zombies():exit_wrapper?process.enable_thread_fifth_sibling_exit():fifth_sibling_sync?process.enable_thread_fifth_sibling_sync():fourth_sibling_sync?process.enable_thread_fourth_sibling_sync():third_sibling_sync?process.enable_thread_third_sibling_sync():sibling_sync?process.enable_thread_sibling_sync():nested_sync?process.enable_thread_nested_sync():pair_sync?process.enable_thread_pair_sync():pair_events?process.enable_thread_pair_events():process.enable_thread_pair())){std::cerr<<"unsupported bounded thread-pair TLS profile\n";return 1;}
                 if(event_flags && !process.enable_event_flags(immediate_flags,timed_flags,cancel_flags))throw std::logic_error("event flag profile unavailable");
                 if(large_tty && !process.enable_large_tty()) throw std::logic_error("large TTY profile unavailable");
                 if(rsx_point_bridge && !process.enable_rsx_point_bridge()) throw std::logic_error("RSX point bridge profile unavailable");
@@ -499,6 +502,16 @@ int main(int argc, char** argv) {
                     std::cout<<"lv2.sleep enqueued="<<st->enqueued<<" completed="<<st->completed<<" immediate="<<st->immediate
                              <<" pending="<<process.thread_pair_sleep_waiters()<<" last_caller=0x"<<std::hex<<st->last_caller
                              <<std::dec<<" seconds="<<st->last_seconds<<" deadline_us="<<st->last_deadline<<'\n';
+                }
+                if(const auto* st=process.sequential_join_stats()){
+                    std::cout<<"lv2.sequential_join creates="<<st->creates<<" joined="<<st->joined<<" retired="<<st->retired
+                             <<" live="<<process.sequential_join_live()<<" id=0x"<<std::hex<<st->id<<" value=0x"<<st->exit_value<<std::dec<<'\n';
+                }
+                if(const auto* st=process.semaphore_stats()){
+                    std::cout<<"lv2.semaphores creates="<<st->creates<<" destroys="<<st->destroys<<" gets="<<st->gets
+                             <<" acquired="<<st->acquired<<" try_busy="<<st->try_busy<<" posts="<<st->posts<<" enqueued="<<st->enqueued
+                             <<" woken="<<st->woken<<" timeouts="<<st->timeouts<<" deadlocks="<<st->deadlocks<<" reaped="<<st->reaped
+                             <<" peak_waiters="<<st->peak_waiters<<" pending="<<process.semaphore_waiters()<<" live="<<process.semaphores().size()<<'\n';
                 }
                 if(const auto* st=process.thread_pair_multi_mutex_stats()){
                     std::cout<<"lv2.multi_mutex peak_waiters="<<st->peak_waiters<<" partial_transfers="<<st->partial_transfers

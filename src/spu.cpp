@@ -259,6 +259,17 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x040: // sf: RB minus RA, modulo 2^32 independently in each word
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[rb][i] - gpr[ra][i];
                 break;
+            case 0x048: { // sfh: RB minus RA, eight independent halfwords
+                Quad out{};
+                for(unsigned i=0;i<4;++i){
+                    const auto a=gpr[ra][i],b=gpr[rb][i];
+                    const auto hi=static_cast<std::uint16_t>((b>>16)-(a>>16));
+                    const auto lo=static_cast<std::uint16_t>(b-a);
+                    out[i]=(std::uint32_t{hi}<<16)|lo;
+                }
+                gpr[rt]=out;
+                break;
+            }
             case 0x0c0: // a
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] + gpr[rb][i];
                 break;
@@ -273,6 +284,20 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 for(unsigned i=0;i<4;++i){
                     if(!low_bit&&carry[i]>1u)return {Stop::unsupported,0,cia,w};
                     out[i]=gpr[ra][i]+gpr[rb][i]+(carry[i]&1u);
+                }
+                gpr[rt]=out;
+                break;
+            }
+            case 0x341: { // sfx: RB - RA - (1 - old RT carry), independent words
+                const auto carry=gpr[rt];
+                // ISA v1.2 p69 reserves the other 31 input bits. The
+                // Distinct SFX-only explicit policy uses the LSB formula
+                // for observed reference cases; ADDX policy is independent.
+                Quad out{};
+                for(unsigned i=0;i<4;++i){
+                    if(sfx_carry_profile_!=SpuSfxCarryProfile::low_bit_only_experimental&&carry[i]>1u)
+                        return {Stop::unsupported,0,cia,w};
+                    out[i]=gpr[rb][i]-gpr[ra][i]-(1u-(carry[i]&1u));
                 }
                 gpr[rt]=out;
                 break;

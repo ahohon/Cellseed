@@ -1,14 +1,20 @@
 # Changelog
 
-## 0.56
+## 0.57
 
-- CI harness hotfix: resolve the exact build-produced filename, then an existing .exe sibling for a suffixless path; no runtime or guest expectation changes.
+- SPU explicit 1MiB cumulative host drain; strict SFH/SFX and experimental carry-LSB SFX. Actual ALU16,521/1,048,524 bytes exact both references; strict11,027/696,908 exact. FPU16,490 concrete records, seven missing references unverified.
+- Explicit semaphore/reuse/first detached profile, actual 1,841/2,072 exact TTY bytes, 178,454 retired and real pending wait.
+- Actual static1 45-packet validation and metadata-only GET0x1124; 23 packets/50 writes/42 registers, CLEAR_SURFACE refused, compressed tile not executed.
+- Separate actual-capture reference and bounded FRC/MIN original shader arithmetic CPU/Vulkan proofs; no live renderer or FPS claim.
+- Integrated Linux Release, 639/639 portable Linux QA and 5/5 package tests passed, with merged actual and independent targeted ASan/UBSan proofs. Windows native and CI validation tracked separately.
+
+## 0.56
 
 - Two genuine original headless flips, 28 draws, real semaphore label release/acquire, second DONE at26,878 retired. Separate A0/A1, preserved sticky experimental quality and third publication refusal. 178,053,113 normal checks; no physical present/FPS.
 - Real joinable wave and multiwait lwmutex; first full original event-flag TTY 2,790/2,790 exact at251,991 retired; actual #988 refusal, no successful process exit.
 - Explicit negative signaling QNaN and 256KiB fixed sink, strict/default preserved. ALU4,164/262,086 and FPU4,209/262,116 bytes exact both historic/current public refs, bounded cap refusal.
 - Explicit compressed-depth metadata and validated real flip-handler descriptor; original static1 attempted 636B FIFO capture, actual full shader and vertex bytes, GET unchanged, no render.
-- Integrated Linux Release and 596/596 Linux QA passed, alongside merged original CPU and two-frame graphics proofs and independent targeted ASan/UBSan; Windows native and CI validation tracked separately.
+- Integrated Linux Release and 596/596 Linux QA passed, alongside merged original CPU and two-frame graphics proofs and independent targeted ASan/UBSan; native Windows QA 596/596 and all eight diagnostics passed, initial Linux CI passed at `39bfc1a`, and the test-path hotfix passed both GitHub Actions at `3891d2a`.
 
 ## 0.55
 

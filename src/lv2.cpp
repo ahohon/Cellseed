@@ -235,6 +235,244 @@ constexpr std::uint64_t reports=driver+Memory::rsx_device_bytes;
 constexpr std::uint64_t put=control+0x40,get=control+0x44,ref=control+0x48;
 constexpr std::uint64_t handlers=driver+0x12c0,handler_queue=driver+0x12d0;
 }
+// Only one authentic static1 capture boundary. This validator reads the
+// actual mapped FIFO and local source ranges, stages all observation data,
+// and does not change any GPU state, guest data, GET, REF, or publish count.
+// The caller's independently supplied shader and vertex bytes remain the
+// source oracle. Scalar register values are the pinned observed profile.
+void Lv2Process::inspect_static1_live_fifo(const Memory& m,std::uint32_t published,
+                                           std::uint32_t consumed,std::uint32_t reference) noexcept {
+    Static1LiveFifoObservation observed;
+    observed.guest_put=published;observed.guest_get=consumed;observed.guest_ref=reference;
+    auto reject=[&](Static1CaptureFailure failure,std::uint32_t io,std::uint32_t method,std::uint32_t value){
+        // No partially validated capture/state escapes a failed inspection.
+        Static1LiveFifoObservation failed;
+        failed.failure=failure;failed.guest_put=published;failed.guest_get=consumed;failed.guest_ref=reference;
+        failed.reject_io=io;failed.reject_method=method;failed.reject_value=value;
+        static1_live_fifo_observation_=failed;
+    };
+    if(!static1_capture_expected_ || consumed!=0x1000u || published!=0x127cu || reference!=UINT32_MAX ||
+       !gcm_first_segment_ || !rsx_context_ || rsx_fifo_stats_.publishes ||
+       gcm_first_segment_->io!=0x30100000u || m.read(gcm_first_segment_->context+8,4)!=0x3010127cu){
+        reject(Static1CaptureFailure::boundary,consumed,0,published);return;
+    }
+    const auto& g=*gcm_first_segment_;
+    const auto begin_ea=static_cast<std::uint64_t>(g.io)+consumed;
+    const auto byte_count=published-consumed;
+    const auto first_offset=m.rsx_io_offset(begin_ea),last_offset=m.rsx_io_offset(begin_ea+byte_count-1);
+    if(!first_offset || !last_offset || *first_offset!=consumed || *last_offset!=published-1 ||
+       m.data_prefix(begin_ea,byte_count,false)!=byte_count){
+        reject(Static1CaptureFailure::boundary,consumed,0,0);return;
+    }
+    constexpr std::uint32_t width=1280,height=720,pitch=5120;
+    constexpr std::uint64_t span=std::uint64_t(width)*height*4;
+    constexpr GcmTileDescriptor color_tile{0,0,0,0,0,0x780000,0x1400};
+    constexpr GcmTileDescriptor depth_tile{0,9,3,0,0x780000,0x3c0000,0x1400};
+    auto display_matches=[&](unsigned id,std::uint32_t offset){
+        if(!display_setup_ || !display_setup_->buffers[id])return false;
+        const auto& d=*display_setup_->buffers[id];
+        return d.offset==offset && d.pitch==pitch && d.width==width && d.height==height;
+    };
+    auto local_backed=[&](std::uint32_t offset,std::uint64_t size){
+        return offset<m.rsx_local_size() && size<=m.rsx_local_size()-offset &&
+            m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+offset,size,false)==size;
+    };
+    if(!gcm_depth_tile_metadata_enabled_ || rsx_raster_state_ ||
+       !gcm_flip_handler_ || !gcm_flip_handler_->handler || !gcm_tile_info_ ||
+       gcm_tile_info_->requests!=2 || gcm_tile_info_->bind_requests!=2 ||
+       !gcm_tile_info_->bound[0] || !gcm_tile_info_->bound[1] ||
+       gcm_tile_info_->slots[0]!=color_tile || gcm_tile_info_->slots[1]!=depth_tile ||
+       !display_matches(0,0) || !display_matches(1,0x3c0000) ||
+       !flip_append_ || flip_append_->commands ||
+       !local_backed(0,span) || !local_backed(0x3c0000u,span) || !local_backed(0x780000u,span) ||
+       std::uint64_t(0x3c0000)+span>color_tile.size ||
+       std::uint64_t(0x780000)+span>std::uint64_t(depth_tile.offset)+depth_tile.size){
+        reject(Static1CaptureFailure::metadata,consumed,0x194u,0);return;
+    }
+    for(unsigned i=2;i<gcm_tile_info_->slots.size();++i)
+        if(gcm_tile_info_->bound[i] || gcm_tile_info_->slots[i]){
+            reject(Static1CaptureFailure::metadata,consumed,0x194u,i);return;
+        }
+    for(unsigned i=2;i<display_setup_->buffers.size();++i)
+        if(display_setup_->buffers[i]){
+            reject(Static1CaptureFailure::metadata,consumed,0x194u,i);return;
+        }
+    struct Packet {std::uint32_t io,method,count;bool noninc;std::array<std::uint32_t,24> values;};
+    constexpr std::array<Packet,45> packets{{
+        {0x1000u,0x194u,1u,false,{0xfeed0000u}},
+        {0x1008u,0x18cu,1u,false,{0xfeed0000u}},
+        {0x1010u,0x1b4u,2u,false,{0xfeed0000u,0xfeed0000u}},
+        {0x101cu,0x198u,1u,false,{0xfeed0000u}},
+        {0x1024u,0x208u,6u,false,{0x90a0148u,0x1400u,0x3c0000u,0x780000u,0x0u,0x40u}},
+        {0x1040u,0x22cu,1u,false,{0x1400u}},
+        {0x1048u,0x280u,4u,false,{0x40u,0x40u,0x0u,0x0u}},
+        {0x105cu,0x220u,1u,false,{0x1u}},
+        {0x1064u,0x2b8u,1u,false,{0x0u}},
+        {0x106cu,0x200u,2u,false,{0x5000000u,0x2d00000u}},
+        {0x1078u,0x1d88u,1u,false,{0x12d0u}},
+        {0x1080u,0x324u,1u,false,{0x1010101u}},
+        {0x1088u,0x370u,1u,false,{0x0u}},
+        {0x1090u,0xa00u,2u,false,{0x5000000u,0x2d00000u}},
+        {0x109cu,0x394u,2u,false,{0x0u,0x3f800000u}},
+        {0x10a8u,0xa20u,8u,false,{0x44200000u,0x43b40000u,0x3f000000u,0x0u,0x44200000u,0xc3b40000u,0x3f000000u,0x0u}},
+        {0x10ccu,0xa20u,8u,false,{0x44200000u,0x43b40000u,0x3f000000u,0x0u,0x44200000u,0xc3b40000u,0x3f000000u,0x0u}},
+        {0x10f0u,0x8c0u,2u,false,{0x5000000u,0x2d00000u}},
+        {0x10fcu,0x1d90u,1u,false,{0x20202020u}},
+        {0x1104u,0x310u,1u,false,{0x0u}},
+        {0x110cu,0xa74u,1u,false,{0x1u}},
+        {0x1114u,0xa6cu,1u,false,{0x201u}},
+        {0x111cu,0x1d8cu,1u,false,{0xffffff00u}},
+        {0x1124u,0x1d94u,1u,false,{0xf1u}},
+        {0x112cu,0x100u,1u,false,{0x0u}},
+        {0x1134u,0x1efcu,17u,false,{0x100u,0x3f800000u,0x0u,0x0u,0x0u,0x0u,0x3f800000u,0x80000000u,0x0u,0x0u,0x0u,0xbf80068eu,0xc0000347u,0x0u,0x0u,0xbf800000u,0x0u}},
+        {0x117cu,0x1e9cu,2u,false,{0x0u,0x0u}},
+        {0x1188u,0xb80u,24u,false,{}},
+        {0x11ecu,0x1ff0u,1u,false,{0x7u}},
+        {0x11f4u,0x1ef8u,1u,false,{0x20ffffu}},
+        {0x11fcu,0x8e4u,1u,false,{0xb43001u}},
+        {0x1204u,0x1ff4u,1u,false,{0x4020u}},
+        {0x120cu,0xb40u,1u,false,{0x1u}},
+        {0x1214u,0x1d60u,1u,false,{0x2000440u}},
+        {0x121cu,0x1740u,1u,false,{0x1832u}},
+        {0x1224u,0x1680u,1u,false,{0xb40000u}},
+        {0x122cu,0x1744u,1u,false,{0x1844u}},
+        {0x1234u,0x1684u,1u,false,{0xb4000cu}},
+        {0x123cu,0x1748u,1u,false,{0x1822u}},
+        {0x1244u,0x1688u,1u,false,{0xb40010u}},
+        {0x124cu,0x1714u,3u,true,{0x0u,0x0u,0x0u}},
+        {0x125cu,0x1808u,1u,false,{0x5u}},
+        {0x1264u,0x1814u,1u,false,{0x5000000u}},
+        {0x126cu,0x1808u,1u,false,{0x0u}},
+        {0x1274u,0x50u,1u,false,{0x1u}},
+
+    }};
+    std::uint32_t at=consumed;
+    bool inside_scope=false,drawn=false;
+    for(const auto& packet:packets){
+        const auto h=m.read_rsx_io_word(at);
+        const auto expected_header=(packet.count<<18)|packet.method|(packet.noninc?0x40000000u:0u);
+        if(!h || at!=packet.io || *h!=expected_header ||
+           packet.count>(published-at-4)/4){
+            reject(Static1CaptureFailure::packet,at,h?(*h&0x1ffcu):0,h.value_or(0));return;
+        }
+        observed.fifo[(at-consumed)/4]=*h;
+        for(std::uint32_t i=0;i<packet.count;++i){
+            const auto arg=m.read_rsx_io_word(at+4+4*i);
+            const auto expected=packet.method==0xb80u?static1_capture_expected_->vp_words[i]:packet.values[i];
+            if(!arg || *arg!=expected){
+                reject(packet.method==0xb80u?Static1CaptureFailure::source:Static1CaptureFailure::payload,
+                       at+4+4*i,packet.method+(packet.noninc?0:4*i),arg.value_or(0));return;
+            }
+            observed.fifo[(at-consumed)/4+1+i]=*arg;
+            if(packet.method==0xb80u)observed.source.vp_words[i]=*arg;
+        }
+        const auto first_arg=observed.fifo[(at-consumed)/4+1];
+        // Derive the admitted draw-scope observation from the actual
+        // BEGIN, DRAW_ARRAYS, END and reference packets, not from claims
+        // about the number of draws that a renderer might execute.
+        if(packet.method==0x1808u){
+            if(first_arg!=0){
+                if(inside_scope || observed.draw_scopes || drawn){
+                    reject(Static1CaptureFailure::packet,at,packet.method,first_arg);return;
+                }
+                inside_scope=true;observed.draw_mode=first_arg;observed.begin_io=at;
+            }else{
+                if(!inside_scope || !drawn){
+                    reject(Static1CaptureFailure::packet,at,packet.method,first_arg);return;
+                }
+                inside_scope=false;++observed.draw_scopes;observed.end_io=at+8u;
+            }
+        }else if(packet.method==0x1814u){
+            if(!inside_scope || drawn){
+                reject(Static1CaptureFailure::packet,at,packet.method,first_arg);return;
+            }
+            drawn=true;observed.draw_first=first_arg&0x00ffffffu;
+            observed.draw_count=(first_arg>>24)+1u;
+        }else if(packet.method==0x50u){
+            if(inside_scope || !drawn || observed.draw_scopes!=1){
+                reject(Static1CaptureFailure::packet,at,packet.method,first_arg);return;
+            }
+            observed.attempted_reference=first_arg;
+        }
+        at+=4*(packet.count+1);++observed.packets;
+    }
+    if(at!=published || inside_scope || !drawn || observed.draw_scopes!=1){
+        reject(Static1CaptureFailure::boundary,at,0,0);return;
+    }
+    auto actual=[&](std::uint32_t io){return observed.fifo[(io-consumed)/4];};
+    observed.color_offset=actual(0x1030u);observed.depth_offset=actual(0x1034u);
+    const auto fp_offset=actual(0x1200u)&~15u,vertex_offset=actual(0x1228u);
+    // Both source windows must be backed, disjoint, and outside the two
+    // allocated tile ranges. Validate the actual interleaved six 24-byte
+    // vertex records and all fragment bytes against independent input.
+    if(!local_backed(fp_offset,48) || !local_backed(vertex_offset,144) ||
+       vertex_offset<depth_tile.offset+depth_tile.size || fp_offset<vertex_offset+144){
+        reject(Static1CaptureFailure::source,0x11fcu,0x8e4u,fp_offset);return;
+    }
+    for(std::size_t i=0;i<observed.source.fp_bytes.size();++i){
+        const auto b=static_cast<std::uint8_t>(m.read(std::uint64_t(Memory::rsx_local_base)+fp_offset+i,1));
+        if(b!=static1_capture_expected_->fp_bytes[i]){
+            reject(Static1CaptureFailure::source,0x11fcu,0x8e4u,static_cast<std::uint32_t>(i));return;
+        }
+        observed.source.fp_bytes[i]=b;
+    }
+    for(std::size_t i=0;i<observed.source.vertex_bytes.size();++i){
+        const auto b=static_cast<std::uint8_t>(m.read(std::uint64_t(Memory::rsx_local_base)+vertex_offset+i,1));
+        if(b!=static1_capture_expected_->vertex_bytes[i]){
+            reject(Static1CaptureFailure::source,0x1224u,0x1680u,static_cast<std::uint32_t>(i));return;
+        }
+        observed.source.vertex_bytes[i]=b;
+    }
+    observed.failure=Static1CaptureFailure::none;
+    observed.fp_offset=fp_offset;observed.vertex_offset=vertex_offset;
+    static1_live_fifo_observation_=observed;
+}
+// State-only prefix of the already validated original attempted FIFO.
+// The primary NV4097 method definitions distinguish the forty-two
+// destination registers below from CLEAR_SURFACE and all draw effects.
+// This stages raw metadata register writes only, including the actual
+// repeated viewport words. No surface/raster state becomes executable.
+bool Lv2Process::stage_static1_metadata_prefix(Static1MetadataPrefixState& next) const noexcept {
+    if(!static1_live_fifo_observation_ || !static1_live_fifo_observation_->validated() ||
+       !gcm_depth_tile_metadata_enabled_ || rsx_raster_state_)return false;
+    const auto& observation=*static1_live_fifo_observation_;
+    if(observation.guest_get!=0x1000u || observation.guest_put!=0x127cu || observation.guest_ref!=UINT32_MAX)return false;
+    constexpr std::array<std::uint32_t,42> state_only{
+        0x18c,0x194,0x198,0x1b4,0x1b8, // DMA binding
+        0x200,0x204,0x208,0x20c,0x210,0x214,0x218,0x21c,0x220,0x22c, // surface metadata
+        0x280,0x284,0x288,0x28c,0x2b8, // MRT pitch/offset and window
+        0x310,0x324,0x370,0x394,0x398, // blend/masks/clip
+        0x8c0,0x8c4,0xa00,0xa04, // scissor/viewport
+        0xa20,0xa24,0xa28,0xa2c,0xa30,0xa34,0xa38,0xa3c, // viewport offset/scale
+        0xa6c,0xa74,0x1d88,0x1d8c,0x1d90 // depth state, window, clear VALUES only
+    };
+    constexpr std::uint32_t stop=0x1124;
+    next.input_get=observation.guest_get;next.published_put=observation.guest_put;next.guest_ref=observation.guest_ref;
+    const auto word=[&](std::uint32_t io){return observation.fifo[(io-observation.guest_get)/4];};
+    auto at=observation.guest_get;
+    while(at<stop){
+        const auto h=word(at),count=(h>>18)&0x7ffu,method=h&0x1ffcu;
+        if(!count || (h&~0x1ffc1ffcu) || count>(stop-at-4u)/4u)return false;
+        for(std::uint32_t i=0;i<count;++i){
+            const auto reg=method+4u*i,value=word(at+4u+4u*i);
+            if(std::find(state_only.begin(),state_only.end(),reg)==state_only.end())return false;
+            auto at_reg=std::find_if(next.registers.begin(),next.registers.begin()+next.unique,
+                [&](const Static1MetadataRegister& entry){return entry.method==reg;});
+            if(at_reg==next.registers.begin()+next.unique){
+                if(next.unique>=next.registers.size())return false;
+                ++next.unique;at_reg->method=reg;
+            }
+            at_reg->value=value;++at_reg->writes;++next.writes;
+        }
+        ++next.packets;at+=4u*(count+1u);
+    }
+    const auto blocker_header=word(stop),blocker_value=word(stop+4u);
+    if(at!=stop || next.unique!=state_only.size() || next.packets!=23 || next.writes!=50 ||
+       blocker_header!=0x00041d94u || blocker_value!=0xf1u)return false;
+    next.output_get=stop;next.blocker_io=stop;next.blocker_method=blocker_header&0x1ffcu;
+    next.blocker_value=blocker_value;next.commits=1;
+    return true;
+}
 bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(gcm_depth_tile_metadata_enabled_ && rsx_raster_state_)return false;
     if(!rsx_context_) return true;
@@ -262,6 +500,28 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
+    if(static1_capture_expected_){
+        // Validation-only diagnostic. In particular, never enter the
+        // raster path, even when every packet and source byte validates.
+        // Compressed depth tile9 remains an execution blocker.
+        inspect_static1_live_fifo(m,published,ctx.fifo_get,ctx.fifo_ref);
+        if(static1_metadata_prefix_ && !static1_metadata_prefix_->commits){
+            Static1MetadataPrefixState staged_prefix;
+            if(stage_static1_metadata_prefix(staged_prefix) && m.data_prefix(get,4,true)==4 &&
+               m.read(get,4)==staged_prefix.input_get && m.read(put,4)==staged_prefix.published_put &&
+               m.read(ref,4)==staged_prefix.guest_ref){
+                // Atomic, separately labelled state-only transaction.
+                // No REF change, no complete batch publication counter,
+                // no render/clear/write to any color or depth attachment.
+                m.write(get,4,staged_prefix.output_get);
+                ctx.fifo_get=staged_prefix.output_get;
+                static1_metadata_prefix_=staged_prefix;
+            }
+        }
+        // The first real CLEAR_SURFACE (at GET1124 if admitted above)
+        // is deliberately refused. Capture-only default does not advance GET.
+        return false;
+    }
     // Default transaction covers entire PUT batch. Explicit prefix
     // profile instead commits only one fully executed draw scope at a
     // time; unsupported later state leaves earlier committed GET intact.
@@ -1793,10 +2053,12 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
     std::optional<std::uint64_t> next;
     for(const auto& w:q.flag_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     for(const auto& w:q.mutex_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
+    for(const auto& w:q.semaphore_waits)if(w && w->deadline && (!next || *w->deadline<*next))next=w->deadline;
     for(const auto& w:q.sleep_waits)if(w && (!next || w->deadline<*next))next=w->deadline;
     if(!next){
         if(thread_pair_flag_waiters())++q.flag_stats.deadlocks;
         if(thread_pair_mutex_waiters())++q.mutex_stats.deadlocks;
+        if(semaphore_waiters())++q.semaphore_stats.deadlocks;
         return false;
     }
     if(*next<clock_us_)return false;
@@ -1824,6 +2086,11 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
                    !validate_pair_mutex_wait(j,main,mem))return false;
         }
     }
+    for(std::size_t i=0;i<q.semaphore_waits.size();++i){
+        const auto& w=q.semaphore_waits[i];if(!w || w->deadline!=next)continue;
+        for(std::size_t j=0;j<q.semaphore_waits.size();++j)
+            if(q.semaphore_waits[j] && q.semaphore_waits[j]->id==w->id && !validate_pair_semaphore_wait(j,main))return false;
+    }
     // A real sleeping context owns its request; validate every due
     // sleep together with flag and mutex publications before advancing.
     for(std::size_t i=0;i<q.sleep_waits.size();++i){
@@ -1849,6 +2116,12 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
             q.mutex_waits[i].reset();++q.mutex_stats.timeouts;
         }
     }
+    for(std::size_t i=0;i<q.semaphore_waits.size();++i){
+        const auto& w=q.semaphore_waits[i];if(w && w->deadline==next){
+            q.cpu(main,i).gpr[3]=signed_result(0x8001000b);
+            q.semaphore_waits[i].reset();++q.semaphore_stats.timeouts;
+        }
+    }
     for(std::size_t i=0;i<q.sleep_waits.size();++i){
         const auto& w=q.sleep_waits[i];
         if(w && w->deadline==*next){
@@ -1856,6 +2129,74 @@ bool Lv2Process::advance_pair_deadline(Ppu& main,Memory& mem) noexcept {
         }
     }
     return true;
+}
+bool Lv2Process::validate_pair_semaphore_wait(std::size_t index,const Ppu& main) const noexcept {
+    const auto& q=*thread_pair_;const auto& w=q.semaphore_waits[index];
+    if(!w || !q.running(index))return false;
+    const auto& p=q.cpu(main,index);const auto sems=semaphores();
+    const auto it=std::find_if(sems.begin(),sems.end(),[&](const auto& sem){return sem.id==w->id;});
+    return it!=sems.end() && it->value==0 && p.pc==w->pc && static_cast<std::uint32_t>(p.gpr[3])==w->id && p.gpr[4]==w->timeout && p.gpr[11]==92;
+}
+Stop Lv2Process::pair_semaphore_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,std::size_t caller) noexcept {
+    auto& q=*thread_pair_;auto& st=q.semaphore_stats;
+    const auto ret=[&](std::uint32_t rc){p.gpr[3]=signed_result(rc);return Stop::running;};
+    constexpr std::uint32_t esrch=0x80010005,busy=0x8001000a;
+    const auto s32=[](std::uint64_t value){return std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(value));};
+    if(n==90){
+        const auto out=p.gpr[3],attr=p.gpr[4];const auto init=s32(p.gpr[5]),max=s32(p.gpr[6]);
+        if(!out || !attr || !mem.valid_output(out,4) || (attr&7) || mem.data_prefix(attr,32,false)!=32)return ret(bad_ptr);
+        if(max<=0 || init<0 || init>max)return ret(invalid);
+        const auto protocol=mem.read(attr,4),share=mem.read(attr+4,4),key=mem.read(attr+8,8),flags=mem.read(attr+16,4);
+        const auto name=mem.read(attr+24,8);
+        if((protocol!=1 && protocol!=2) || (share!=0x100 && share!=0x200))return ret(invalid);
+        if(share!=0x200 || key || flags || q.semaphore_count==q.semaphores.size() || q.semaphore_generation==0xffffff)return Stop::model_limit;
+        const auto id=0x96000000u+(++q.semaphore_generation);
+        q.semaphores[q.semaphore_count++]={id,static_cast<std::uint32_t>(protocol),init,max,name};
+        mem.write(out,4,id);++st.creates;return ret(0);
+    }
+    const auto id=static_cast<std::uint32_t>(p.gpr[3]);
+    auto first=q.semaphores.begin(),last=first+static_cast<std::ptrdiff_t>(q.semaphore_count);
+    auto it=std::find_if(first,last,[&](const auto& sem){return sem.id==id;});
+    if(it==last)return ret(esrch);
+    std::array<std::size_t,11> waiters{};std::size_t count=0;
+    for(std::size_t i=0;i<q.context_limit;++i)if(q.semaphore_waits[i] && q.semaphore_waits[i]->id==id){
+        if(!validate_pair_semaphore_wait(i,main))return Stop::model_limit;
+        waiters[count++]=i;
+    }
+    if(n==91){
+        if(count)return ret(busy);
+        *it=q.semaphores[--q.semaphore_count];q.semaphores[q.semaphore_count]={};++st.destroys;return ret(0);
+    }
+    if(n==114){
+        if(!mem.valid_output(p.gpr[4],4))return ret(bad_ptr);
+        mem.write(p.gpr[4],4,static_cast<std::uint32_t>(it->value));++st.gets;return ret(0);
+    }
+    if(n==92 || n==93){
+        if(it->value>0){--it->value;++st.acquired;return ret(0);}
+        if(n==93){++st.try_busy;return ret(busy);}
+        const auto timeout=p.gpr[4];
+        if(q.semaphore_waits[caller] || timeout>event_timeout_limit_us || timeout>UINT64_MAX-clock_us_ || q.semaphore_sequence==UINT64_MAX)return Stop::model_limit;
+        q.semaphore_waits[caller]=PpuThreadPair::SemaphoreWait{id,p.pc,timeout,++q.semaphore_sequence,timeout?std::optional<std::uint64_t>{clock_us_+timeout}:std::nullopt};
+        ++st.enqueued;st.peak_waiters=std::max<std::uint64_t>(st.peak_waiters,count+1);return Stop::running;
+    }
+    if(n!=94)return Stop::unhandled_syscall;
+    const auto amount=s32(p.gpr[4]);if(amount<=0)return ret(invalid);
+    // Signed public count plus actual waiter debt, with wide overflow check.
+    if(static_cast<std::uint64_t>(amount)>static_cast<std::uint64_t>(it->maximum-it->value)+count)return ret(busy);
+    const auto wake=std::min<std::size_t>(count,static_cast<std::size_t>(amount));
+    if(wake && count>1){
+        if(it->protocol==2 && std::find(waiters.begin(),waiters.begin()+static_cast<std::ptrdiff_t>(count),0)!=waiters.begin()+static_cast<std::ptrdiff_t>(count))return Stop::model_limit;
+        const auto before=[&](std::size_t x,std::size_t y){
+            if(it->protocol==2 && q.children[x-1].priority!=q.children[y-1].priority)return q.children[x-1].priority<q.children[y-1].priority;
+            return q.semaphore_waits[x]->sequence<q.semaphore_waits[y]->sequence;
+        };
+        std::sort(waiters.begin(),waiters.begin()+static_cast<std::ptrdiff_t>(count),before);
+    }
+    it->value+=amount-static_cast<std::int32_t>(wake);
+    for(std::size_t i=0;i<wake;++i){
+        auto index=waiters[i];q.cpu(main,index).gpr[3]=0;q.semaphore_waits[index].reset();
+    }
+    ++st.posts;st.woken+=wake;st.acquired+=wake;return ret(0);
 }
 Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,std::size_t owner) noexcept {
     auto& q=*thread_pair_;
@@ -2204,7 +2545,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         return child.parent==1 && child.creator_id==PpuThreadPair::original_id(1) && child.state==Child::exited && child.tls_released &&
                mem.covers(Memory::worker_stack_at(target-1),Memory::worker_stack_bytes) &&
                !mem.covers(Memory::worker_tls_at(target-1),1) &&
-               !q.joins[target] && !q.flag_waits[target] && !q.mutex_waits[target] && !q.sleep_waits[target];
+               !q.joins[target] && !q.flag_waits[target] && !q.mutex_waits[target] && !q.sleep_waits[target] && !q.semaphore_waits[target];
     };
     const auto join_authorized=[&](std::size_t target,std::size_t caller){
         const auto& child=q.children[target-1];
@@ -2230,13 +2571,14 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         if(join.target==1 && child.tid==PpuThreadPair::original_id(1))q.master_reaped=true;
         if(parent!=child.parent)++q.zombie_stats.orphan_joins;
         if(child.wave_joinable){++q.wave_stats.joined;q.wave_stats.exit_value=child.exit_value;}
+        if(child.sequential_joinable){++q.sequential_stats.joined;q.sequential_stats.exit_value=child.exit_value;}
         q.joins[parent].reset();++q.stats.joins;return true;
     };
     while(retired<budget){
         std::size_t current=q.context_limit;
         for(std::size_t offset=0;offset<q.context_limit;++offset){
             const auto idx=(q.next_context+offset)%q.context_limit;
-            if(q.running(idx) && !q.joins[idx] && !q.flag_waits[idx] && !q.mutex_waits[idx] && !q.sleep_waits[idx]){
+            if(q.running(idx) && !q.joins[idx] && !q.flag_waits[idx] && !q.mutex_waits[idx] && !q.sleep_waits[idx] && !q.semaphore_waits[idx]){
                 current=idx;break;
             }
         }
@@ -2255,6 +2597,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
         (current==0?q.stats.main_retired:current==1?q.stats.worker_retired:current==2?q.stats.nested_retired:current==3?q.stats.sibling_retired:current==4?q.stats.third_sibling_retired:current==5?q.stats.fourth_sibling_retired:current==6?q.stats.fifth_sibling_retired:current==7?q.stats.detached_second_retired:current==8?q.stats.detached_third_retired:current==9?q.stats.detached_fourth_retired:q.stats.wave_tail_retired)+=trap.retired;
         if(worker && q.children[current-1].detached)q.reuse_stats.retired+=trap.retired;
         if(worker && q.children[current-1].wave_joinable)q.wave_stats.retired+=trap.retired;
+        if(worker && q.children[current-1].sequential_joinable)q.sequential_stats.retired+=trap.retired;
         q.next_context=(current+1)%q.context_limit;trap.retired=retired;
         if(trap.reason==Stop::running)continue;
         if(trap.reason!=Stop::syscall)return *(terminal_=Lv2Result{trap});
@@ -2286,9 +2629,24 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 // admits one extra sibling created by that master, never
                 // a peer by main or deeper nesting by a descendant.
                 std::size_t target=q.context_limit;
-                bool reuse=false,wave=false;
+                bool reuse=false,wave=false,sequential=false;
                 if(!current && q.children[0].state==Child::absent)target=1;
-                else if(!current && q.detached_reuse && q.master_reaped){
+                else if(!current && q.sequential_reuse && q.master_reaped){
+                    // Exactly one second main-created joinable in the real
+                    // reaped master slot, no children or pending old context.
+                    const auto& old=q.children[0];
+                    bool pristine=true;
+                    for(std::size_t i=1;i<q.children.size();++i)if(q.children[i].state!=Child::absent)pristine=false;
+                    const bool slot_reaped=pristine && old.state==Child::reaped && old.tls_released &&
+                       !q.joins[1] && !q.flag_waits[1] && !q.mutex_waits[1] && !q.sleep_waits[1] && !q.semaphore_waits[1] &&
+                       !mem.covers(Memory::worker_stack_at(0),1) && !mem.covers(Memory::worker_tls_at(0),1);
+                    if(flags==1 && !q.sequential_stats.creates && slot_reaped && old.tid==PpuThreadPair::original_id(1)){
+                        target=1;sequential=true;
+                    }else if(flags==0 && q.semaphore_detached_first && q.sequential_stats.joined==1 &&
+                             !q.reuse_stats.creates && slot_reaped && old.tid==0x100000d && old.sequential_joinable){
+                        target=1;reuse=true;
+                    }
+                }else if(!current && q.detached_reuse && q.master_reaped){
                     const bool allow_detached=flags==0 && q.reuse_stats.creates<PpuThreadPair::reuse_limit;
                     const bool allow_joinable=flags==1 && q.joinable_wave &&
                         q.reuse_stats.creates==PpuThreadPair::reuse_limit && !q.wave_stats.creates;
@@ -2317,9 +2675,10 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
                 child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
                 child.parent=current;child.creator_id=q.id(current);child.priority=static_cast<std::uint32_t>(prio);
-                child.detached=reuse;child.wave_joinable=wave;child.tid=reuse?0x1000008ull+q.reuse_stats.creates:wave?0x100000cull:PpuThreadPair::original_id(target);
+                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?0x100000eull:0x1000008ull+q.reuse_stats.creates):wave?0x100000cull:sequential?0x100000dull:PpuThreadPair::original_id(target);
                 if(reuse){++q.reuse_stats.creates;q.reuse_stats.last_id=child.tid;q.reuse_stats.last_slot=target-1;}
                 if(wave){++q.wave_stats.creates;q.wave_stats.id=child.tid;q.wave_stats.slot=target-1;}
+                if(sequential){++q.sequential_stats.creates;q.sequential_stats.id=child.tid;}
                 child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;q.last_accepted=q.last_create;++q.stats.creates;
                 continue;
             }
@@ -2398,6 +2757,11 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             if(outcome!=Stop::running)return fail(outcome,n);
             continue;
         }
+        if(q.semaphore_enabled && (n==90 || n==91 || n==92 || n==93 || n==94 || n==114)){
+            const auto outcome=pair_semaphore_syscall(n,main,p,mem,current);
+            if(outcome!=Stop::running)return fail(outcome,n);
+            continue;
+        }
         if(q.event_queues && (n==82 || n==83 || n==85 || n==86 || n==87 || n==118 || n==132 || n==139)){
             const auto outcome=pair_flag_syscall(n,main,p,mem,current);
             if(outcome!=Stop::running)return fail(outcome,n);
@@ -2408,7 +2772,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             // The new detached subset requires the actual user wrapper so
             // that its TLS is released before stack teardown; raw is not
             // silently treated as that wrapper.
-            if(child.detached)return fail(Stop::model_limit,n);
+            if(child.detached || child.sequential_joinable)return fail(Stop::model_limit,n);
             // A parent cannot exit while any admitted descendant is live or
             // an exited child has not been joined.
             for(std::size_t i=1;i<q.context_limit;++i)
@@ -2433,6 +2797,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             continue;
         }
         if(!worker && n==3){
+            if(q.semaphore_enabled && semaphore_waiters())return fail(Stop::model_limit,n);
             if(q.children[0].state!=Child::reaped)return fail(Stop::model_limit,n);
             for(std::size_t i=2;i<q.context_limit;++i)
                 if(q.live(i) && (!orphan_zombie(i) || pending_private_output(i)))return fail(Stop::model_limit,n);
@@ -2447,6 +2812,9 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 q.mutex_stats.reaped+=mutex_count_;mutex_count_=0;mutexes_.fill({});
             }
             if(q.event_queues)close_event_flags();
+            if(q.semaphore_enabled){
+                q.semaphore_stats.reaped+=q.semaphore_count;q.semaphore_count=0;q.semaphores.fill({});
+            }
             mem.close_user_pages();
             trap.reason=Stop::guest_exit;
             return *(terminal_=Lv2Result{trap,n,std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(p.gpr[3]))});

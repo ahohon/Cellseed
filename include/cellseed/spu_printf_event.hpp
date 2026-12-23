@@ -19,13 +19,18 @@ struct OwnedSpuPrintfEvent {
     bool operator==(const OwnedSpuPrintfEvent&) const = default;
 };
 // Caller-selected finite byte sink; guest cannot change this policy.
-enum class SpuPrintfSinkProfile { standard_8k, extended_64k, extended_256k };
+enum class SpuPrintfSinkProfile { standard_8k, extended_64k, extended_256k, drainable_256k_1m };
 enum class SpuPrintfEventStatus {
     captured, accepted, dispatched, bad_attachment, busy, no_event, wrong_phase,
     mailbox_state, bad_port, bad_ls_span, unsupported_format,
-    no_capacity, record_changed
+    no_capacity, no_cumulative_capacity, record_changed
 };
 [[nodiscard]] std::string_view name(SpuPrintfEventStatus status) noexcept;
+enum class SpuPrintfDrainStatus { drained, bad_attachment, not_enabled, busy, mailbox_state, empty, no_capacity };
+struct SpuPrintfDrainResult {
+    SpuPrintfDrainStatus status=SpuPrintfDrainStatus::bad_attachment;
+    unsigned count=0;
+};
 
 // A deliberately bounded, opt-in host caller service for one owned thread,
 // one queue slot and the public SPU printf port 1 convention. Three explicit
@@ -34,11 +39,13 @@ enum class SpuPrintfEventStatus {
 // second RDCH wait (actual produced byte count). No automatic guest
 // execution or host format-string evaluation.
 class SpuPrintfEventHost {
-    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,medium_sink_limit_=65536,max_sink_limit_=262144;
+    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,medium_sink_limit_=65536,max_sink_limit_=262144,max_cumulative_limit_=1048576;
     Spu& spu_;
     MfcChannels& channels_;
     OwnedSpuPrintfAttachment attachment_;
     unsigned sink_capacity_=default_sink_limit_;
+    bool drain_enabled_=false;
+    unsigned cumulative_capacity_=default_sink_limit_,produced_size_=0;
     std::optional<OwnedSpuPrintfEvent> pending_;
     bool captured_=false;
     std::uint32_t argument_=0,format_=0,wait_pc_=0;
@@ -59,6 +66,11 @@ public:
     SpuPrintfEventHost& operator=(const SpuPrintfEventHost&)=delete;
     [[nodiscard]] bool attached() const noexcept {return attachment_valid();}
     [[nodiscard]] unsigned sink_capacity() const noexcept {return sink_capacity_;}
+    [[nodiscard]] unsigned cumulative_capacity() const noexcept {return cumulative_capacity_;}
+    [[nodiscard]] unsigned produced_bytes() const noexcept {return produced_size_;}
+    // Trusted caller-owned output buffer. Whole committed sink only,
+    // explicitly requested, no automatic drain or mailbox response.
+    [[nodiscard]] SpuPrintfDrainResult drain_committed(std::span<std::uint8_t> destination) noexcept;
     [[nodiscard]] SpuPrintfEventStatus capture_arguments() noexcept;
     [[nodiscard]] SpuPrintfEventStatus accept_event() noexcept;
     [[nodiscard]] SpuPrintfEventStatus dispatch_event() noexcept;
