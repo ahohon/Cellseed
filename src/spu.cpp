@@ -237,7 +237,9 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             switch (w >> 21) {
             case 0x00f: { // rchcnt: only explicitly modeled mailboxes
                 if(rb||!channels)return {Stop::unsupported,0,cia,w};
-                if(ra==29&&channels->inbound_capacity_)
+                if(channels->signal_only_ && (ra==3||ra==4))
+                    gpr[rt]={channels->signals_[ra-3].has_value()?1u:0u,0,0,0};
+                else if(ra==29&&channels->inbound_capacity_)
                     gpr[rt]={channels->inbound_count_,0,0,0};
                 else if(ra==28&&channels->outbound_capacity_)
                     gpr[rt]={channels->outbound_capacity_-channels->outbound_count_,0,0,0};
@@ -251,7 +253,11 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 if (rb != 0) return {Stop::unsupported, 0, cia, w};
                 if (channels == nullptr) return {Stop::channel_fault, 0, cia, w, ra};
                 if ((w >> 21) == 0x00d) {
-                    if(ra==29&&channels->inbound_capacity_){
+                    if(channels->signal_only_ && (ra==3||ra==4)){
+                        const auto value=channels->pop_signal(ra-3);
+                        if(!value)return {Stop::channel_wait,0,cia,w,ra};
+                        gpr[rt]={*value,0,0,0};
+                    }else if(ra==29&&channels->inbound_capacity_){
                         const auto value=channels->pop_inbound();
                         if(!value)return {Stop::channel_wait,0,cia,w,ra};
                         gpr[rt]={*value,0,0,0};
@@ -364,6 +370,14 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x079: { // rotmi: word logical right by negated I7, modulo 64
                 const auto n = (0u - rb) & 63u;
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = n < 32 ? gpr[ra][i] >> n : 0u;
+                break;
+            }
+            case 0x07a: { // rotmai: IBM SPU ISA 1.2 p.148, arithmetic right by negated I7 modulo 64
+                const auto n = (0u - rb) & 63u;
+                for (unsigned i = 0; i != 4; ++i) {
+                    const auto a = gpr[ra][i], fill = 0u - (a >> 31u);
+                    gpr[rt][i] = n >= 32 ? fill : (((a ^ fill) >> n) ^ fill);
+                }
                 break;
             }
             case 0x07b: { // shli: left shift of each word; large counts zero the word

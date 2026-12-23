@@ -77,7 +77,11 @@ void shifts_and_compare() {
             auto r=at(s,0,op(0x3c0,d,76,b));CHECK(r.reason==Stop::running && r.retired==1 && s.pc==4);
             for(unsigned i=0;i<4;++i)CHECK(s.gpr[d][i]==((b==76 || (mask&(1u<<i)))?0xffffffffu:0));
         }
-    auto r=at(s,0,op(0x07a,3,3,1));CHECK(r.reason==Stop::unsupported && !r.retired && s.pc==0);
+    // ROTMAI is now an independently verified architectural operation.
+    // Raw I7=1 negates modulo 64 to 63, so each word sign-fills.
+    s.gpr[3]=Q{0u,0x80000000u,0x7fffffffu,0xffffffffu};
+    auto expected=s.gpr;expected[3]=Q{0u,0xffffffffu,0u,0xffffffffu};
+    auto r=at(s,0,op(0x07a,3,3,1));CHECK(r.reason==Stop::running && r.retired==1 && s.pc==4 && s.gpr==expected);
 }
 }
 int main() {

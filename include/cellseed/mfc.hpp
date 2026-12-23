@@ -21,6 +21,9 @@ struct OutboundMailboxProfile { unsigned capacity; };
 // Explicit privileged caller-only interrupt-mailbox profile. Other
 // class-2 sources, SPU event channels, routing and PPE delivery unmodeled.
 struct InterruptMailboxProfile { unsigned capacity; };
+// Two incoming single-value signal notification registers (CBEA 9.6).
+// Signal-only profile refuses generic MFC/mailbox/event channels.
+struct SignalNotificationProfile { unsigned config; };
 struct Class2MailboxState {
     bool mask=false,status=false,request_issued=false;
     std::uint64_t request_count=0; // host-visible eligible request epochs, not delivered IRQs
@@ -58,6 +61,10 @@ class MfcChannels {
     std::array<std::uint32_t,max_interrupt_capacity_> interrupt_outbound_{};
     unsigned interrupt_capacity_=0,interrupt_head_=0,interrupt_count_=0;
     Class2MailboxState class2_m_{};
+    bool signal_only_=false;
+    unsigned signal_config_=0;
+    std::array<std::optional<std::uint32_t>,2> signals_{};
+    [[nodiscard]] std::optional<std::uint32_t> pop_signal(unsigned index) noexcept;
     const SpuPrintfEventHost* printf_event_owner_=nullptr; // explicit caller attachment
     void refresh_class2_m() noexcept;
     [[nodiscard]] bool push_interrupt_outbound(std::uint32_t value) noexcept;
@@ -74,6 +81,17 @@ class MfcChannels {
               DmaStatus status = DmaStatus::ok) noexcept;
 public:
     MfcChannels(Memory& ram, Spu& spu) : ram_(ram), spu_(spu) {}
+    MfcChannels(Memory& ram, Spu& spu, SignalNotificationProfile profile);
+    // Explicit producer only. Index zero/one selects channel 3/4.
+    [[nodiscard]] bool host_write_signal(unsigned index,std::uint32_t value) noexcept;
+    [[nodiscard]] std::optional<unsigned> signal_count(unsigned index) const noexcept {
+        if(!signal_only_||index>=signals_.size())return std::nullopt;
+        return signals_[index].has_value()?1u:0u;
+    }
+    [[nodiscard]] std::optional<std::uint32_t> host_peek_signal(unsigned index) const noexcept {
+        if(!signal_only_||index>=signals_.size())return std::nullopt;
+        return signals_[index];
+    }
     MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile profile);
     MfcChannels(Memory& ram, Spu& spu, OutboundMailboxProfile profile);
     MfcChannels(Memory& ram, Spu& spu, InboundMailboxProfile inbound, OutboundMailboxProfile outbound);

@@ -1,0 +1,152 @@
+#include "cellseed/elf.hpp"
+#include "cellseed/lv2.hpp"
+#include "cellseed/spu_elf.hpp"
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+using namespace cellseed;
+using U=std::uint64_t;
+#define CHECK(b) do{if(!(b)){std::cerr<<__LINE__<<": " #b "\n";std::abort();}}while(false)
+U read(std::span<const std::uint8_t> b,U at,unsigned n){U r=0;for(unsigned i=0;i<n;++i)r=(r<<8)|b[at+i];return r;}
+int main(int argc,char** argv){
+    CHECK(argc==4);const bool start=std::string_view(argv[3])=="start";const bool connection=start||std::string_view(argv[3])=="connection";const bool config=connection||std::string_view(argv[3])=="config";const bool thread=config||std::string_view(argv[3])=="thread";const bool queue=thread||std::string_view(argv[3])=="queue";const bool group=queue||std::string_view(argv[3])=="group";const bool image=group||std::string_view(argv[3])=="image";const bool prefix=argc>=3&&std::string_view(argv[2])=="--spu-limits-prefix";const bool attribute=prefix||(argc>=3&&std::string_view(argv[2])=="--spu-limits-attribute");const bool priority=attribute||(argc>=3&&std::string_view(argv[2])=="--spu-limits-priority");const bool lbzx=priority||(argc>=3&&std::string_view(argv[2])=="--spu-limits-lbzx");const bool fstat=lbzx||(argc>=3&&std::string_view(argv[2])=="--spu-limits-fstat");const bool ro=fstat||(argc>=3&&std::string_view(argv[2])=="--spu-limits-tls-ro");const bool limits=ro||(argc>=3&&std::string_view(argv[2])=="--spu-limits");std::ifstream in(argv[1],std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
+    Memory m(1u<<25);auto e=load_elf(b,m,{false,true,false,true,argc>=3});
+    if(!e){std::cerr<<"loader failure: "<<e.error<<"\n";return 1;}CHECK(e.tls&&!e.process_parameters);std::cout<<"No process parameter record; explicit 1MiB page / standard stack reference launch profile\n";
+    //std::cout<<"record version=0x"<<std::hex<<params.version<<" sdk=0x"<<params.sdk_version<<std::dec<<" prio="<<params.primary_prio<<" stack="<<Memory::stack_bytes<<" page="<<0x100000<<"\n";
+    CHECK(m.enable_large_user_arena());Lv2Process proc(e.tls);if(limits)CHECK(proc.enable_spu_resource_limits_reference());if(image)CHECK(proc.enable_spu_image_reference()&&!proc.enable_spu_image_reference());if(group)CHECK(proc.enable_spu_group_reference()&&!proc.enable_spu_group_reference());if(queue)CHECK(proc.enable_owned_event_queue_reference()&&!proc.enable_owned_event_queue_reference());if(thread)CHECK(proc.enable_spu_thread_reference()&&!proc.enable_spu_thread_reference());if(config)CHECK(proc.enable_spu_signal_config_reference()&&!proc.enable_spu_signal_config_reference());if(connection)CHECK(proc.enable_spu_user_event_connection_reference()&&!proc.enable_spu_user_event_connection_reference());if(start)CHECK(proc.enable_spu_group_start_reference()&&!proc.enable_spu_group_start_reference());if(priority)CHECK(proc.enable_main_priority_query());if(attribute)CHECK(proc.enable_spurs_attribute_reference());if(prefix)CHECK(proc.enable_spurs_prefix_reference());
+    CHECK(proc.enable_sparse_spinlock_initialize()&&proc.enable_mmapper_address_reservation()&&proc.enable_sparse_spinlock_lock()&&proc.enable_sparse_spinlock_unlock());
+    CHECK(proc.enable_mmapper_memory_object()&&proc.enable_mmapper_search_map()&&proc.enable_mapped_lwmutex_create()&&proc.enable_mapped_lwmutex_lock()&&proc.enable_initial_tls_lwmutex_create());if(ro)CHECK(proc.enable_tls_ro_lwmutex_attributes());
+    CHECK(proc.enable_rsxtimestamp_ram_output()&&proc.enable_rsxtimestamp_virtual_chmod());
+    CHECK(proc.enable_initial_tls_second_lwmutex_create()&&proc.enable_initial_tls_third_lwmutex_create()&&proc.enable_mapped_lwmutex_recursive_lock()&&proc.enable_mapped_lwmutex_recursive_unlock());
+    CHECK(proc.enable_rsxtimestamp_virtual_fstat()&&proc.enable_rsxtimestamp_virtual_lseek()&&proc.enable_mapped_lwmutex_final_unlock()&&proc.enable_initial_tls_second_lwmutex_lock());
+    CHECK(proc.enable_rsxtimestamp_stdout_fstat_error()&&proc.enable_initial_tls_owned_lwmutex_operations()&&proc.enable_rsxtimestamp_mapped_tty_capture()&&proc.enable_rsxtimestamp_mapped_ramfs_append());if(fstat)CHECK(proc.enable_stdout_fstat_owned_stack());
+    const auto err=proc.imports().bind(b,m,true);if(!err.empty()){std::cerr<<"bind failure: "<<err<<"\n";return 1;}
+    Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
+    p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
+    CHECK(m.map_main_stack(Memory::stack_bytes));p.gpr[1]=Memory::initial_sp;
+    const std::array<std::string_view,1> args{"sputhread.elf"};CHECK(install_entry_arguments(p,m,args,{})&&proc.prepare_sparse_main_tls(p,m,e));
+    U retired=0;Lv2Result r{};std::unique_ptr<Spu> independent_running;U spu_retired=0;
+    for(unsigned j=0;j<100000;++j){
+        std::uint32_t w=0;const auto* imp=proc.imports().at_trap(p.pc);const bool syscall=!imp&&m.fetch32(p.pc,w)&&w==0x44000002;
+        if(imp||syscall){std::cout<<"NATURAL "<<(imp?"import ":"syscall ");if(imp)std::cout<<imp->library<<":0x"<<std::hex<<imp->nid;else std::cout<<std::dec<<p.gpr[11]<<std::hex;
+            std::cout<<" pc=0x"<<p.pc<<" r3=0x"<<p.gpr[3]<<" r4=0x"<<p.gpr[4]<<" r5=0x"<<p.gpr[5]<<" r6=0x"<<p.gpr[6]<<std::dec<<" after="<<retired<<"\n";}
+        const bool observed=imp&&imp->nid==0xebe5f72f;const bool group_call=syscall&&p.gpr[11]==170;const bool queue_call=syscall&&p.gpr[11]==128;const bool thread_call=syscall&&p.gpr[11]==172;const bool config_call=syscall&&p.gpr[11]==187;const bool connect_call=syscall&&p.gpr[11]==191;const bool start_call=syscall&&p.gpr[11]==173;
+        std::array<U,32> before{};const auto out=p.gpr[3];const auto src=p.gpr[4];const auto quota=m.user_memory_size();const auto regs=p.gpr;
+        if(observed){CHECK(out==0xd0100e20&&src==0x10000040&&p.gpr[5]==0&&retired==2128);for(unsigned i=0;i<32;++i)before[i]=m.read(out-8+i,1);}
+        std::array<U,28> group_guard{};const auto attr=p.gpr[6];std::array<U,16> attr_before{};
+        if(group_call){CHECK(out==0xd0100e40&&p.gpr[4]==1&&p.gpr[5]==100&&attr==0xd0100e00&&retired==2141);for(unsigned i=0;i<28;++i)group_guard[i]=m.read(out-8+i,1);for(unsigned i=0;i<16;++i)attr_before[i]=m.read(attr+i,1);}
+        std::array<U,28> queue_guard{};std::array<U,16> queue_attr{};const auto qa=p.gpr[4];
+        if(queue_call){CHECK(out==0xd0100e3c&&qa==0xd0100e10&&p.gpr[5]==0x4242&&p.gpr[6]==16&&retired==2147);for(unsigned i=0;i<28;++i)queue_guard[i]=m.read(out-8+i,1);for(unsigned i=0;i<16;++i)queue_attr[i]=m.read(qa+i,1);}
+        std::array<U,28> thread_guard{};std::array<U,60> thread_input{};const auto ti=p.gpr[6],ta=p.gpr[7],tg=p.gpr[8];
+        if(thread_call){CHECK(out==0xd0100e44&&p.gpr[4]==0x04000100&&!p.gpr[5]&&ti==0xd0100e20&&ta==0xd0100e30&&tg==0xd0100dc0&&retired==2155);for(unsigned i=0;i<28;++i)thread_guard[i]=m.read(out-8+i,1);for(unsigned i=0;i<16;++i)thread_input[i]=m.read(ti+i,1);for(unsigned i=0;i<12;++i)thread_input[16+i]=m.read(ta+i,1);for(unsigned i=0;i<32;++i)thread_input[28+i]=m.read(tg+i,1);}
+        std::unique_ptr<Memory> config_before;const Spu* context_before=nullptr;
+        if(config_call){CHECK(out==0x100&&p.gpr[4]==0&&retired==2159&&proc.spu_thread_references()[0]);const auto& t=*proc.spu_thread_references()[0];CHECK(!t.signal_config);context_before=t.context.get();config_before=std::make_unique<Memory>(Spu::local_size);for(unsigned i=0;i<Spu::local_size;++i)config_before->write(i,1,context_before->local.read(i,1));}
+        std::unique_ptr<Memory> connect_before;const Spu* connect_context=nullptr;
+        if(connect_call){CHECK(out==0x100&&p.gpr[4]==0x8d010000&&p.gpr[5]==1&&p.gpr[6]==10&&retired==2165);const auto& t=*proc.spu_thread_references()[0];CHECK(!t.user_event_connections[10]);connect_context=t.context.get();connect_before=std::make_unique<Memory>(Spu::local_size);for(unsigned i=0;i<Spu::local_size;++i)connect_before->write(i,1,connect_context->local.read(i,1));}
+        std::optional<Result> expected_step;std::optional<Spu::Quad> rotmai_source;
+        if(start_call){CHECK(out==0x04000100&&retired==4469&&proc.spu_thread_references()[0]&&proc.spu_thread_references()[0]->context);if(start){independent_running=std::make_unique<Spu>(*proc.spu_thread_references()[0]->context);independent_running->gpr[1]={0x3fff0,0,0,0};independent_running->pc=0xd0;CHECK(independent_running->local.read(0xd0,4)==0x23816206);}}
+        else if(start && independent_running){if(independent_running->pc==0x1c8)rotmai_source=independent_running->gpr[6];expected_step=independent_running->step();spu_retired+=expected_step->retired;}
+        r=proc.run(p,m,1);retired+=r.cpu.retired;
+        if(start_call&&start){CHECK(r.cpu.reason==Stop::budget&&proc.spu_group_reference()->started&&!proc.spu_thread_references()[0]->context&&proc.running_spu_references()[0]);const auto& a=*proc.running_spu_references()[0];CHECK(a.context&&a.context->pc==0xd0&&!a.retired&&!a.stop&&a.context->gpr==independent_running->gpr);CHECK(m.user_memory_size().available==quota.available&&p.gpr[3]==0&&proc.owned_event_queues()[0]->ports==1&&!proc.owned_event_queues()[0]->pending);std::cout<<"NATURAL real group start: SPU entry d0, preferred stack 3fff0, first opcode 23816206, active owned context, no SPU instruction yet\n";}
+        if(expected_step){const auto& a=*proc.running_spu_references()[0];CHECK(a.retired==spu_retired&&a.context->pc==independent_running->pc&&a.context->gpr==independent_running->gpr);if(expected_step->reason!=Stop::running){CHECK(a.stop&&a.stop->reason==expected_step->reason&&a.stop->pc==expected_step->pc&&a.stop->opcode==expected_step->opcode&&a.stop->detail==expected_step->detail&&r.cpu.reason==Stop::model_limit);}
+            if(rotmai_source){CHECK(expected_step->reason==Stop::running&&a.context->pc==0x1cc&&a.retired==40);for(unsigned lane=0;lane<4;++lane){const U x=(*rotmai_source)[lane];const std::int64_t signed_x=x>=0x80000000u?static_cast<std::int64_t>(x)-0x100000000ll:static_cast<std::int64_t>(x);const auto shifted=signed_x<0?-((-signed_x+3)/4):signed_x/4;CHECK(a.context->gpr[7][lane]==static_cast<std::uint32_t>(shifted));}std::cout<<"NATURAL ROTMAI four independent arithmetic word lanes at 1c8, retired #40, next PC1cc\n";}
+            if(spu_retired==1){CHECK(a.context->pc==0xd4&&a.context->local.read(0xbe0,8)==0&&a.context->local.read(0xbe8,8)==0);std::cout<<"NATURAL first actual SPU STQR retired at d0, next d4, wrote 16 zero bytes to be0\n";}
+            if(expected_step->reason!=Stop::running){for(unsigned i=0;i<Spu::local_size;++i)CHECK(a.context->local.read(i,1)==independent_running->local.read(i,1));std::cout<<"NATURAL SPU stop="<<name(a.stop->reason)<<" pc=0x"<<std::hex<<a.stop->pc<<" opcode=0x"<<a.stop->opcode<<" detail=0x"<<a.stop->detail<<std::dec<<" SPU retired="<<a.retired<<" (PPU separate)\n";}
+        }
+        if(connect_call){
+            if(!connection){CHECK(r.cpu.reason==Stop::unhandled_syscall);}
+            else {
+                CHECK(r.cpu.reason==Stop::budget&&proc.spu_thread_references()[0]);const auto& t=*proc.spu_thread_references()[0];
+                CHECK(t.id==0x100&&!t.signal_config&&t.context.get()==connect_context&&!t.context->pc);
+                for(unsigned q=0;q<64;++q)CHECK(t.user_event_connections[q]==(q==10?0x8d010000u:0u));
+                CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available);
+                auto expected=regs;expected[3]=0;CHECK(p.gpr==expected);
+                for(unsigned i=0;i<Spu::local_size;++i)CHECK(t.context->local.read(i,1)==connect_before->read(i,1));for(auto reg:t.context->gpr)for(auto lane:reg)CHECK(!lane);
+                CHECK(proc.spu_group_reference()&&proc.spu_group_reference()->initialized_threads==1&&proc.owned_event_queues()[0]&&!proc.owned_event_queues()[0]->pending&&!proc.owned_event_queues()[0]->waiters&&proc.owned_event_queues()[0]->ports==1);
+                std::cout<<"NATURAL SPU USER event port 10 connected to real queue 0x8d010000, attachment=1 pending=0 waiters=0; LS and PC/GPR untouched; no event delivery\n";
+            }
+        }
+        if(config_call){
+            if(!config){CHECK(r.cpu.reason==Stop::unhandled_syscall);}
+            else {
+                CHECK(r.cpu.reason==Stop::budget&&proc.spu_thread_references()[0]);const auto& t=*proc.spu_thread_references()[0];
+                CHECK(t.id==0x100&&t.signal_config==0&&t.context.get()==context_before&&!t.context->pc);
+                CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available);
+                auto expected=regs;expected[3]=0;CHECK(p.gpr==expected);
+                for(unsigned i=0;i<Spu::local_size;++i)CHECK(t.context->local.read(i,1)==config_before->read(i,1));for(auto reg:t.context->gpr)for(auto lane:reg)CHECK(!lane);
+                CHECK(proc.spu_group_reference()&&proc.spu_group_reference()->initialized_threads==1&&proc.owned_event_queues()[0]&&!proc.owned_event_queues()[0]->pending&&!proc.owned_event_queues()[0]->ports);
+                std::cout<<"NATURAL SPU notification config=0 (both overwrite), thread remains dormant, LS and PC/GPR untouched; no signal or event\n";
+            }
+        }
+        if(thread_call){
+            if(!thread){CHECK(r.cpu.reason==Stop::unhandled_syscall&&!proc.spu_thread_references()[0]);}
+            else {
+                CHECK(r.cpu.reason==Stop::budget&&proc.spu_thread_references()[0]);const auto& t=*proc.spu_thread_references()[0];
+                CHECK(t.id==0x100&&t.group_id==0x04000100&&!t.slot&&t.image_id==0x22000000&&t.entry==0xd0&&t.name_size==9&&!t.option&&t.context&&m.read(out,4)==t.id);
+                CHECK(std::string_view(reinterpret_cast<const char*>(t.name.data()),8)=="mythread"&&t.name[8]==0);
+                CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available);
+                auto expected=regs;expected[3]=0;CHECK(p.gpr==expected);
+                for(unsigned i=0;i<28;++i)if(i<8||i>=12)CHECK(thread_guard[i]==m.read(out-8+i,1));
+                for(unsigned i=0;i<16;++i)CHECK(thread_input[i]==m.read(ti+i,1));for(unsigned i=0;i<12;++i)CHECK(thread_input[16+i]==m.read(ta+i,1));for(unsigned i=0;i<32;++i)CHECK(thread_input[28+i]==m.read(tg+i,1));
+                for(auto a:t.arguments)CHECK(a==0);CHECK(t.context->pc==0);for(auto reg:t.context->gpr)for(auto lane:reg)CHECK(!lane);
+                Memory independent(Spu::local_size);const auto loaded=load_spu_elf(m.spu_image_backing().first(proc.spu_image_reference()->elf_bytes),independent);CHECK(loaded&&loaded.entry==t.entry);
+                for(unsigned i=0;i<Spu::local_size;++i)CHECK(t.context->local.read(i,1)==independent.read(i,1));
+                CHECK(proc.spu_group_reference()&&proc.spu_group_reference()->initialized_threads==1&&proc.spu_group_reference()->count==1&&proc.spu_image_reference()&&proc.owned_event_queues()[0]&&!proc.owned_event_queues()[0]->pending);
+                std::cout<<"NATURAL initialized dormant SPU thread id=0x"<<std::hex<<t.id<<" entry=0x"<<t.entry<<std::dec<<" mythread slot=0 LS independent exact bytes=262144 args=0,0,0,0 PC=0 registers reset not started\n";
+            }
+        }
+        if(queue_call){
+            if(!queue){CHECK(r.cpu.reason==Stop::unhandled_syscall&&!proc.owned_event_queues()[0]);}
+            else {
+                CHECK(r.cpu.reason==Stop::budget&&proc.owned_event_queues()[0]);const auto& q=*proc.owned_event_queues()[0];
+                CHECK(q.id==0x8d010000&&q.protocol==1&&q.type==1&&q.capacity==16&&q.key==0x4242&&q.storage.size()==16&&!q.pending&&!q.waiters&&!q.ports&&m.read(out,4)==q.id);
+                CHECK(std::string_view(reinterpret_cast<const char*>(q.name.data()),5)=="myEvQ"&&q.name[5]==0&&q.name[6]==0&&q.name[7]==0);
+                CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available);
+                auto expected=regs;expected[3]=0;CHECK(p.gpr==expected);
+                for(unsigned i=0;i<28;++i)if(i<8||i>=12)CHECK(queue_guard[i]==m.read(out-8+i,1));
+                for(unsigned i=0;i<16;++i)CHECK(queue_attr[i]==m.read(qa+i,1));
+                for(const auto& evt:q.storage)for(auto field:evt)CHECK(!field);
+                CHECK(proc.spu_group_reference()&&!proc.spu_group_reference()->initialized_threads&&proc.spu_image_reference());
+                std::cout<<"NATURAL created empty PPU FIFO queue id=0x"<<std::hex<<q.id<<" key=0x"<<q.key<<std::dec<<" myEvQ capacity=16 reserved slots=16 pending=0 waiters=0 ports=0 (no events)\n";
+            }
+        }
+        if(group_call){
+            if(!group){CHECK(r.cpu.reason==Stop::unhandled_syscall&&!proc.spu_group_reference()&&m.spu_group_context_backing().empty());}
+            else {
+                CHECK(r.cpu.reason==Stop::budget&&proc.spu_group_reference());const auto& g=*proc.spu_group_reference();
+                CHECK(g.id==0x04000100&&g.count==1&&g.priority==100&&g.context_bytes==262144&&g.initialized_threads==0&&g.name_size==8&&m.read(out,4)==g.id);
+                CHECK(std::string_view(reinterpret_cast<const char*>(g.name.data()),7)=="mygroup"&&g.name[7]==0);
+                CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available+262144==quota.available);
+                auto expected=regs;expected[3]=0;CHECK(p.gpr==expected);
+                for(unsigned i=0;i<28;++i)if(i<8||i>=12)CHECK(group_guard[i]==m.read(out-8+i,1));
+                for(unsigned i=0;i<16;++i)CHECK(attr_before[i]==m.read(attr+i,1));
+                CHECK(m.spu_group_context_backing().size()==262144);for(auto b:m.spu_group_context_backing())CHECK(b==0);
+                CHECK(proc.spu_image_reference()&&m.spu_image_backing().size()==65536);
+                std::cout<<"NATURAL created normal empty SPU group id=0x"<<std::hex<<g.id<<std::dec<<" name=mygroup count=1 priority=100 context reserved=262144 bytes initialized_threads=0\n";
+            }
+        }
+        if(observed){
+            if(!image){CHECK(r.cpu.reason==Stop::unhandled_import&&!proc.spu_image_reference()&&m.spu_image_backing().empty());for(unsigned i=0;i<32;++i)CHECK(before[i]==m.read(out-8+i,1));}
+            else {
+                CHECK(r.cpu.reason==Stop::budget&&proc.spu_image_reference());const auto& a=*proc.spu_image_reference();
+                CHECK(a.id==0x22000000&&a.descriptor==out&&a.entry==0xd0&&a.segment_count==4&&m.read(out,4)==1&&m.read(out+4,4)==a.id&&!m.read(out+8,8));
+                CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available+0x10000==quota.available);
+                auto expected=regs;expected[3]=0;CHECK(p.gpr==expected);
+                for(unsigned i=0;i<32;++i)if(i<8||i>=24)CHECK(before[i]==m.read(out-8+i,1));
+                const auto backing=m.spu_image_backing();CHECK(backing.size()==0x10000);
+                for(unsigned i=0;i<a.elf_bytes;++i)CHECK(backing[i]==m.read(src+i,1));
+                for(unsigned i=a.elf_bytes;i<backing.size();++i)CHECK(backing[i]==0);
+                Memory local(Spu::local_size);auto loaded=load_spu_elf(backing.first(a.elf_bytes),local);CHECK(loaded&&loaded.entry==a.entry);
+                for(unsigned i=0;i<Spu::local_size;++i){U expected_byte=0;if(i<0x840)expected_byte=backing[0x100+i];else if(i>=0x880&&i<0xbc0)expected_byte=backing[0x980+i-0x880];CHECK(local.read(i,1)==expected_byte);}
+                std::cout<<"NATURAL owned image id=0x"<<std::hex<<a.id<<" entry=0x"<<a.entry<<std::dec<<" ELF bytes="<<a.elf_bytes<<" segments="<<a.segment_count<<" backing="<<backing.size()<<" quota charged=65536 full LS proof=262144 bytes\n";
+                for(unsigned i=0;i<a.segment_count;++i){const auto& seg=a.segments[i];std::cout<<"segment "<<i<<" type="<<seg.type<<" LS=0x"<<std::hex<<seg.ls<<" size=0x"<<seg.size<<" offset=0x"<<seg.offset<<std::dec<<"\n";}
+            }
+        }
+        if(r.cpu.reason!=Stop::budget)break;
+    }
+    if(start){CHECK(retired==4611&&proc.import_calls()==30&&proc.running_spu_references()[0]&&proc.running_spu_references()[0]->retired==141&&proc.running_spu_references()[0]->stop&&proc.running_spu_references()[0]->stop->reason==Stop::channel_fault&&proc.running_spu_references()[0]->stop->pc==0x90&&proc.running_spu_references()[0]->stop->detail==3);}
+    if(connection&&!start){std::string tty;for(auto ch:proc.tty())tty.push_back(static_cast<char>(ch.value));CHECK(tty=="Starting SPU thread group....\n"&&r.syscall==173&&retired==4470&&proc.import_calls()==30);std::cout<<"TTY exact "<<tty.size()<<" bytes: "<<tty;}
+    std::cout<<"NATURAL stop="<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<" syscall="<<std::dec<<r.syscall<<" retired="<<retired<<" imports="<<proc.import_calls()<<"\n";
+}

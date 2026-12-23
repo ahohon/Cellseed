@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version actual second original RSX FIFO and first cooperative SPU signal
+
+- Reuse already-published LBZX in the original rsxtest observer (48 actual LBZX operations); real second CPU PUT PC `0x1afb8`, retirement 5,212,039 /153 imports, PUT `0x1cec` GET `0x1030`, 815 live FIFO words (BE3260 SHA-256 `af75b5285dd606a0b8ad0f8aa165af820c7e527ace11bff4c9b93eb654620693`), 1,024 label words unchanged. The prior explicit LBZX replay rejects method `0x368`; separate shade metadata gate admits only bounded flat/smooth state, then rejects `0x1834` value `0x901` at IO `0x10cc`, nine staged packets/25 writes all rollback. Direct 69,242 checks/9 cases and original 2,726 checks; no second commit or frame.
+- Genuine original PPU raw173 starts the owned SPU group/context; first SPU STQR executes, historical previous unsupported ROTMAI at39 retained as proof. Exact architectural ROTMAI 57,344 vectors/344,068 state checks; current CPU-only start profile runs141 SPU instructions to strict RDCH channel3 fault, PPU4611/30. Retain prior start negative/ownership/chunk-invariance controls with terminal expectation updated to actual new instruction support.
+- Separate explicit SNR wait/cooperative raw184 write: channel tests293/41,193, LV2 owned tests13/60,155. Actual empty SNR1 blocks at SPU141 without retiring, real PPU raw184 writes11, resumed RDCH consumes once at SPU142, stops at next unsupported instruction PC330 opcode5e0fc183, SPU151/PPU5373/32 imports; exactly46 stdout bytes. Computed x*3=33 and x*5=55 not delivered; no event fabricated, no group completion or game claim.
+
 ### Same-version actual CROR/pad-info/analytical VREFP and dormant SPU notification wiring
 
 - Architectural CROR exact truth/alias and reserved encoding checks: 262,145 vectors, 32,768 reserved, 1,179,652 full-state/memory checks. Eight actual original CRORs, next old sys_io PadInfo NID `0x3aaad464` at 5,171,339 /143. Earlier masked MFOCRF taints/undefined-mask guards remain.

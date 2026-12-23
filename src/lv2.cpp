@@ -1615,6 +1615,14 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
             ++primitive_packets;primitive_writes+=count;next_get+=4+4*count;continue;
         }
+        // NV4097 SHADE_MODEL is a single explicit register. Keep shading
+        // execution outside this metadata-only admission.
+        if(rsx_shade_model_metadata_enabled_ && method==0x368){
+            const auto v=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !v || (*v!=0x1d00u && *v!=0x1d01u))return reject(*word,method,v.value_or(0));
+            staged->shade_model=*v;
+            ++state_packets;++state_writes;next_get+=8;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -1631,6 +1639,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
     if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
     if(point_phase==PointPhase::closed){
+        if(staged && staged->shade_model)return reject(0,0x368,*staged->shade_model);
         if(second_frame){
             constexpr std::array<std::uint32_t,14> begins{0x1784,0x17c4,0x17fc,0x1834,0x1864,0x188c,0x18b4,0x18dc,0x1904,0x1934,0x196c,0x19a4,0x19d4,0x1a90};
             constexpr std::array<std::uint32_t,14> ends{0x179c,0x17dc,0x1814,0x184c,0x187c,0x18a4,0x18cc,0x18f4,0x191c,0x194c,0x1984,0x19bc,0x19ec,0x1aa8};
@@ -3000,7 +3009,7 @@ Stop Lv2Process::create_spu_group(Ppu& p,Memory& m) noexcept {
 }
 Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_group_reference_ ||
-       p.gpr[3]!=spu_group_reference_->id ||
+       p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->started ||
        m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes)return Stop::model_limit;
     std::uint32_t dormant=0;
     for(const auto& t:spu_thread_references_)if(t){
@@ -3021,6 +3030,8 @@ bool Lv2Process::valid_spu_user_event_connections() const noexcept {
     return true;
 }
 void Lv2Process::close_spu_thread_references() noexcept {
+    for(auto& active:running_spu_references_)active.reset();
+    next_running_spu_=0;
     // The group destroy path preflights all references. Process exit always
     // releases the entire queue registry after these thread records.
     for(auto& thread:spu_thread_references_)if(thread){
@@ -3034,7 +3045,7 @@ Stop Lv2Process::initialize_spu_thread(Ppu& p,Memory& m) noexcept {
     // A real dormant thread object only. No running state or guest-visible
     // LS mapping, no loader/startup register setup, no async/DEC flags.
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_image_reference_ ||
-       gid!=spu_group_reference_->id || slot>=spu_group_reference_->count || slot>=spu_thread_references_.size() ||
+       gid!=spu_group_reference_->id || spu_group_reference_->started || slot>=spu_group_reference_->count || slot>=spu_thread_references_.size() ||
        spu_thread_references_[slot] || spu_group_reference_->initialized_threads>=spu_group_reference_->count ||
        m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes ||
        m.spu_image_backing().size()!=Memory::spu_image_backing_bytes || image!=spu_image_reference_->descriptor ||
@@ -3126,6 +3137,91 @@ Stop Lv2Process::connect_spu_user_event(std::uint64_t number,Ppu& p,Memory& m) n
             if(!queue->ports)return Stop::model_limit;
             --queue->ports;connection=0;p.gpr[3]=0;return Stop::running;
         }
+    }
+    return Stop::model_limit;
+}
+Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_image_reference_ ||
+       p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->started ||
+       spu_group_reference_->initialized_threads!=spu_group_reference_->count ||
+       m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes || !valid_spu_user_event_connections())return Stop::model_limit;
+    // The open reference initializes its loader in low LS before deploying
+    // the image. Only images that overwrite the whole bounded 0..0x300
+    // loader footprint can use this path without fabricating loader code.
+    bool low_image=false;
+    for(unsigned i=0;i<spu_image_reference_->segment_count;++i){const auto& seg=spu_image_reference_->segments[i];
+        if(seg.type==1&&!seg.ls&&seg.size>=0x300){low_image=true;break;}}
+    if(!low_image)return Stop::model_limit;
+    std::uint32_t count=0;
+    for(std::size_t i=0;i<spu_thread_references_.size();++i){
+        if(running_spu_references_[i])return Stop::model_limit;
+        if(auto& t=spu_thread_references_[i]){
+            if(!t->context||t->group_id!=spu_group_reference_->id||t->image_id!=spu_image_reference_->id||
+               t->slot!=i||i>=spu_group_reference_->count||t->entry!=spu_image_reference_->entry||t->option||t->signal_config>3)return Stop::model_limit;
+            // Until exact nonzero u64 preferred-word argument layout is
+            // established for this profile, admit zero args only.
+            if(std::any_of(t->arguments.begin(),t->arguments.end(),[](auto arg){return arg!=0;}))return Stop::model_limit;
+            ++count;
+        }
+    }
+    if(count!=spu_group_reference_->count)return Stop::model_limit;
+    std::array<std::optional<Lv2RunningSpuReference>,6> staged{};
+    try {
+        for(std::size_t i=0;i<spu_thread_references_.size();++i)if(auto& t=spu_thread_references_[i]){
+            auto active=std::make_unique<Spu>(*t->context);
+            active->gpr.fill({});active->gpr[1]={0x3fff0u,0,0,0};active->pc=t->entry;
+            std::unique_ptr<MfcChannels> signal_channels;
+            if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config});
+            staged[i].emplace(Lv2RunningSpuReference{std::move(active),0,{},std::move(signal_channels),{},0,0});
+        }
+    } catch(const std::bad_alloc&) {return Stop::model_limit;}
+    // All allocations and state checks before committing the transition.
+    // Transfer the bounded private LS ownership to actual runnable contexts.
+    running_spu_references_=std::move(staged);
+    for(auto& t:spu_thread_references_)if(t)t->context.reset();
+    next_running_spu_=0;spu_group_reference_->started=true;p.gpr[3]=0;return Stop::running;
+}
+bool Lv2Process::service_spu_group_execution() noexcept {
+    if(!spu_group_reference_ || !spu_group_reference_->started)return true;
+    // Explicit deterministic cooperative model, one actual SPU CPU step per
+    // PPU instruction opportunity, round-robin among owned initialized slots.
+    // Signal-only opt-in blocks without retiring an empty RDCH, allowing the
+    // real PPU to progress until it actually writes the corresponding SNR.
+    bool found=false;
+    for(std::size_t n=0;n<running_spu_references_.size();++n){
+        const auto i=(next_running_spu_+n)%running_spu_references_.size();
+        auto& current=running_spu_references_[i];if(!current)continue;
+        found=true;
+        if(!current->context||current->stop)return false;
+        if(current->signal_wait){
+            const auto ch=current->signal_wait->detail;
+            if(!current->signal_channels || (ch!=3&&ch!=4))return false;
+            if(current->signal_channels->signal_count(ch-3)!=1u)continue;
+        }
+        const auto pc=current->context->pc;
+        std::uint32_t opcode=0;const bool fetched=current->context->local.fetch32(pc,opcode);
+        auto result=current->signal_channels?current->signal_channels->run(1):current->context->step();
+        current->retired+=result.retired;
+        next_running_spu_=(i+1)%running_spu_references_.size();
+        if(result.reason==Stop::channel_wait && !result.retired && current->signal_channels && (result.detail==3||result.detail==4)){
+            current->signal_wait=result;return true;
+        }
+        if(result.reason==Stop::running || (current->signal_channels&&result.reason==Stop::budget&&result.retired==1)){
+            if(current->signal_channels&&fetched&&(opcode>>21)==0x00d && (((opcode>>7)&127u)==3||((opcode>>7)&127u)==4))++current->signal_reads;
+            current->signal_wait.reset();return true;
+        }
+        result.retired=current->retired;current->stop=result;return false;
+    }
+    // All owned SPUs may be blocked on real empty SNRs. PPU still runnable.
+    return found;
+}
+Stop Lv2Process::write_spu_thread_signal(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_group_reference_->started || p.gpr[4]>1 || p.gpr[5]>UINT32_MAX)return Stop::model_limit;
+    for(std::size_t i=0;i<spu_thread_references_.size();++i)if(const auto& t=spu_thread_references_[i];t&&t->id==p.gpr[3]){
+        auto& active=running_spu_references_[i];
+        if(t->group_id!=spu_group_reference_->id||!active||!active->context||active->stop||!active->signal_channels||
+           !active->signal_channels->host_write_signal(static_cast<unsigned>(p.gpr[4]),static_cast<std::uint32_t>(p.gpr[5])))return Stop::model_limit;
+        ++active->signal_writes;p.gpr[3]=0;return Stop::running;
     }
     return Stop::model_limit;
 }
@@ -4438,13 +4534,17 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     }
     std::uint64_t retired = 0;
     while (retired < budget) {
+        if(!service_spu_group_execution()){
+            // Preserve the actual separate SPU Result, not a PPU exit/fault PC.
+            terminal_=Lv2Result{{Stop::model_limit,retired,ppu.pc,0}};return *terminal_;
+        }
         if(!service_rsx_context(memory)) {
             terminal_=Lv2Result{{Stop::model_limit,retired,ppu.pc,0}};
             return *terminal_;
         }
         // The idle profile has no FIFO engine; catch publication/forged
         // device-owned words immediately after a guest store, before polling.
-        auto trap=rsx_context_?ppu.step(memory):ppu.run(memory,budget-retired);
+        auto trap=(rsx_context_ || (spu_group_reference_&&spu_group_reference_->started))?ppu.step(memory):ppu.run(memory,budget-retired);
         retired += trap.retired;
         trap.retired = retired;
         if(!service_rsx_context(memory)) {
@@ -4586,6 +4686,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
+        case 184: { // sys_spu_thread_write_snr
+            if(!spu_signal_wait_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=write_spu_thread_signal(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 187: // sys_spu_thread_set_spu_cfg
         case 188: { // sys_spu_thread_get_spu_cfg
             if(!spu_signal_config_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
@@ -4597,6 +4703,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         case 192: { // sys_spu_thread_disconnect_event
             if(!spu_user_event_connection_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
             const auto outcome=connect_spu_user_event(number,ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
+        case 173: { // sys_spu_thread_group_start
+            if(!spu_group_start_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=start_spu_group(ppu,memory);
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

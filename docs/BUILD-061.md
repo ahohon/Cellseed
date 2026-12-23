@@ -52,3 +52,5 @@ The later explicit [MFOCRF defined-mask model](PPU-MFOCRF-DEFINED-MASK.md) admit
 The later same-version [empty event queue](PSL1GHT-SPU-EVENT-QUEUE.md) and [dormant thread](PSL1GHT-SPU-DORMANT-THREAD.md) opt-ins retain these earlier strict and quota controls; no event delivery or SPU execution is claimed.
 
 The later same-version [CROR](PPU-CROR.md), [pad info replay](RSXTEST-PAD-INFO-REPLAY.md), [analytical VREFP](PPU-VREFP-ANALYTICAL-MODEL.md), [signal config](PSL1GHT-SPU-SIGNAL-CONFIG.md) and [event attachment](PSL1GHT-SPU-USER-EVENT-ATTACHMENT.md) checkpoints preserve these prior controls without claiming SPU launch or a new scene.
+
+The later same-version [second actual FIFO](RSXTEST-SECOND-PUT.md), [shade state](RSXTEST-SHADE-METADATA.md), [group start](PSL1GHT-SPU-GROUP-START.md), [ROTMAI](SPU-ROTMAI.md) and [signal wait](PSL1GHT-SPU-SIGNAL-WAIT.md) retain prior strict controls; no second original rsxtest publication or delivered SPU results.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cellseed/cpu.hpp"
+#include "cellseed/mfc.hpp"
 #include "cellseed/elf.hpp"
 #include "cellseed/prx_import.hpp"
 #include "cellseed/gcm_probe.hpp"
@@ -233,7 +234,7 @@ struct FlipAppendState {
 // guessed initial defaults. Each optional word is absent until committed.
 struct RsxRasterState {
     std::optional<std::uint32_t> color_mask,mrt_mask,viewport_horizontal,viewport_vertical,clip_min,clip_max,
-        clear_color,depth_test,depth_func;
+        clear_color,depth_test,depth_func,shade_model;
     std::array<std::optional<std::uint32_t>,8> viewport_transform{};
     std::uint64_t packets=0,writes=0;
 };
@@ -458,6 +459,7 @@ struct Lv2SpuImageReference {
 struct Lv2SpuGroupReference {
     std::uint32_t id,count,priority,name_size,context_bytes,initialized_threads=0;
     std::array<std::uint8_t,128> name{};
+    bool started=false;
 };
 struct Lv2OwnedEventQueueReference {
     using Event=std::array<std::uint64_t,4>;
@@ -477,6 +479,14 @@ struct Lv2DormantSpuThreadReference {
     std::uint32_t signal_config=0; // two signal-notification OR/overwrite bits
     // Owned PPU event queue ID per user event port; zero means disconnected.
     std::array<std::uint32_t,64> user_event_connections{};
+};
+struct Lv2RunningSpuReference {
+    std::unique_ptr<Spu> context;
+    std::uint64_t retired=0;
+    std::optional<Result> stop;
+    std::unique_ptr<MfcChannels> signal_channels;
+    std::optional<Result> signal_wait;
+    std::uint64_t signal_writes=0,signal_reads=0;
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -595,6 +605,13 @@ private:
     bool spu_user_event_connection_reference_enabled_=false;
     [[nodiscard]] Stop connect_spu_user_event(std::uint64_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_spu_user_event_connections() const noexcept;
+    bool spu_group_start_reference_enabled_=false;
+    std::array<std::optional<Lv2RunningSpuReference>,6> running_spu_references_{};
+    std::size_t next_running_spu_=0;
+    [[nodiscard]] Stop start_spu_group(Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool service_spu_group_execution() noexcept;
+    bool spu_signal_wait_reference_enabled_=false;
+    [[nodiscard]] Stop write_spu_thread_signal(Ppu&,Memory&) noexcept;
     bool owned_event_queue_reference_enabled_=false;
     static constexpr std::size_t owned_event_queue_limit_=4;
     std::array<std::optional<Lv2OwnedEventQueueReference>,owned_event_queue_limit_> owned_event_queues_{};
@@ -636,6 +653,7 @@ private:
     std::optional<RsxXrgbPreserveStorageModel> rsx_xrgb_preserve_storage_model_;
     std::optional<RsxXrgbBackendLabelModel> rsx_xrgb_backend_label_model_;
     std::optional<RsxIdleBarrierModel> rsx_idle_barrier_model_;
+    bool rsx_shade_model_metadata_enabled_=false;
     std::optional<RsxXrgbHeadlessReadback> rsx_xrgb_headless_readback_;
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
@@ -833,6 +851,15 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || !owned_event_queue_reference_enabled_ || spu_user_event_connection_reference_enabled_)return false;
         spu_user_event_connection_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spu_group_start_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || spu_group_start_reference_enabled_)return false;
+        spu_group_start_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_signal_wait_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_config_reference_enabled_ || spu_signal_wait_reference_enabled_)return false;
+        spu_signal_wait_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& running_spu_references() const noexcept {return running_spu_references_;}
     [[nodiscard]] const auto& owned_event_queues() const noexcept {return owned_event_queues_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !main_priority_query_enabled_ || !spu_resource_limits_reference_enabled_ || spurs_attribute_reference_enabled_)return false;
@@ -1423,6 +1450,11 @@ public:
            rsx_idle_barrier_model_ || rsx_xrgb_clear_probe_ || rsx_xrgb_backend_label_model_ ||
            rsx_point_bridge_ || static1_capture_expected_)return false;
         rsx_idle_barrier_model_.emplace(RsxIdleBarrierModel{owned_index,{}});return true;
+    }
+    // Explicit register metadata only; no shading or interpolation execution.
+    bool enable_rsx_shade_model_metadata() noexcept {
+        if(main_cpu_ || !rsx_raster_state_ || rsx_shade_model_metadata_enabled_)return false;
+        rsx_shade_model_metadata_enabled_=true;return true;
     }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;

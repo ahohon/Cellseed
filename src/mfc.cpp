@@ -10,6 +10,22 @@ constexpr unsigned mfc_lsa = 16, mfc_eah = 17, mfc_eal = 18, mfc_size = 19,
 constexpr std::uint32_t cmd_get = 0x0040, cmd_put = 0x0020;
 }
 
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile)
+    : ram_(ram),spu_(spu),signal_only_(true),signal_config_(profile.config) {
+    if(signal_config_>3)throw std::invalid_argument("signal configuration must be 0..3");
+}
+bool MfcChannels::host_write_signal(unsigned index,std::uint32_t value) noexcept {
+    if(!signal_only_||index>=signals_.size())return false;
+    auto& signal=signals_[index];
+    // Count is pending/not-pending, independent of whether the 32-bit value is zero.
+    if(signal&&(signal_config_&(1u<<index)))signal=*signal|value;
+    else signal=value;
+    return true;
+}
+std::optional<std::uint32_t> MfcChannels::pop_signal(unsigned index) noexcept {
+    if(!signal_only_||index>=signals_.size())return std::nullopt;
+    const auto value=signals_[index];signals_[index].reset();return value;
+}
 MfcChannels::MfcChannels(Memory& ram,Spu& spu,InboundMailboxProfile profile)
     : ram_(ram),spu_(spu),inbound_capacity_(profile.capacity) {
     if(!inbound_capacity_||inbound_capacity_>max_inbound_capacity_)
@@ -142,6 +158,7 @@ bool MfcChannels::issue(std::uint32_t word) noexcept {
 }
 
 bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
+    if(signal_only_)return fail(MfcFault::wrong_channel,ch,value);
     switch (ch) {
     case mfc_lsa: lsa_ = value; return true;
     case mfc_eah: eah_ = value; return true;
@@ -165,6 +182,7 @@ bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
 }
 
 bool MfcChannels::read(unsigned ch, std::uint32_t& value) noexcept {
+    if(signal_only_)return fail(MfcFault::wrong_channel,ch);
     if (ch != mfc_rdtagstat) return fail(MfcFault::wrong_channel, ch);
     if (!status_) return fail(MfcFault::no_status, ch);
     value = *status_;
