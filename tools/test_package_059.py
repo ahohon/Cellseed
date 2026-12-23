@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 import zipfile
-from package_058 import SOURCE_ROOTS, SOURCE_TOP, WINDOWS_BUILD_FILES, source_entries, windows_entries, write_zip, digest, generate_owned_fixtures, ROOT, write_windows_archives, validate_windows_union
+from package_059 import SOURCE_ROOTS, SOURCE_TOP, WINDOWS_BUILD_FILES, source_entries, windows_entries, write_zip, digest, generate_owned_fixtures, ROOT, write_windows_archives, validate_windows_union
 
 
 class Packaging(unittest.TestCase):
@@ -69,7 +69,7 @@ class Packaging(unittest.TestCase):
 
     def test_measured_zip_size_exact(self):
         import random
-        from package_058 import measure_windows_members, measured_zip_size
+        from package_059 import measure_windows_members, measured_zip_size
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rng = random.Random(42)
@@ -138,7 +138,7 @@ class Packaging(unittest.TestCase):
             root = Path(tmp)
             build = root / "build"
             build.mkdir()
-            for d, name in (("docs", "BUILD-058.md"), ("launcher", "README.md")):
+            for d, name in (("docs", "BUILD-059.md"), ("launcher", "README.md")):
                 (root / d).mkdir()
                 (root / d / name).write_text("docs")
             pe = bytearray(90)
@@ -175,7 +175,7 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(root_arg, root)
                 shutil.copytree(golden, dest, dirs_exist_ok=True)
             def cached_probe():
-                with mock.patch("package_058.generate_owned_fixtures", side_effect=replay_golden) as regeneration:
+                with mock.patch("package_059.generate_owned_fixtures", side_effect=replay_golden) as regeneration:
                     try:
                         return windows_entries(root, build)
                     finally:
@@ -271,7 +271,7 @@ class Packaging(unittest.TestCase):
                     cached_probe()
                 f.write_bytes(correct)
 
-            for name in ("lv2-wrapper-all-wrapper.elf", "lv2-zombies-orphan-preserve.elf", "lv2-detached-reuse-fresh-reuse.elf", "lv2-detached-pair-pair-exit.elf", "lv2-detached-trio-trio-exit.elf", "lv2-detached-quartet-quartet-exit.elf", "lv2-joinable-wave-wave-normal.elf", "lv2-multi-mutex-alias-deadline.elf", "lv2-semaphore-atomic-timeout.elf", "lv2-semaphore-reuse-stale-join.elf", "lv2-semaphore-detached-both-timeout.elf", "lv2-semaphore-detached-pair-aliased-output.elf", "lv2-semaphore-detached-trio-deadline-before.elf"):
+            for name in ("lv2-wrapper-all-wrapper.elf", "lv2-zombies-orphan-preserve.elf", "lv2-detached-reuse-fresh-reuse.elf", "lv2-detached-pair-pair-exit.elf", "lv2-detached-trio-trio-exit.elf", "lv2-detached-quartet-quartet-exit.elf", "lv2-joinable-wave-wave-normal.elf", "lv2-multi-mutex-alias-deadline.elf", "lv2-semaphore-atomic-timeout.elf", "lv2-semaphore-reuse-stale-join.elf", "lv2-semaphore-detached-both-timeout.elf", "lv2-semaphore-detached-pair-aliased-output.elf", "lv2-semaphore-detached-trio-deadline-before.elf", "lv2-semaphore-poster-joinable-before-third-wait.elf", "lv2-semaphore-poster-second-before-first-reap.elf"):
                 f=build / "qa" / name
                 correct=f.read_bytes();f.write_bytes(correct+b"not our fixture")
                 with self.assertRaisesRegex(ValueError, "fixture differs"):

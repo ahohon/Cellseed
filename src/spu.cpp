@@ -386,6 +386,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                     // Only the low 16 product bits survive, independent of signedness.
                     gpr[rt][i] = ((gpr[ra][i] >> 16) * (gpr[rb][i] & 0xffffu)) << 16;
                 break;
+            case 0x346: { // mpyhha: signed high-halfword multiply plus old RT, modulo 2^32 (ISA 1.2 p.80)
+                Quad out{};
+                for (unsigned i=0;i<4;++i)
+                    out[i]=mpy_signed(gpr[ra][i]>>16,gpr[rb][i]>>16)+gpr[rt][i];
+                gpr[rt]=out;
+                break;
+            }
             case 0x3c6: { // mpyhh: signed high-halfword product, full 32-bit result (ISA 1.2 p.79)
                 Quad out{};
                 for (unsigned i=0;i<4;++i)
@@ -397,6 +404,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 Quad out{};
                 for (unsigned i=0;i<4;++i)
                     out[i]=sign_extend(mpy_signed(gpr[ra][i],gpr[rb][i])>>16,16);
+                gpr[rt]=out;
+                break;
+            }
+            case 0x3ce: { // mpyhhu: unsigned high-halfword product, full 32-bit result (ISA 1.2 p.81)
+                Quad out{};
+                for (unsigned i=0;i<4;++i)
+                    out[i]=(gpr[ra][i]>>16)*(gpr[rb][i]>>16);
                 gpr[rt]=out;
                 break;
             }

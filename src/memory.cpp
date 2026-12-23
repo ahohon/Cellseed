@@ -30,6 +30,34 @@ bool Memory::install_sparse_image(std::vector<SparseImageRegion>&& regions) noex
     }
     sparse_image_.swap(regions);return true;
 }
+bool Memory::prepare_sparse_initial_tls(std::uint32_t va,std::uint32_t filesz,std::uint32_t memsz) noexcept {
+    // All bounds and provenance are validated before the exact commit.
+    // The existing compact loader reserved this flat slot from PT_LOAD.
+    if(!sparse_tls_template_ || sparse_initial_tls_active_ || !has_sparse_image() ||
+       bytes_.size()<initial_tls_end || main_stack_.empty())return false;
+    const auto& t=*sparse_tls_template_;
+    if(t.va!=va || t.filesz!=filesz || t.memsz!=memsz || !memsz || filesz>memsz ||
+       memsz>initial_tls_end-initial_tls_data || !t.alignment ||
+       (t.alignment&(t.alignment-1)) || t.alignment>0x1000u ||
+       va%t.alignment || initial_tls_data%t.alignment ||
+       va>=initial_tls_region || std::uint64_t(va)+memsz>initial_tls_region ||
+       va>bytes_.size() || filesz>bytes_.size()-va ||
+       (filesz && data_prefix(va,filesz,false)!=filesz))return false;
+    // No readable/writable ELF segment (including a caller's later
+    // changed segment descriptors) may alias this reserved slot.
+    const auto overlaps=[](const GuestRange& r){
+        return r.length && r.begin<initial_tls_end &&
+            (r.begin>=initial_tls_region || r.length>initial_tls_region-r.begin);
+    };
+    if(std::any_of(image_readable_.begin(),image_readable_.end(),overlaps) ||
+       std::any_of(image_writable_.begin(),image_writable_.end(),overlaps))return false;
+    auto* out=bytes_.data()+initial_tls_data;
+    std::fill_n(out-initial_tls_system,initial_tls_system,0);
+    if(filesz)std::copy_n(bytes_.data()+va,filesz,out);
+    std::fill_n(out+filesz,memsz-filesz,0);
+    sparse_initial_tls_active_=true;
+    return true;
+}
 void Memory::clear_rsx_io() noexcept {
     rsx_ea_.fill(0);rsx_io_.fill(io_unmapped);
 }
@@ -295,12 +323,28 @@ bool Memory::enable_large_user_arena() noexcept {
     clear_rsx_io();
     return true;
 }
+bool Memory::allocate_mmapper_object(std::uint64_t size) noexcept {
+    // Exact one bounded physical object. Private eager host backing
+    // and quota are committed together; no guest EA is installed.
+    if(!sparse_initial_tls_active_ || !mmapper_object_backing_.empty() ||
+       size!=mmapper_object_bytes || user_memory_size().available<size)return false;
+    try{
+        std::vector<std::uint8_t> staged(static_cast<std::size_t>(size),0);
+        staged.swap(mmapper_object_backing_);
+    }catch(const std::bad_alloc&){return false;}
+    return true;
+}
+void Memory::close_mmapper_object() noexcept {std::vector<std::uint8_t>().swap(mmapper_object_backing_);}
+bool Memory::mmapper_backing_zeroed() const noexcept {
+    return mmapper_object_backing_.size()==mmapper_object_bytes &&
+        std::all_of(mmapper_object_backing_.begin(),mmapper_object_backing_.end(),[](auto b){return b==0;});
+}
 std::uint32_t Memory::allocate_pages(std::uint64_t length, std::uint32_t alignment) {
     if ((alignment != page && alignment != 16 * page) || !length || length % alignment ||
         length > page * heap_pages_ || bytes_.size() > arena_base) return 0;
     const auto count = static_cast<std::uint32_t>(length / page);
     // Keep the ownership span length explicitly bounded before subtracting.
-    if (count == 0 || count > heap_pages_) return 0;
+    if (count == 0 || count > heap_pages_ || length>user_memory_size().available) return 0;
     for (std::uint32_t i = 0; i <= heap_pages_ - count; i += alignment / page) {
         const auto first = ownership_.begin() + i;
         if (!std::all_of(first, first + count, [](auto mark) { return mark == 0; })) continue;
@@ -324,13 +368,16 @@ void Memory::close_user_pages() noexcept {
     clear_rsx_io();ownership_1m_.fill(false);
     ownership_.fill(0);
     std::vector<std::uint8_t>().swap(heap_);
+    close_mmapper_object();
 }
 UserMemorySize Memory::user_memory_size() const noexcept {
-    // Match the exact set of pages managed by allocate_pages/free_pages;
+    // Shared quota: exact heap allocation pages plus the optional mmapper object;
     // baseline image, MMIO, thread-stack reservations and host memory are not here.
     if (bytes_.size()>arena_base) return {};
     const auto free=std::count(ownership_.begin(),ownership_.begin()+heap_pages_,std::uint16_t{0});
-    return {heap_pages_*page,static_cast<std::uint32_t>(free)*page};
+    const auto free_bytes=static_cast<std::uint32_t>(free)*page;
+    const auto held=static_cast<std::uint32_t>(mmapper_object_backing_.size());
+    return {heap_pages_*page,held<=free_bytes?free_bytes-held:0u};
 }
 bool Memory::free_pages(std::uint64_t start) noexcept {
     if (start < arena_base || start >= arena_base + page * heap_pages_ || start % page) return false;
@@ -408,7 +455,8 @@ bool Memory::copy_from(std::uint64_t dst, const Memory& source,
         // accidentally admit an inter-Memory transfer (e.g. SPU DMA)
         // merely because the guest address is now backed.
         if((destination_sparse && !destination_sparse->writable) ||
-           (&source!=this && (destination_sparse || source_sparse)))return false;
+           (&source!=this && (destination_sparse || source_sparse ||
+             initial_tls_intersects(dst,count) || source.initial_tls_intersects(src,count))))return false;
         std::memmove(data_at(dst),
                      source.data_at(src),
                      static_cast<std::size_t>(count));

@@ -1,4 +1,4 @@
-"""Bounded full-float MOV, MUL, ADD, exact-grid DP3/MAD/FRC/FLR and two-FRC windows, multi-register MIN/MAX, exact-half literal MOV and texture-unit-zero TEX programs."""
+"""Bounded full-float MOV, MUL, ADD, exact-grid DP3/MAD/FRC/FLR and two-FRC/MAD-FRC windows, multi-register MIN/MAX, exact-half literal MOV and texture-unit-zero TEX programs."""
 from dataclasses import dataclass
 import math
 from struct import pack, unpack
@@ -502,12 +502,16 @@ class MultiFloorProgram(MultiMaxProgram):
 class TwoFrcProgram(MultiMinProgram):
     operation: tuple
 
-    def evaluate_intermediates(self,varying):
+    def initial_bank(self,varying):
         if len(varying)!=4:raise Unsupported("incomplete varying")
         bank=tuple(tuple(None for _ in range(4)) for _ in range(4))
         for m in self.initializers:
             value=tuple(varying[m.lanes[i]] if m.write_mask&(1<<i) else None for i in range(4))
             bank=tuple(value if j==m.dst else r for j,r in enumerate(bank))
+        return bank
+
+    def evaluate_intermediates(self,varying):
+        bank=self.initial_bank(varying)
         first=self.operation[0].execute(bank)
         second=self.operation[1].execute(first)
         return first,second
@@ -547,10 +551,51 @@ def _decode_two_frc(local,offset,moves,masks,index):
 class MultiMadProgram(MultiMaxProgram):
     operation: MadInstruction
 
+def execute_mad_frc_window(bank,mad,frc):
+    """Two genuine arithmetic rows, with dynamic dependent-domain proof."""
+    first=mad.execute(bank)
+    if frc.src_reg==mad.dst:
+        for i in range(4):
+            lane=frc.lanes[i]
+            if frc.write_mask&(1<<i) and mad.write_mask&(1<<lane):
+                v=first[mad.dst][lane]
+                # MAD can produce exact Q16 and magnitude up to six. Only
+                # a consumed Q8 value inside the existing FRC domain is
+                # admitted; an unconsumed wide result remains intact.
+                if abs(v)>2 or v*256!=int(v*256):
+                    raise Unsupported("consumed MAD result outside bounded FRC Q8 domain")
+    return first,frc.execute(first)
+
+@dataclass(frozen=True)
+class MixedMadFrcProgram(TwoFrcProgram):
+    def evaluate_intermediates(self,varying):
+        return execute_mad_frc_window(self.initial_bank(varying),*self.operation)
+
+def _decode_mad_frc_window(local,pos,moves,masks,mad):
+    if not moves:raise Unsupported("MAD/FRC window requires input MOV")
+    live=masks.copy()
+    for j in range(4):
+        if mad.write_mask&(1<<j) and any(not live[r]&(1<<lanes[j]) for r,lanes in
+                                        ((mad.a_reg,mad.a),(mad.b_reg,mad.b),(mad.c_reg,mad.c))):
+            raise Unsupported("MAD/FRC window MAD reads undefined lane")
+    live[mad.dst]|=mad.write_mask
+    frc=decode_register_frc_instruction(local[pos+16:pos+32],end=False)
+    if any(not live[frc.src_reg]&(1<<frc.lanes[j]) for j in range(4) if frc.write_mask&(1<<j)):
+        raise Unsupported("MAD/FRC window FRC reads undefined lane")
+    live[frc.dst]|=frc.write_mask
+    if live[frc.dst]!=15:raise Unsupported("MAD/FRC window leaves undefined output lane")
+    if _instruction(local[pos+32:pos+48])!=(0x01001e01,0x1c9dc800|(frc.dst<<2),0x0001c800,0x0001c800):
+        raise Unsupported("MAD/FRC window requires canonical terminal identity MOV to R0")
+    selected=tuple(m.lanes[j] for m in moves for j in range(4) if m.write_mask&(1<<j))
+    return MixedMadFrcProgram(moves[0].source,(),tuple(moves),(mad,frc),selected)
+
 def _decode_multi_mad(local,offset,moves,masks,index):
     # One actual nonterminal MAD with strict identity export from its dst.
     pos=offset+index*16
     op=decode_mad_instruction(local[pos:pos+16],end=False)
+    next_word,_,_,_=_instruction(local[pos+16:pos+32])
+    if (next_word>>24)&63==0x10 and not next_word&1:
+        return _decode_mad_frc_window(local,pos,moves,masks,op)
     if not moves:raise Unsupported("MAD requires input MOV")
     for j in range(4):
         if op.write_mask&(1<<j) and any(not masks[r]&(1<<lanes[j]) for r,lanes in

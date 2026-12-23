@@ -343,6 +343,11 @@ int main(int argc,char** argv)try{
         std::cout<<"SPU owned drain: exact 2097152/2097152 cumulative, fixed 262144 sink, full/settled/ownership controls, atomic span/capacity refusals\n";
         return 0;
     }
+    if(argc==2&&std::string_view(argv[1])=="--drainable-sink-4m"){
+        drainable_sink(SpuPrintfSinkProfile::drainable_256k_4m,4194304);
+        std::cout<<"SPU owned drain: exact 4194304/4194304 cumulative, fixed 262144 sink, full/settled/ownership controls, atomic span/capacity refusals\n";
+        return 0;
+    }
     REQUIRE(argc==1);
     success_and_phases();malformed_capture();ownership_and_mutation();output_capacity();
     std::cout<<"SPU owned printf event: 4/4 lifecycle groups, exact 2-stage host event/response, bounded integer formatting, atomic malformed/unowned/capacity refusals\n";

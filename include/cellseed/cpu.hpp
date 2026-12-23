@@ -20,6 +20,8 @@ struct Result {
 };
 
 struct GuestRange { std::uint64_t begin, length; };
+struct ElfOptions;
+struct ElfResult;
 struct UserMemorySize { std::uint32_t total, available; };
 // Explicit high static image backing; never a heap or device mapping.
 // Enforce write permission for these new high regions, both CPU and HLE.
@@ -54,6 +56,9 @@ class Memory {
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> heap_, main_stack_;
+    // One explicit mmapper physical object, charged to the same user
+    // quota but deliberately without any guest virtual mapping.
+    std::vector<std::uint8_t> mmapper_object_backing_;
     std::array<std::vector<std::uint8_t>,10> worker_stack_,worker_tls_;
     std::size_t worker_slot_limit_=2;
     [[nodiscard]] bool covers_worker(std::uint64_t,std::uint64_t) const noexcept;
@@ -62,6 +67,17 @@ class Memory {
     std::uint32_t minimum_data_address_=0; // enable a null-page guard only on compact main startup
     [[nodiscard]] bool covers_stack(std::uint64_t a, std::uint64_t n) const noexcept;
     std::vector<GuestRange> image_writable_, image_readable_;
+    // Loader-recorded template, never supplied by a guest or generic
+    // sparse allocation API. Only a successfully validated sparse ELF
+    // may record it for the separate explicit pre-entry TLS profile.
+    struct SparseTlsTemplate {std::uint32_t va,filesz,memsz,alignment;};
+    std::optional<SparseTlsTemplate> sparse_tls_template_;
+    bool sparse_initial_tls_active_=false;
+    friend ElfResult load_elf(std::span<const std::uint8_t>,Memory&,ElfOptions);
+    [[nodiscard]] bool initial_tls_intersects(std::uint64_t a,std::uint64_t n) const noexcept {
+        return sparse_initial_tls_active_ && n && a<initial_tls_end &&
+            (a>=initial_tls_region || n>initial_tls_region-a);
+    }
     std::vector<SparseImageRegion> sparse_image_;
     [[nodiscard]] const SparseImageRegion* sparse_region(std::uint64_t,std::uint64_t) const noexcept;
 
@@ -139,6 +155,14 @@ public:
     static constexpr std::uint32_t sparse_image_begin=0x10000000u,sparse_image_end=0x20000000u;
     static constexpr std::uint32_t sparse_image_bytes_limit=0x1000000u;
     static constexpr std::size_t sparse_image_region_limit=8;
+    // Same reserved flat slot as the existing import-initialized TLS,
+    // but no new mappings. Only this pre-entry profile marks it NX and
+    // denies cross-Memory transfer into/out of the reserved extent.
+    static constexpr std::uint32_t initial_tls_region=0x1fd0000u,initial_tls_end=0x1fe0000u;
+    static constexpr std::uint32_t initial_tls_data=initial_tls_region+0x1000u;
+    static constexpr std::uint32_t initial_tls_system=0x30u,initial_tls_tp=initial_tls_data+0x7000u;
+    [[nodiscard]] bool prepare_sparse_initial_tls(std::uint32_t va,std::uint32_t filesz,std::uint32_t memsz) noexcept;
+    [[nodiscard]] bool sparse_initial_tls_active() const noexcept {return sparse_initial_tls_active_;}
     [[nodiscard]] bool install_sparse_image(std::vector<SparseImageRegion>&&) noexcept;
     [[nodiscard]] bool has_sparse_image() const noexcept {return !sparse_image_.empty();}
     [[nodiscard]] bool covers_sparse_image(std::uint64_t a,std::uint64_t n) const noexcept {
@@ -168,6 +192,11 @@ public:
     // Terminate this process' virtual allocations; the static image is kept for diagnostics.
     void close_user_pages() noexcept;
     [[nodiscard]] UserMemorySize user_memory_size() const noexcept;
+    static constexpr std::uint32_t mmapper_object_bytes=0x100000u;
+    [[nodiscard]] bool allocate_mmapper_object(std::uint64_t size) noexcept;
+    void close_mmapper_object() noexcept;
+    [[nodiscard]] std::size_t mmapper_backing_size() const noexcept {return mmapper_object_backing_.size();}
+    [[nodiscard]] bool mmapper_backing_zeroed() const noexcept;
     [[nodiscard]] bool free_pages(std::uint64_t start) noexcept;
     [[nodiscard]] std::size_t size() const { return bytes_.size(); }
     // Diagnostic comparison of the primary flat byte extent only. SPU
@@ -178,6 +207,7 @@ public:
     // Instruction fetch uses one range check and fixed-width big-endian assembly.
     [[nodiscard]] bool fetch32(std::uint64_t address, std::uint32_t& word) const noexcept {
         if (address < minimum_data_address_ || address > bytes_.size() || bytes_.size() - address < 4) return false;
+        if(initial_tls_intersects(address,4))return false;
         const auto* p = bytes_.data() + static_cast<std::size_t>(address);
         word = (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16)
              | (std::uint32_t{p[2]} << 8) | std::uint32_t{p[3]};

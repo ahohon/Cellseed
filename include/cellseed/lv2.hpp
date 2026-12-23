@@ -53,6 +53,13 @@ struct GcmFlipHandlerState {
     bool operator==(const GcmFlipHandlerState&) const = default;
 };
 
+// A process-local opaque memory handle with one physical backing.
+// No guest virtual address until a separate mapping model is admitted.
+struct MmapperMemoryObject {
+    std::uint32_t id=0,size=0,alignment=0;
+    std::uint64_t flags=0;
+};
+
 // A single explicit virtual-only 256 MiB reservation. No physical
 // allocation, mapping, access rights, or guest pointer exposure beyond the
 // returned address; the entire interval remains inaccessible.
@@ -350,9 +357,15 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
+    bool mmapper_memory_object_enabled_=false;
+    std::optional<MmapperMemoryObject> mmapper_memory_object_;
+    [[nodiscard]] Stop mmapper_allocate_memory(Ppu&,Memory&) noexcept;
     bool mmapper_address_reservation_enabled_=false;
     std::optional<MmapperAddressReservation> mmapper_address_reservation_;
     [[nodiscard]] Stop mmapper_reserve_address(Ppu&,Memory&) noexcept;
+    bool sparse_spinlock_unlock_enabled_=false;
+    std::uint32_t sparse_spinlock_unlocks_=0;
+    [[nodiscard]] Stop sparse_spinlock_unlock(Ppu&,Memory&) noexcept;
     bool sparse_spinlock_lock_enabled_=false;
     struct SparseSpinlockRecord {std::uint64_t address=0;bool held=false;};
     std::array<SparseSpinlockRecord,64> sparse_spinlocks_{};
@@ -456,7 +469,7 @@ private:
         std::array<std::optional<JoinWait>,11> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
-        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false,semaphore_detached_pair=false,semaphore_detached_trio=false;
+        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false,semaphore_detached_pair=false,semaphore_detached_trio=false,semaphore_poster_joinable=false,semaphore_poster_second=false;
         [[nodiscard]] static constexpr std::uint64_t original_id(std::size_t i) noexcept {
             return i?0x1000001ull+i:main_thread_id;
         }
@@ -535,6 +548,9 @@ private:
     std::uint64_t clock_us_ = 0, wake_us_ = 0;
 public:
     explicit Lv2Process(std::optional<CellTls> tls={}) : tls_(tls) {}
+    // Explicit host pre-entry setup for the modern static sparse ABI;
+    // the old import-initialized path is unchanged unless selected here.
+    [[nodiscard]] bool prepare_sparse_main_tls(Ppu&,Memory&,const ElfResult&) noexcept;
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     // Explicit pre-start, single-PPU high sparse data profile only.
     bool enable_sparse_spinlock_initialize() noexcept {
@@ -564,6 +580,22 @@ public:
         for(std::size_t i=0;i<sparse_spinlock_count_;++i)
             if(sparse_spinlocks_[i].address==address)return sparse_spinlocks_[i].held;
         return false;
+    }
+    // Explicit matching single-owner unlock, exact reference-model
+    // held word and initialized ownership metadata required.
+    [[nodiscard]] bool enable_sparse_spinlock_unlock() noexcept {
+        if(main_cpu_ || thread_pair_ || !sparse_spinlock_lock_enabled_ || sparse_spinlock_unlock_enabled_)return false;
+        sparse_spinlock_unlock_enabled_=true;return true;
+    }
+    [[nodiscard]] std::uint32_t sparse_spinlock_unlocks() const noexcept {return sparse_spinlock_unlocks_;}
+    // Explicit one physical object, prior sparse startup/reservation
+    // profile required. Mapping and free imports remain unsupported.
+    [[nodiscard]] bool enable_mmapper_memory_object() noexcept {
+        if(main_cpu_ || thread_pair_ || !sparse_spinlock_unlock_enabled_ || mmapper_memory_object_enabled_)return false;
+        mmapper_memory_object_enabled_=true;return true;
+    }
+    [[nodiscard]] const std::optional<MmapperMemoryObject>& mmapper_memory_object() const noexcept {
+        return mmapper_memory_object_;
     }
     [[nodiscard]] bool enable_thread_pair() noexcept {
         if(main_cpu_ || thread_pair_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
@@ -655,6 +687,14 @@ public:
     [[nodiscard]] bool enable_thread_semaphore_detached_trio() noexcept {
         if(!enable_thread_semaphore_detached_pair())return false;
         thread_pair_->semaphore_detached_trio=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_semaphore_poster_joinable() noexcept {
+        if(!enable_thread_semaphore_detached_trio())return false;
+        thread_pair_->semaphore_poster_joinable=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_semaphore_poster_second() noexcept {
+        if(!enable_thread_semaphore_poster_joinable())return false;
+        thread_pair_->semaphore_poster_second=true;return true;
     }
     [[nodiscard]] const PpuSequentialJoinStats* sequential_join_stats() const noexcept {
         return thread_pair_&&thread_pair_->sequential_reuse?&thread_pair_->sequential_stats:nullptr;

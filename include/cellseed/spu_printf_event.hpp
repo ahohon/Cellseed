@@ -19,7 +19,7 @@ struct OwnedSpuPrintfEvent {
     bool operator==(const OwnedSpuPrintfEvent&) const = default;
 };
 // Caller-selected finite byte sink; guest cannot change this policy.
-enum class SpuPrintfSinkProfile { standard_8k, extended_64k, extended_256k, drainable_256k_1m, drainable_256k_2m };
+enum class SpuPrintfSinkProfile { standard_8k, extended_64k, extended_256k, drainable_256k_1m, drainable_256k_2m, drainable_256k_4m };
 enum class SpuPrintfEventStatus {
     captured, accepted, dispatched, bad_attachment, busy, no_event, wrong_phase,
     mailbox_state, bad_port, bad_ls_span, unsupported_format,
@@ -39,7 +39,7 @@ struct SpuPrintfDrainResult {
 // second RDCH wait (actual produced byte count). No automatic guest
 // execution or host format-string evaluation.
 class SpuPrintfEventHost {
-    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,medium_sink_limit_=65536,max_sink_limit_=262144,max_cumulative_limit_=1048576,larger_cumulative_limit_=2097152;
+    static constexpr unsigned argument_bytes_=256,format_limit_=256,stage_limit_=1024,default_sink_limit_=8192,medium_sink_limit_=65536,max_sink_limit_=262144,max_cumulative_limit_=1048576,larger_cumulative_limit_=2097152,largest_cumulative_limit_=4194304;
     Spu& spu_;
     MfcChannels& channels_;
     OwnedSpuPrintfAttachment attachment_;

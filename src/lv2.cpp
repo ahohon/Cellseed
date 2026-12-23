@@ -144,6 +144,25 @@ void Lv2Process::close_event_flags() noexcept {
     event_flags_.fill({});event_flag_count_=0;
 }
 
+Stop Lv2Process::mmapper_allocate_memory(Ppu& p,Memory& m) noexcept {
+    // SDK: s32 sysMMapperAllocateMemory(size_t,u64,sys_mem_id_t*).
+    // Only the observed 1MiB-page request and aligned stack output
+    // in the actual single-CPU sparse startup profile are admitted.
+    constexpr std::uint32_t size=Memory::mmapper_object_bytes,id=0x08000001u;
+    const auto out=p.gpr[5];
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       !m.sparse_initial_tls_active() || !mmapper_address_reservation_ || mmapper_memory_object_ ||
+       p.gpr[3]!=size || p.gpr[4]!=0x400 || (out&3) ||
+       out<m.main_stack_begin() || out>Memory::stack_end-4 || !m.valid_output(out,4))
+        return Stop::model_limit;
+    // The chosen opaque handle is local to this bounded model, not an
+    // address. Allocate private backing and charge shared physical quota.
+    if(!m.allocate_mmapper_object(size))return Stop::model_limit;
+    m.write(out,4,id);
+    mmapper_memory_object_=MmapperMemoryObject{id,size,size,0x400};
+    p.gpr[3]=0; // signed status CELL_OK
+    return Stop::running;
+}
 Stop Lv2Process::mmapper_reserve_address(Ppu& p,Memory& m) noexcept {
     // Primary PSL1GHT raw330 signature: size, flags, alignment, u32*.
     // The pinned sample reserves VA space before allocating physical pages.
@@ -208,6 +227,26 @@ Stop Lv2Process::sparse_spinlock_lock(Ppu& p,Memory& m) noexcept {
     m.write(address,4,0xabadcafeu);
     sparse_spinlocks_[i].held=true;
     ++sparse_spinlock_locks_;
+    return Stop::running; // void: no synthesized return status
+}
+Stop Lv2Process::sparse_spinlock_unlock(Ppu& p,Memory& m) noexcept {
+    // Primary SDK declaration: void sysSpinlockUnlock(s32*).
+    // Only the explicit prior owner of a known initialized, held
+    // high sparse word with the exact reference-model marker can
+    // release it. An arbitrary marker or forged raw write is not
+    // an ownership grant or release operation.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || sparse_spinlock_unlocks_>=64)
+        return Stop::model_limit;
+    const auto address=p.gpr[3];
+    if((address&3) || !m.writable_sparse_range(address,4) || !m.valid_output(address,4))
+        return Stop::model_limit;
+    std::size_t i=0;
+    for(;i<sparse_spinlock_count_;++i)if(sparse_spinlocks_[i].address==address)break;
+    if(i==sparse_spinlock_count_ || !sparse_spinlocks_[i].held || m.read(address,4)!=0xabadcafeu)
+        return Stop::model_limit;
+    m.write(address,4,0);
+    sparse_spinlocks_[i].held=false;
+    ++sparse_spinlock_unlocks_;
     return Stop::running; // void: no synthesized return status
 }
 Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
@@ -2018,6 +2057,7 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
         if(ram_output_)ram_output_->process_terminated();
         if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
+        mmapper_memory_object_.reset();
         mmapper_address_reservation_.reset();
         sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
         if(rsx_resources_){m.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
@@ -2083,6 +2123,20 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
     libc_bytes_+=n;
     // The destination is already the original argument/return register r3.
     return Stop::running;
+}
+bool Lv2Process::prepare_sparse_main_tls(Ppu& p,Memory& m,const ElfResult& image) noexcept {
+    static_assert(CellTls::region==Memory::initial_tls_region && CellTls::end==Memory::initial_tls_end &&
+        CellTls::data==Memory::initial_tls_data && CellTls::tp==Memory::initial_tls_tp);
+    if(main_cpu_ || thread_pair_ || tls_ready_ || !sparse_spinlock_unlock_enabled_ ||
+       !image || !tls_ || !image.tls || p.pc!=image.entry || p.gpr[2]!=image.toc || p.gpr[13] ||
+       m.main_stack_begin()==Memory::stack_end || p.gpr[1]<m.main_stack_begin() ||
+       p.gpr[1]>=Memory::stack_end || m.data_prefix(p.gpr[1],16,true)!=16)return false;
+    const auto& t=*tls_;const auto& e=*image.tls;
+    if(t.va!=e.va || t.filesz!=e.filesz || t.memsz!=e.memsz ||
+       !m.prepare_sparse_initial_tls(t.va,t.filesz,t.memsz))return false;
+    p.gpr[13]=CellTls::tp;
+    tls_ready_=true;
+    return true;
 }
 Stop Lv2Process::initialize_main_tls(Ppu& ppu,Memory& memory) noexcept {
     const auto& t=*tls_;
@@ -2757,6 +2811,86 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                            !mem.covers(Memory::worker_stack_at(7),1) && !mem.covers(Memory::worker_tls_at(7),1)){
                             target=8;reuse=true;
                         }
+                    }else if(flags==1 && q.semaphore_poster_joinable && arg==1 &&
+                             q.sequential_stats.joined==1 && q.reuse_stats.creates==3 && !q.reuse_stats.reaped &&
+                             q.reuse_stats.last_id==0x1000010 && q.reuse_stats.last_slot==7 && !q.wave_stats.creates){
+                        bool others_absent=true;
+                        for(std::size_t i=1;i<q.children.size();++i)
+                            if(i!=6 && i!=7 && q.children[i].state!=Child::absent)others_absent=false;
+                        const auto peer_wait=[&](std::size_t index,std::uint64_t id,std::uint64_t timeout){
+                            const auto& c=q.children[index-1];
+                            const auto& w=q.semaphore_waits[index];
+                            const bool deadline_valid=w && w->timeout==timeout &&
+                                (timeout?timeout<=UINT64_MAX-clock_us_ && w->deadline==clock_us_+timeout:!w->deadline);
+                            return c.state==Child::runnable && c.detached && c.tid==id && c.parent==0 &&
+                                   c.creator_id==q.id(0) && !c.tls_released && deadline_valid &&
+                                   !q.joins[index] && !q.flag_waits[index] && !q.mutex_waits[index] && !q.sleep_waits[index] &&
+                                   validate_pair_semaphore_wait(index,main) &&
+                                   mem.covers(Memory::worker_stack_at(index-1),Memory::worker_stack_bytes) &&
+                                   mem.covers(Memory::worker_tls_at(index-1),1) &&
+                                   !Memory::worker_address(out,index-1) && !Memory::worker_address(desc,index-1) &&
+                                   !Memory::worker_address(name,index-1);
+                        };
+                        // Original first poster: real joinable main-created worker
+                        // only while all three ordered waits are still pending
+                        // (two indefinite, third real 900s with no time elapsed).
+                        if(others_absent && peer_wait(1,0x100000e,0) && peer_wait(7,0x100000f,0) &&
+                           peer_wait(8,0x1000010,900000000) &&
+                           q.semaphore_waits[1]->id==q.semaphore_waits[7]->id &&
+                           q.semaphore_waits[1]->id==q.semaphore_waits[8]->id &&
+                           q.semaphore_waits[1]->sequence<q.semaphore_waits[7]->sequence &&
+                           q.semaphore_waits[7]->sequence<q.semaphore_waits[8]->sequence &&
+                           !q.joins[10] && !q.flag_waits[10] && !q.mutex_waits[10] && !q.sleep_waits[10] && !q.semaphore_waits[10] &&
+                           !mem.covers(Memory::worker_stack_at(9),1) && !mem.covers(Memory::worker_tls_at(9),1)){
+                            target=10;wave=true;
+                        }
+                    }else if(flags==1 && q.semaphore_poster_second && arg==2 &&
+                             q.sequential_stats.joined==1 && q.reuse_stats.creates==3 &&
+                             q.reuse_stats.reaped==1 && q.reuse_stats.last_reaped_id==0x100000e &&
+                             q.reuse_stats.last_reaped_slot==0 && q.wave_stats.creates==1 &&
+                             q.wave_stats.joined==1 && q.wave_stats.id==0x1000011 && q.wave_stats.slot==9){
+                        bool others_absent=true;
+                        for(std::size_t i=1;i<q.children.size();++i)
+                            if(i!=6 && i!=7 && i!=9 && q.children[i].state!=Child::absent)others_absent=false;
+                        const auto reaped_slot=[&](std::size_t index,std::uint64_t id){
+                            const auto& c=q.children[index-1];
+                            return c.state==Child::reaped && c.tid==id && c.parent==0 &&
+                                   c.creator_id==q.id(0) && c.tls_released && !q.joins[index] &&
+                                   !q.flag_waits[index] && !q.mutex_waits[index] && !q.sleep_waits[index] && !q.semaphore_waits[index] &&
+                                   !mem.covers(Memory::worker_stack_at(index-1),1) && !mem.covers(Memory::worker_tls_at(index-1),1);
+                        };
+                        const auto peer_wait=[&](std::size_t index,std::uint64_t id,std::uint64_t timeout){
+                            const auto& c=q.children[index-1];
+                            const auto& w=q.semaphore_waits[index];
+                            // Actual first poster and main sleeps together advanced
+                            // exactly three seconds since the third wait registered.
+                            constexpr std::uint64_t remaining=897000000;
+                            const bool deadline_valid=w && w->timeout==timeout &&
+                                (timeout?remaining<=UINT64_MAX-clock_us_ && w->deadline==clock_us_+remaining:!w->deadline);
+                            return c.state==Child::runnable && c.detached && c.tid==id && c.parent==0 &&
+                                   c.creator_id==q.id(0) && !c.tls_released && deadline_valid &&
+                                   !q.joins[index] && !q.flag_waits[index] && !q.mutex_waits[index] && !q.sleep_waits[index] &&
+                                   validate_pair_semaphore_wait(index,main) &&
+                                   mem.covers(Memory::worker_stack_at(index-1),Memory::worker_stack_bytes) &&
+                                   mem.covers(Memory::worker_tls_at(index-1),1) &&
+                                   !Memory::worker_address(out,index-1) && !Memory::worker_address(desc,index-1) &&
+                                   !Memory::worker_address(name,index-1);
+                        };
+                        // Same actual poster descriptor, distinct argument2 and new
+                        // opaque identity, only after the previous poster's real
+                        // wrapper exit and join reaped the entire private mapping.
+                        if(others_absent && reaped_slot(1,0x100000e) && q.children[0].detached &&
+                           reaped_slot(10,0x1000011) && q.children[9].wave_joinable &&
+                           q.children[9].exit_value==q.wave_stats.exit_value &&
+                           peer_wait(7,0x100000f,0) && peer_wait(8,0x1000010,900000000) &&
+                           q.semaphore_waits[7]->id==q.semaphore_waits[8]->id &&
+                           q.semaphore_waits[7]->sequence<q.semaphore_waits[8]->sequence &&
+                           q.last_accepted && q.last_accepted->caller==q.id(0) &&
+                           q.last_accepted->flags==1 && q.last_accepted->argument==1 &&
+                           q.last_accepted->descriptor==desc &&
+                           q.last_accepted->priority==prio && q.last_accepted->stack_bytes==sz){
+                            target=10;wave=true;
+                        }
                     }
                 }else if(!current && q.detached_reuse && q.master_reaped){
                     const bool allow_detached=flags==0 && q.reuse_stats.creates<PpuThreadPair::reuse_limit;
@@ -2787,7 +2921,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
                 child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
                 child.parent=current;child.creator_id=q.id(current);child.priority=static_cast<std::uint32_t>(prio);
-                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?0x100000eull+q.reuse_stats.creates:0x1000008ull+q.reuse_stats.creates):wave?0x100000cull:sequential?0x100000dull:PpuThreadPair::original_id(target);
+                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?0x100000eull+q.reuse_stats.creates:0x1000008ull+q.reuse_stats.creates):wave?(q.semaphore_poster_joinable?0x1000011ull+q.wave_stats.creates:0x100000cull):sequential?0x100000dull:PpuThreadPair::original_id(target);
                 if(reuse){++q.reuse_stats.creates;q.reuse_stats.last_id=child.tid;q.reuse_stats.last_slot=target-1;}
                 if(wave){++q.wave_stats.creates;q.wave_stats.id=child.tid;q.wave_stats.slot=target-1;}
                 if(sequential){++q.sequential_stats.creates;q.sequential_stats.id=child.tid;}
@@ -2884,7 +3018,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
             // The new detached subset requires the actual user wrapper so
             // that its TLS is released before stack teardown; raw is not
             // silently treated as that wrapper.
-            if(child.detached || child.sequential_joinable)return fail(Stop::model_limit,n);
+            if(child.detached || child.sequential_joinable || (q.semaphore_poster_joinable && child.wave_joinable))return fail(Stop::model_limit,n);
             // A parent cannot exit while any admitted descendant is live or
             // an exited child has not been joined.
             for(std::size_t i=1;i<q.context_limit;++i)
@@ -3025,7 +3159,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=sparse_spinlock_lock_enabled_ && imp->sparse_spinlock_lock()
+            const auto outcome=mmapper_memory_object_enabled_ && imp->mmapper_allocate_memory()
+                ?mmapper_allocate_memory(ppu,memory)
+                :sparse_spinlock_unlock_enabled_ && imp->sparse_spinlock_unlock()
+                ?sparse_spinlock_unlock(ppu,memory)
+                :sparse_spinlock_lock_enabled_ && imp->sparse_spinlock_lock()
                 ?sparse_spinlock_lock(ppu,memory)
                 :sparse_spinlock_init_ && imp->sparse_spinlock_initialize()
                 ?sparse_spinlock_initialize(ppu,memory)
@@ -3182,6 +3320,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             break;
         }
         case process_exit:
+            if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();}
             mmapper_address_reservation_.reset();
             sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
             if(ram_output_)ram_output_->process_terminated();

@@ -2060,3 +2060,84 @@ $(BUILD)/psl1ght_spinlock_lock: tests/optional/psl1ght_spinlock_lock.cpp $(OBJ) 
 test-public-psl1ght-spinlock-lock: $(BUILD)/psl1ght_spinlock_lock
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
 	$(BUILD)/psl1ght_spinlock_lock "$(PSL1GHT_ELF)"
+
+
+.PHONY: test-spu-mpyhha-072
+test: test-spu-mpyhha-072
+test-spu-mpyhha-072: $(BUILD)/spu_mpyhha_072
+	$(BUILD)/spu_mpyhha_072
+$(BUILD)/spu_mpyhha_072: tests/spu_mpyhha_072.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_spu_mpyhha_072: tools/inspect_public_spu_mpyhha_072.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-printf-drain-073
+test: test-spu-printf-drain-073
+test-spu-printf-drain-073: $(BUILD)/spu_printf_event_053
+	$(BUILD)/spu_printf_event_053 --drainable-sink-4m
+
+$(BUILD)/inspect_public_spu_printf_drain_073: tools/inspect_public_spu_printf_drain_073.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-mpyhhu-074
+test: test-spu-mpyhhu-074
+test-spu-mpyhhu-074: $(BUILD)/spu_mpyhhu_074
+	$(BUILD)/spu_mpyhhu_074
+$(BUILD)/spu_mpyhhu_074: tests/spu_mpyhhu_074.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_spu_mpyhhu_074: tools/inspect_public_spu_mpyhhu_074.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+
+.PHONY: test-public-semaphore-poster-joinable test-lv2-semaphore-poster-joinable
+test: test-lv2-semaphore-poster-joinable
+$(BUILD)/inspect_public_semaphore_poster_joinable: tools/inspect_public_semaphore_poster_joinable.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-semaphore-poster-joinable: $(APP) $(BUILD)/inspect_public_semaphore_poster_joinable
+	$(PYTHON) -B tools/verify_public_semaphore_poster_joinable.py $(APP) $(BUILD)/inspect_public_semaphore_poster_joinable "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+$(BUILD)/lv2_semaphore_poster_joinable_tests: tests/lv2_semaphore_poster_joinable_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-semaphore-poster-joinable: $(APP) $(BUILD)/lv2_semaphore_poster_joinable_tests
+	$(PYTHON) -B tests/test_lv2_semaphore_poster_joinable.py $(APP) $(BUILD)/lv2_semaphore_poster_joinable_tests
+
+
+
+.PHONY: test-public-semaphore-poster-second test-lv2-semaphore-poster-second
+test: test-lv2-semaphore-poster-second
+$(BUILD)/inspect_public_semaphore_poster_second: tools/inspect_public_semaphore_poster_second.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-semaphore-poster-second: $(APP) $(BUILD)/inspect_public_semaphore_poster_second
+	$(PYTHON) -B tools/verify_public_semaphore_poster_second.py $(APP) $(BUILD)/inspect_public_semaphore_poster_second "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+$(BUILD)/lv2_semaphore_poster_second_tests: tests/lv2_semaphore_poster_second_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-semaphore-poster-second: $(APP) $(BUILD)/lv2_semaphore_poster_second_tests
+	$(PYTHON) -B tests/test_lv2_semaphore_poster_second.py $(APP) $(BUILD)/lv2_semaphore_poster_second_tests
+
+
+$(BUILD)/psl1ght_spinlock_unlock: tests/optional/psl1ght_spinlock_unlock.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spinlock-unlock
+test-public-psl1ght-spinlock-unlock: $(BUILD)/psl1ght_spinlock_unlock
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_spinlock_unlock "$(PSL1GHT_ELF)"
+
+
+$(BUILD)/psl1ght_initial_tls: tests/optional/psl1ght_initial_tls.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-initial-tls
+test-public-psl1ght-initial-tls: $(BUILD)/psl1ght_initial_tls
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls "$(PSL1GHT_ELF)"
+
+
+$(BUILD)/psl1ght_mmapper_object: tests/optional/psl1ght_mmapper_object.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-mmapper-object
+test-public-psl1ght-mmapper-object: $(BUILD)/psl1ght_mmapper_object
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_mmapper_object "$(PSL1GHT_ELF)"

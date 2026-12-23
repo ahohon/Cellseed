@@ -75,8 +75,8 @@ public:
     }
     void invalid() {
         // Neighboring unsupported encodings still must not fall through to multiply.
-        // 0x3c7 MPYS and 0x3c6 MPYHH are verified separately.
-        for(U w:{0x79010183u,0x79210183u,0x79c10183u}) {
+        // 0x3c7 MPYS, 0x3c6 MPYHH and 0x3ce MPYHHU are verified separately.
+        for(U w:{0x79010183u,0x79210183u,0x79610183u}) {
             const auto before=s.gpr;s.pc=0;s.local.write(0,4,w);
             const auto r=s.step();
             if(r.reason!=Stop::unsupported||r.retired||r.pc||r.opcode!=w||s.pc||

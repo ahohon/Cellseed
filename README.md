@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.58 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.59 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.59
+
+- Strict MPYHHA and MPYHHU instruction semantics and a separately bounded 4 MiB cumulative SPU printf observer, preserving earlier caps and explicit historical replays. Original unchanged ALU advances to 41,454 records /2,631,006 exact bytes against both modern and historical references; all 9,261 MPYHHA records and 441 actual MPYHHU witnesses. Natural next unsupported MPYHHAU, no successful process exit.
+- Two actual main-created joinable semaphore posters, fresh-ID reuse and real virtual sleep/post/wake/join. Original semaphore reproduces 2,043/2,072 bytes exactly at 190,800 retired, all three original detached waiters and both poster contexts actually reaped, virtual clock 6,000,001us. Natural next detached creation refused; final 29 bytes not generated.
+- Explicit sparse spinlock unlock and validated initial TLS, and a separate quota-charged 1MiB physical memory object with private backing. Actual unchanged official PSL1GHT rsxtimestamp progresses to 1,535 retired/11 imports, real TLS, initialization/lock/release and virtual reservation intact. Next actual raw337 sysMMapperSearchAndMap remains refused; no guest virtual access to the object, GCM context or rendered frame.
+- Actual contiguous MAD/FRC reference window and genuine first three static4 instructions/literals from an entirely undefined initial register bank. Explicit experimental analytic SIN model is uncalibrated (verified prefix stays three); actual fifth MAD admitted only for 8,000/66,049 input pairs with independently verified fused/unfused agreement. 58,049 pairs refused, measured GPU divergences retained; no physical PS3 precision claim or complete shader/render.
+- Integrated Linux Release and 733/733 native portable QA passed, 46 new cases; fresh original ALU/semaphore/rsxtimestamp proofs and Vulkan reference tests passed. Package tests 5/5 after repository hygiene. Native Windows and automated CI validation are tracked separately.
+
 ## New in 0.58
 
 - Separate bounded 2 MiB cumulative SPU printf observer, strict MPYS and MPYHH integer operations. Original unmodified ALU produces 31,752 complete records /2,012,283 exact bytes against both modern and historic public references; 441 actual MPYHH and 441 MPYS witnesses. Natural next unsupported MPYHHA remains refused. Previous caps and historical prefix proofs preserved.
 - Explicit two- and three-detached semaphore profiles with independent live waits, genuine fresh IDs, finite virtual timeout and atomic lifetime/alias checks. Original semaphore still emits exact 1,841/2,072 bytes but advances to 178,641 retired with three actual detached waits (two indefinite and one 900s virtual deadline); next joinable poster refused.
 - New explicit sparse static-image loader for a modern, independently built official PSL1GHT rsxtimestamp plaintext ELF. High non-executable RO/RW segments and zero-file TLS template validation, separate bounded mapping, strict original loader preserved. Actual guest progresses through 376 retired/4 imports, two genuine spinlock initializations, a 256 MiB virtual address reservation without physical backing, and one explicitly modeled uncontended lock. Actual next unlock remains refused. No GCM context or rendered frame.
 - Reference shader MAX, FLR, adjacent FRC pair and MAD exact-domain support; independently isolated actual static3/static4 witnesses and full intermediate register-bank tests. Three MAD paths (production/fused/noncontracted) agree within proven exact domain. No live RSX or complete shader claim.
-- Integrated Linux Release and 687/687 portable Linux QA passed, 48 new standalone cases, package tests 5/5, merged original ALU/semaphore/rsxtimestamp and MAX/FLR/MAD/FRC-pair Vulkan proofs. Independently targeted ASan/UBSan passed. Native Windows and automated CI validation are tracked separately.
+- Integrated Linux Release and 687/687 portable Linux QA passed, 48 new standalone cases, package tests 5/5, merged original ALU/semaphore/rsxtimestamp and MAX/FLR/MAD/FRC-pair Vulkan proofs. Independently targeted ASan/UBSan passed. Native Windows QA 687/687, all eleven diagnostics and both GitHub Actions passed at `0dd6cca`.
 
 ## New in 0.57
 
@@ -223,11 +231,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_058.py --qa --run-qa -j 3
-python3 -B tools/build_058.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_059.py --qa --run-qa -j 3
+python3 -B tools/build_059.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-058](docs/BUILD-058.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-059](docs/BUILD-059.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 
@@ -239,4 +247,4 @@ A project-wide license has not yet been selected. Do not assume that public visi
 
 ### Historical release tooling
 
-Only the active release build, package and QA entrypoints are maintained in this tree. Earlier standalone release wrappers and build pages remain available in [the archived 0.58 source revision](https://github.com/ahohon/Cellseed/tree/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb). Cumulative QA case headers, fixture generators and conformance tests are retained.
+Only the active release build, package and QA entrypoints are maintained in this tree. Run `python3 -B tools/repository_hygiene.py <source-zip> --release 59` before publishing. Earlier standalone release wrappers and build pages remain available in [the archived 0.58 source revision](https://github.com/ahohon/Cellseed/tree/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb). Cumulative QA case headers, fixture generators and conformance tests are retained.

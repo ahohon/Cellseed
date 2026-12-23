@@ -38,7 +38,7 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
     if(opts.cell_sparse_image && !opts.cell_thread)return fail("sparse image requires explicit compact CELL_LV2 profile");
 
     std::optional<CellTls> tls;
-    std::uint64_t tls_offset=0;
+    std::uint64_t tls_offset=0,tls_alignment=0;
     bool process_params_seen=false;
     std::optional<CellProcessParameters> process_params;
     std::uint64_t param_va=0,param_off=0;
@@ -85,7 +85,7 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
                 (al>1 && (!std::has_single_bit(al) || al>0x1000 || va%al || off%al)))
                 return fail("unsupported CELL_LV2 TLS template");
             tls=CellTls{static_cast<std::uint32_t>(va),static_cast<std::uint32_t>(f),static_cast<std::uint32_t>(m)};
-            tls_offset=off;
+            tls_offset=off;tls_alignment=al;
             continue;
         }
         if (type == 7) {
@@ -222,6 +222,12 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
     }
     memory.set_image_writable(std::move(writable));
     memory.set_image_readable(std::move(readable));
+    if(opts.cell_sparse_image && tls){
+        // Recorded only after complete ELF validation and successful
+        // static-image installation, for a separate host pre-entry API.
+        memory.sparse_tls_template_=Memory::SparseTlsTemplate{tls->va,tls->filesz,tls->memsz,
+            static_cast<std::uint32_t>(tls_alignment)};
+    }
     return ElfResult{.entry=entry, .toc=toc, .environment=env, .error={}, .tls=tls, .process_parameters=process_params};
 }
 } // namespace cellseed

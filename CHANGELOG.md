@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.59
+
+- Strict MPYHHA/MPYHHU and distinct 4MiB cumulative observer; actual ALU41,454/2,631,006 exact both refs, previous caps/replays preserved.
+- Genuine two joinable semaphore posters, actual wake/join/reap; original2,043/2,072 exact, next detached create refused.
+- Sparse unlock, initial TLS, private quota-charged 1MiB memory object. Original rsxtimestamp1,535/11, next raw337 refused, no GCM.
+- Actual natural three-instruction shader prefix plus explicit uncalibrated analytic SIN and admission-gated fifth MAD (8,000/66,049, 58,049 refused). Prior exact and experimental profiles preserved, no hardware or game claim.
+- Integrated Linux Release, 733/733 portable Linux QA and 5/5 package tests passed after repository hygiene; all merged original proof reruns passed. Windows native and CI validation tracked separately.
+
 ## 0.58
 
 - Distinct 2MiB cumulative observer and MPYS/MPYHH. Actual ALU31,752/2,012,283 exact both references, prior cap/replay preserved; next MPYHHA refused.
 - Actual three bounded detached semaphore waiters (two indefinite, one 900s virtual deadline); original1,841/2,072 bytes exact, 178,641 retired.
 - Explicit modern PSL1GHT sparse ELF profile, high RO/RW static mappings, init/virtual-only mmapper reservation/uncontended lock, real original rsxtimestamp376 retired; next unlock refused, no GCM.
 - MAX/FLR, actual contiguous FRC pair and exact-domain MAD shader reference tests with full raw verification, no live renderer/FPS.
-- Integrated Linux Release, 687/687 portable Linux QA and 5/5 package tests passed, with merged actual and independent targeted ASan/UBSan proofs. Windows native and CI validation tracked separately.
+- Integrated Linux Release, 687/687 portable Linux QA and 5/5 package tests passed, with merged actual and independent targeted ASan/UBSan proofs. Native Windows QA 687/687, all eleven diagnostics and both GitHub Actions passed at `0dd6cca`.
 
 ## 0.57
 

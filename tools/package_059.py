@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic Cellseed 0.58 source and optional Windows x64 release ZIPs."""
+"""Deterministic Cellseed 0.59 source and optional Windows x64 release ZIPs."""
 import argparse
 import hashlib
 import os
@@ -9,10 +9,10 @@ import tempfile
 from pathlib import Path
 import zipfile
 import zlib
-from build_058 import QA_CORE_TESTS, QA_MENU_TESTS, QA_FIXTURES, QA_OBSERVERS, QA_RENDER_TESTS
+from build_059 import QA_CORE_TESTS, QA_MENU_TESTS, QA_FIXTURES, QA_OBSERVERS, QA_RENDER_TESTS
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.58"
+VERSION = "0.59"
 SOURCE_ROOTS = (
     ".github", "bridge-seed", "combined-pass-reference", "depth-reference", "docs", "examples",
     "fp-mov-reference", "include", "launcher", "raster-seed", "reference-workload", "rsx-draw-seed",
@@ -27,7 +27,7 @@ SOURCE_NAMES = {"Makefile", ".gitignore", "CMakeLists.txt", "LICENSE", "COPYING"
 EXCLUDE_DIRS = {"__pycache__", ".out", ".git", ".agents", ".codex", ".aws", "fixtures", "qa-logs", "logs", "artifacts", "output", "out", "dist", "tmp", "temp", "node_modules", "__pypackages__"}
 WINDOWS_BUILD_FILES = (
     "cellseed.exe", "CellseedMenu.exe", "Cellseed-QA.exe", "rsx-draw.exe", "inspect_cpu_output.exe",
-    "synthetic-fifo.bin", "synthetic-positions.bin", "primitives_draw_prefix.exe", "primitives_experimental_prefix.exe", "inspect_public_pair_sync.exe", "inspect_public_nested_sync.exe", "inspect_public_sibling_sync.exe", "inspect_public_third_sibling_sync.exe", "inspect_public_fourth_sibling_sync.exe", "inspect_public_spu_fpu_host_052.exe", "inspect_public_fifth_sibling_sync.exe", "inspect_public_stwx_055.exe", "inspect_public_spu_printf_event_053.exe", "inspect_public_spu_printf_events_054.exe", "inspect_public_thread_exit_wrap.exe", "inspect_public_zombie_master.exe", "inspect_public_spu_fesd_nan_056.exe", "inspect_public_spu_fesd_snan_057.exe", "static1_guest_trace.exe", "static1_process_params.exe", "inspect_public_spu_printf_sink_058.exe", "inspect_public_detached_reuse.exe", "inspect_public_detached_pair.exe", "inspect_public_detached_trio.exe", "inspect_public_spu_addx_059.exe", "inspect_public_spu_addx_carry_060.exe", "inspect_public_detached_quartet.exe", "inspect_public_spu_fesd_negative_qnan_061.exe", "inspect_public_spu_fesd_negative_canonical_062.exe", "inspect_public_joinable_wave.exe", "inspect_public_multi_mutex.exe", "inspect_public_spu_fesd_negative_snan_063.exe", "inspect_public_spu_printf_sink_064.exe", "inspect_public_spu_printf_drain_065.exe", "inspect_public_spu_sfh_066.exe", "inspect_public_spu_sfx_067.exe", "inspect_public_spu_sfx_068.exe", "inspect_public_semaphore.exe", "inspect_public_semaphore_reuse.exe", "inspect_public_semaphore_detached.exe", "static1_live_fifo_validation.exe", "inspect_public_spu_printf_drain_069.exe", "inspect_public_spu_mpys_070.exe", "inspect_public_spu_mpyhh_071.exe", "inspect_public_semaphore_detached_pair.exe", "inspect_public_semaphore_detached_trio.exe", "psl1ght_sparse_public.exe", "psl1ght_spinlock_init.exe", "psl1ght_mmapper_reserve.exe", "psl1ght_spinlock_lock.exe",
+    "synthetic-fifo.bin", "synthetic-positions.bin", "primitives_draw_prefix.exe", "primitives_experimental_prefix.exe", "inspect_public_pair_sync.exe", "inspect_public_nested_sync.exe", "inspect_public_sibling_sync.exe", "inspect_public_third_sibling_sync.exe", "inspect_public_fourth_sibling_sync.exe", "inspect_public_spu_fpu_host_052.exe", "inspect_public_fifth_sibling_sync.exe", "inspect_public_stwx_055.exe", "inspect_public_spu_printf_event_053.exe", "inspect_public_spu_printf_events_054.exe", "inspect_public_thread_exit_wrap.exe", "inspect_public_zombie_master.exe", "inspect_public_spu_fesd_nan_056.exe", "inspect_public_spu_fesd_snan_057.exe", "static1_guest_trace.exe", "static1_process_params.exe", "inspect_public_spu_printf_sink_058.exe", "inspect_public_detached_reuse.exe", "inspect_public_detached_pair.exe", "inspect_public_detached_trio.exe", "inspect_public_spu_addx_059.exe", "inspect_public_spu_addx_carry_060.exe", "inspect_public_detached_quartet.exe", "inspect_public_spu_fesd_negative_qnan_061.exe", "inspect_public_spu_fesd_negative_canonical_062.exe", "inspect_public_joinable_wave.exe", "inspect_public_multi_mutex.exe", "inspect_public_spu_fesd_negative_snan_063.exe", "inspect_public_spu_printf_sink_064.exe", "inspect_public_spu_printf_drain_065.exe", "inspect_public_spu_sfh_066.exe", "inspect_public_spu_sfx_067.exe", "inspect_public_spu_sfx_068.exe", "inspect_public_semaphore.exe", "inspect_public_semaphore_reuse.exe", "inspect_public_semaphore_detached.exe", "static1_live_fifo_validation.exe", "inspect_public_spu_printf_drain_069.exe", "inspect_public_spu_mpys_070.exe", "inspect_public_spu_mpyhh_071.exe", "inspect_public_semaphore_detached_pair.exe", "inspect_public_semaphore_detached_trio.exe", "psl1ght_sparse_public.exe", "psl1ght_spinlock_init.exe", "psl1ght_mmapper_reserve.exe", "psl1ght_spinlock_lock.exe", "inspect_public_spu_mpyhha_072.exe", "inspect_public_spu_printf_drain_073.exe", "inspect_public_spu_mpyhhu_074.exe", "inspect_public_semaphore_poster_joinable.exe", "inspect_public_semaphore_poster_second.exe", "psl1ght_spinlock_unlock.exe", "psl1ght_initial_tls.exe", "psl1ght_mmapper_object.exe",
 ) + tuple("qa/" + name + ".exe" for name in QA_CORE_TESTS + QA_MENU_TESTS + QA_RENDER_TESTS) + tuple("qa/" + name for _, name, _ in QA_FIXTURES) + tuple("qa/" + name + ".exe" for name, _ in QA_OBSERVERS)
 
 
@@ -85,7 +85,7 @@ def generate_owned_fixtures(root, dest):
 
 
 def verify_owned_fixtures(root, files):
-    with tempfile.TemporaryDirectory(prefix="cellseed-058-fixtures-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="cellseed-059-fixtures-") as temporary:
         regenerated = Path(temporary)
         generate_owned_fixtures(root, regenerated)
         names = ["qa/" + name for _, name, _ in QA_FIXTURES]
@@ -97,7 +97,7 @@ def verify_owned_fixtures(root, files):
 
 def windows_entries(root, build):
     files = {name: build / name for name in WINDOWS_BUILD_FILES}
-    files.update({"README.md": root / "docs/BUILD-058.md", "MENU.md": root / "launcher/README.md"})
+    files.update({"README.md": root / "docs/BUILD-059.md", "MENU.md": root / "launcher/README.md"})
     for name, f in files.items():
         if not real_file(f) or any(p.is_symlink() for p in (f.parent,)):
             raise ValueError(f"missing or linked Windows release input: {name}")
@@ -237,7 +237,7 @@ def write_windows_archives(out, prefix, files, max_bytes=ARCHIVE_LIMIT):
     def estimate(names, manifest, compressed=True):
         return measured_zip_size(prefix, names, measured, manifest, compressed)
 
-    with tempfile.TemporaryDirectory(prefix="cellseed-058-zip-", dir=out) as temporary:
+    with tempfile.TemporaryDirectory(prefix="cellseed-059-zip-", dir=out) as temporary:
         temp = Path(temporary)
 
         def emit(stem, subset, manifest_name, compressed=False):
@@ -297,7 +297,7 @@ def write_windows_archives(out, prefix, files, max_bytes=ARCHIVE_LIMIT):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, required=True, help="new release directory; must not exist")
-    p.add_argument("--windows-build", type=Path, help="explicit directory built by build_058.py --menu --qa")
+    p.add_argument("--windows-build", type=Path, help="explicit directory built by build_059.py --menu --qa")
     args = p.parse_args()
     root = ROOT
     source = source_entries(root)

@@ -93,3 +93,35 @@ test-mad-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
 	python3 -B test_mad.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
 test: test-mad
 test-vulkan: test-mad-vulkan
+
+.PHONY: test-mad-frc test-mad-frc-vulkan
+test-mad-frc:
+	python3 -B test_mad_frc.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-mad-frc-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_mad_frc.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-mad-frc
+test-vulkan: test-mad-frc-vulkan
+
+.PHONY: test-natural-prefix test-natural-prefix-vulkan
+test-natural-prefix:
+	python3 -B test_natural_prefix.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-natural-prefix-vulkan: $(BUILD)/frc-raw-vulkan
+	python3 -B test_natural_prefix.py --vulkan "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-natural-prefix
+test-vulkan: test-natural-prefix-vulkan
+
+.PHONY: test-experimental-sin-prefix test-experimental-sin-prefix-vulkan
+test-experimental-sin-prefix:
+	python3 -B test_experimental_sin_prefix.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-experimental-sin-prefix-vulkan: $(BUILD)/frc-raw-vulkan
+	python3 -B test_experimental_sin_prefix.py --vulkan "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-experimental-sin-prefix
+test-vulkan: test-experimental-sin-prefix-vulkan
+
+.PHONY: test-agreement-mad-prefix test-agreement-mad-prefix-vulkan
+test-agreement-mad-prefix:
+	python3 -B test_agreement_mad_prefix.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-agreement-mad-prefix-vulkan: $(BUILD)/frc-raw-vulkan
+	python3 -B test_agreement_mad_prefix.py --vulkan "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-agreement-mad-prefix
+test-vulkan: test-agreement-mad-prefix-vulkan
