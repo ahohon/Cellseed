@@ -2405,3 +2405,96 @@ test-public-psl1ght-rsxtimestamp-second-map: $(BUILD)/psl1ght_initial_tls_lwmute
 test-public-psl1ght-rsxtimestamp-gcm-mmapper: $(BUILD)/psl1ght_initial_tls_lwmutex
 	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
 	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --gcm-mmapper
+
+.PHONY: test-public-psl1ght-rsxtimestamp-gcm-label
+test-public-psl1ght-rsxtimestamp-gcm-label: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --gcm-label
+
+.PHONY: test-public-psl1ght-rsxtimestamp-gcm-graphics
+test-public-psl1ght-rsxtimestamp-gcm-graphics: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --gcm-graphics
+
+.PHONY: test-public-psl1ght-rsxtimestamp-pad-info
+test-public-psl1ght-rsxtimestamp-pad-info: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --pad-info
+
+.PHONY: test-public-psl1ght-rsxtimestamp-sdk-flip
+test-public-psl1ght-rsxtimestamp-sdk-flip: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip
+
+# Owned first-frame XRGB state/depth-only probe. Does not execute a color
+# clear: raw X storage rule remains uncalibrated. No external images needed.
+.PHONY: test-xrgb-clear-probe
+test: test-xrgb-clear-probe
+$(BUILD)/xrgb_clear_probe_tests: tests/xrgb_clear_probe_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+XRGB_PROBE_MODES = descriptor depth depth-masked f3 f3-after-depth f3-after-descriptor rgb-partial alpha-only bad-inactive-offset bad-inactive-pitch argb-disabled bad-format bad-dma overlap bad-align bad-extent bad-color-mask bad-scissor bad-clear-mask bad-depth-mask bad-tail report-first
+XRGB_PROBE_FIXTURES = $(addprefix $(BUILD)/xrgb-probe-,$(addsuffix .elf,$(XRGB_PROBE_MODES)))
+$(BUILD)/xrgb-probe-%.elf: tools/make_xrgb_clear_probe_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) -B $< $@ --mode $*
+test-xrgb-clear-probe: $(BUILD)/xrgb_clear_probe_tests $(XRGB_PROBE_FIXTURES)
+	$(BUILD)/xrgb_clear_probe_tests $(XRGB_PROBE_FIXTURES)
+
+# Explicit owned first-pair report model: logical event ticks only, no
+# physical timer or color-clear/flip execution. No external files required.
+.PHONY: test-local-report-model
+test: test-local-report-model
+$(BUILD)/local_report_model_tests: tests/local_report_model_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+LOCAL_REPORT_MODES = begin pair split split-end f3 split-f3 tail clear-tail end-first end-without-clear duplicate-begin duplicate-end second-clear clear-before-begin other-mask bad-type bad-type2 bad-index misaligned-offset big-offset bad-count nonincrement truncated counter-enable query-dma tamper-driver tamper-sentinel tamper-prior late-repeat
+LOCAL_REPORT_FIXTURES = $(addprefix $(BUILD)/local-report-,$(addsuffix .elf,$(LOCAL_REPORT_MODES)))
+$(BUILD)/local-report-%.elf: tools/make_local_report_model_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) -B $< $@ --mode $*
+test-local-report-model: $(BUILD)/local_report_model_tests $(LOCAL_REPORT_FIXTURES)
+	$(BUILD)/local_report_model_tests $(LOCAL_REPORT_FIXTURES)
+
+# Owned preserve-X RGB model, explicit only. Actual words remain distinct
+# from original runtime publication; backend label and flip unsupported.
+.PHONY: test-xrgb-preserve-storage-model
+$(BUILD)/xrgb_preserve_storage_model_tests: tests/xrgb_preserve_storage_model_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+XRGB_PRESERVE_MODES = small-pair small-split small-clear-split small-bad-tail small-after-tail small-bad-mask small-bad-scissor small-bad-zmask small-bad-alias small-after-nop small-raw-read full-pair full-backend-refusal
+XRGB_PRESERVE_FIXTURES = $(addprefix $(BUILD)/xrgb-preserve-,$(addsuffix .elf,$(XRGB_PRESERVE_MODES)))
+$(BUILD)/xrgb-preserve-%.elf: tools/make_xrgb_preserve_storage_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) -B $< $@ --mode $*
+test-xrgb-preserve-storage-model: $(BUILD)/xrgb_preserve_storage_model_tests $(XRGB_PRESERVE_FIXTURES)
+	$(BUILD)/xrgb_preserve_storage_model_tests $(XRGB_PRESERVE_FIXTURES)
+
+.PHONY: test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-model
+test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-model: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip-xrgb-model
+
+# Explicit host-owned no-draw backend-label effect, never presentation.
+.PHONY: test-xrgb-backend-label-model
+$(BUILD)/xrgb_backend_label_model_tests: tests/xrgb_backend_label_model_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/backend-label-fixtures/complete.stamp: tools/make_backend_label_model_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) -B $< $(BUILD)/backend-label-fixtures
+test-xrgb-backend-label-model: $(BUILD)/xrgb_backend_label_model_tests $(BUILD)/backend-label-fixtures/complete.stamp
+	$(BUILD)/xrgb_backend_label_model_tests $(BUILD)/backend-label-fixtures
+
+.PHONY: test-public-psl1ght-rsxtimestamp-sdk-flip-backend-model
+test-public-psl1ght-rsxtimestamp-sdk-flip-backend-model: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip-backend-model
+
+$(BUILD)/xrgb_headless_readback_tests: tests/xrgb_headless_readback_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/readback-fixtures/complete.stamp: tools/make_xrgb_headless_readback_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) -B $< $(BUILD)/readback-fixtures
+test-xrgb-headless-readback: $(BUILD)/xrgb_headless_readback_tests $(BUILD)/readback-fixtures/complete.stamp
+	$(BUILD)/xrgb_headless_readback_tests $(BUILD)/readback-fixtures
+
+.PHONY: test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-readback
+test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-readback: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip-xrgb-readback
+
+# Owned model regressions run without the separately supplied public ELF.
+.PHONY: test-xrgb-headless-readback
+test: test-xrgb-preserve-storage-model test-xrgb-backend-label-model test-xrgb-headless-readback

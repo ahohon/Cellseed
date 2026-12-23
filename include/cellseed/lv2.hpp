@@ -52,6 +52,17 @@ struct GcmFlipHandlerState {
     std::uint64_t initial_toc=0,registrations=0,unregistrations=0;
     bool operator==(const GcmFlipHandlerState&) const = default;
 };
+// Graphics exception callback registration is independent from flip
+// delivery. Only the guest descriptor snapshot is retained in this model.
+struct GcmGraphicsHandlerRegistration {
+    std::uint32_t descriptor,entry,toc;
+    bool operator==(const GcmGraphicsHandlerRegistration&) const = default;
+};
+struct GcmGraphicsHandlerState {
+    std::optional<GcmGraphicsHandlerRegistration> handler;
+    std::uint64_t registrations=0,unregistrations=0;
+    bool operator==(const GcmGraphicsHandlerState&) const = default;
+};
 
 // A process-local opaque memory handle with one physical backing.
 // No guest virtual address until a separate mapping model is admitted.
@@ -246,6 +257,57 @@ struct RsxClearState {
     std::uint32_t zstencil=0xffffff00u,scissor_h=0x10000000u,scissor_v=0x10000000u,stencil_mask=0xffu,depth_mask=1u;
     std::uint64_t packets=0,writes=0,clears=0,color_pixels=0,depth_pixels=0;
 };
+// Host diagnostic only. A complete XRGB color clear is still refused:
+// the raw storage rule for X is uncalibrated. These are command-derived
+// semantic masks, not observed PS3 pixels or a committed operation.
+struct RsxXrgbClearWitness {
+    std::uint32_t io,format,command,x,y,width,height;
+    std::uint32_t color_offset,depth_offset,color_pitch,depth_pitch;
+    std::uint32_t rgb_mask,rgb,zmask,zstencil;
+    bool x_storage_unknown=true;
+};
+// Explicit no-draw first-pair model. Ticks are logical committed report/
+// clear event ordinals, not nanoseconds, wall clock or PS3 GPU timing.
+// Owned experimental storage policy: only the RGB and Z/S values are
+// semantic. The preserved X bytes are a deterministic model, not calibrated
+// physical RSX memory. The committed witness/taint is sticky for this process.
+struct RsxXrgbPreserveStorageModel {
+    std::optional<RsxXrgbClearWitness> committed_clear;
+    std::uint64_t committed_rgb_pixels=0;
+    bool raw_x_uncalibrated=false;
+};
+// Explicit host-owned label slot for one ordered no-draw backend-release
+// transaction. The release is a synchronous model effect, not hardware
+// latency, flip completion or an interrupt.
+struct RsxBackendLabelRelease {
+    std::uint32_t index,encoded,before,value;
+};
+struct RsxXrgbBackendLabelModel {
+    std::uint32_t owned_index;
+    std::optional<RsxBackendLabelRelease> committed_release;
+};
+// Host-only readback of a single accepted XRGB clear-and-flip command
+// batch. Neither a capture nor a pending request sets guest flip DONE.
+// Report numbers are logical model ordinals and raw X is uncalibrated.
+struct RsxXrgbReadbackFrame {
+    HeadlessFlipBuffer selected;
+    std::uint32_t flip_io,guest_put,guest_get,guest_ref;
+    std::uint32_t backend_index,backend_value;
+    std::uint64_t begin_tick,end_tick;
+    bool raw_x_uncalibrated=true,logical_timing_only=true;
+};
+struct RsxXrgbHeadlessReadback {
+    static constexpr std::uint32_t max_width=1280,max_height=720;
+    static constexpr std::size_t max_rgb_bytes=static_cast<std::size_t>(max_width)*max_height*3;
+    std::optional<RsxXrgbReadbackFrame> pending,captured;
+    std::vector<std::uint8_t> reserved_pixels,rgb_pixels;
+};
+struct RsxLocalReportModel {
+    std::optional<std::uint32_t> context_id;
+    std::array<std::optional<std::uint64_t>,2> ticks{};
+    std::uint64_t committed_events=0;
+    std::uint32_t committed_depth_clears=0;
+};
 struct RsxPrimitiveState {
     std::optional<std::uint32_t> point_size,line_width,line_smooth,line_stipple,line_stipple_pattern,
         polygon_smooth,polygon_stipple,front_polygon_mode,back_polygon_mode;
@@ -334,6 +396,7 @@ public:
     static constexpr std::uint64_t event_timeout_limit_us=1'000'000'000;
     static constexpr std::uint32_t main_thread_id=1; // matches CellTls::thread in the integrated profile
     struct DisconnectedPadIo {
+        static constexpr std::size_t old_info_bytes=648;
         std::uint32_t max_connect=0;
         // Seven physical controller ports, distinct from the 127-entry old
         // pad-info ABI. No host-device association or pending connect events.
@@ -365,13 +428,14 @@ private:
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
     bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false,mapped_lwmutex_final_unlock_enabled_=false,tls_second_lwmutex_lock_enabled_=false,stdout_fstat_error_enabled_=false,tls_owned_lwmutex_operations_enabled_=false,mapped_tty_capture_enabled_=false,mapped_ramfs_append_enabled_=false;
-    bool disconnected_pad_io_enabled_=false;
+    bool disconnected_pad_io_enabled_=false,disconnected_pad_info_enabled_=false;
     std::optional<DisconnectedPadIo> disconnected_pad_io_;
     [[nodiscard]] Stop disconnected_pad_init(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop disconnected_pad_info(Ppu&,Memory&) noexcept;
     std::uint64_t stdout_fstat_errors_=0;
     [[nodiscard]] Stop mmapper_search_map(Ppu&,Memory&) noexcept;
     std::optional<MmapperMemoryObject> mmapper_memory_object_;
-    bool extended_mmapper_allocation_enabled_=false,second_mmapper_search_map_enabled_=false,second_mmapper_gcm_io_enabled_=false;
+    bool extended_mmapper_allocation_enabled_=false,second_mmapper_search_map_enabled_=false,second_mmapper_gcm_io_enabled_=false,gcm_label_address_enabled_=false;
     std::optional<MmapperMemoryObject> second_mmapper_object_;
     [[nodiscard]] Stop mmapper_allocate_memory(Ppu&,Memory&) noexcept;
     bool mmapper_address_reservation_enabled_=false;
@@ -403,12 +467,14 @@ private:
     std::optional<SysutilPendingQueue> sysutil_pending_;
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
+    bool gcm_sdk_flip_enqueue_enabled_=false;
     std::optional<HeadlessFlipState> headless_flip_;
     std::optional<GcmDebugOutputState> gcm_debug_output_;
     bool gcm_tiled_pitch_enabled_=false;
     std::optional<GcmTileInfoState> gcm_tile_info_;
     bool gcm_bind_tile_enabled_=false,gcm_depth_tile_metadata_enabled_=false;
     std::optional<GcmFlipHandlerState> gcm_flip_handler_;
+    std::optional<GcmGraphicsHandlerState> gcm_graphics_handler_;
     std::optional<Static1CaptureSource> static1_capture_expected_;
     std::optional<Static1LiveFifoObservation> static1_live_fifo_observation_;
     std::optional<Static1MetadataPrefixState> static1_metadata_prefix_;
@@ -421,6 +487,12 @@ private:
     std::optional<RsxFragmentBinding> rsx_fragment_binding_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
     std::optional<RsxClearState> rsx_clear_state_;
+    bool rsx_xrgb_clear_probe_=false;
+    std::optional<RsxXrgbClearWitness> rsx_xrgb_clear_witness_;
+    std::optional<RsxLocalReportModel> rsx_local_report_model_;
+    std::optional<RsxXrgbPreserveStorageModel> rsx_xrgb_preserve_storage_model_;
+    std::optional<RsxXrgbBackendLabelModel> rsx_xrgb_backend_label_model_;
+    std::optional<RsxXrgbHeadlessReadback> rsx_xrgb_headless_readback_;
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
@@ -431,6 +503,7 @@ private:
     std::optional<std::uint64_t> experimental_flip_sleep_pc_;
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_sdk_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_poll_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_registry_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -441,6 +514,8 @@ private:
     [[nodiscard]] Stop gcm_tile_info_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_tiled_pitch_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_debug_output_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_label_address_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_graphics_handler_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_first_segment_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] bool create_rsx_context(Memory&,std::uint32_t) noexcept;
     RsxMappedFifoStats rsx_fifo_stats_;
@@ -665,6 +740,10 @@ public:
         if(main_cpu_ || thread_pair_ || !mapped_ramfs_append_enabled_ || disconnected_pad_io_enabled_)return false;
         disconnected_pad_io_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_rsxtimestamp_disconnected_pad_info() noexcept {
+        if(main_cpu_ || thread_pair_ || !disconnected_pad_io_enabled_ || disconnected_pad_info_enabled_)return false;
+        disconnected_pad_info_enabled_=true;return true;
+    }
     [[nodiscard]] const std::optional<DisconnectedPadIo>& disconnected_pad_io() const noexcept {
         return disconnected_pad_io_;
     }
@@ -680,6 +759,19 @@ public:
         if(main_cpu_ || thread_pair_ || !second_mmapper_search_map_enabled_ || !gcm_first_segment_enabled_ ||
            second_mmapper_gcm_io_enabled_)return false;
         second_mmapper_gcm_io_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_gcm_label_address() noexcept {
+        if(main_cpu_ || thread_pair_ || !second_mmapper_gcm_io_enabled_ || gcm_label_address_enabled_)return false;
+        gcm_label_address_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_gcm_graphics_handler() noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_label_address_enabled_ || gcm_graphics_handler_ || !imports_.enable_module_opd_validation())return false;
+        gcm_graphics_handler_.emplace();return true;
+    }
+    [[nodiscard]] bool enable_gcm_sdk_flip_enqueue() noexcept {
+        if(main_cpu_ || thread_pair_ || !second_mmapper_gcm_io_enabled_ || !disconnected_pad_info_enabled_ ||
+           !flip_append_ || gcm_sdk_flip_enqueue_enabled_)return false;
+        gcm_sdk_flip_enqueue_enabled_=true;return true;
     }
     [[nodiscard]] const std::optional<MmapperMemoryObject>& second_mmapper_object() const noexcept {
         return second_mmapper_object_;
@@ -1086,6 +1178,40 @@ public:
         if(!enable_rsx_surface_state())return false;
         rsx_clear_state_.emplace();return true;
     }
+    // Explicit owned descriptor/depth-only clear diagnostic; never a
+    // renderer or game route. The existing nested enable chain prevents
+    // combining this with any other RSX resource profile.
+    bool enable_rsx_xrgb_clear_probe() noexcept {
+        if(!enable_rsx_clear_state())return false;
+        rsx_xrgb_clear_probe_=true;return true;
+    }
+    bool enable_rsx_xrgb_local_report_model() noexcept {
+        if(!enable_rsx_xrgb_clear_probe())return false;
+        rsx_local_report_model_.emplace();return true;
+    }
+    // Explicit, isolated *model* only. No CLI, renderer, physical alpha/X
+    // storage, backend-label completion, or flip semantics are established.
+    bool enable_rsx_xrgb_preserve_storage_model() noexcept {
+        if(!enable_rsx_xrgb_local_report_model())return false;
+        rsx_xrgb_preserve_storage_model_.emplace();return true;
+    }
+    // Caller explicitly owns one aligned slot; slot 1 is reserved by the
+    // separate flip semaphore path and not admissible here.
+    bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
+        if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;
+        rsx_xrgb_backend_label_model_.emplace(RsxXrgbBackendLabelModel{owned_index,{}});return true;
+    }
+    // One-shot diagnostic only. Reserve RGB storage before enabling
+    // any nested resource profile; no guest-completion or physical present.
+    bool enable_rsx_xrgb_headless_readback(std::uint32_t owned_index) {
+        RsxXrgbHeadlessReadback capture;
+        try{capture.reserved_pixels.resize(RsxXrgbHeadlessReadback::max_rgb_bytes);}
+        catch(const std::bad_alloc&){return false;}
+        if(!enable_rsx_xrgb_backend_label_model(owned_index))return false;
+        rsx_xrgb_headless_readback_.emplace(std::move(capture));return true;
+    }
+    [[nodiscard]] bool latch_rsx_xrgb_readback(Memory&) noexcept;
+    [[nodiscard]] const auto& rsx_xrgb_headless_readback() const noexcept {return rsx_xrgb_headless_readback_;}
     bool enable_rsx_primitive_state() noexcept {
         if(!enable_rsx_clear_state())return false;
         rsx_primitive_state_.emplace();return true;
@@ -1154,6 +1280,10 @@ public:
     [[nodiscard]] const auto& rsx_primitive_state() const noexcept {return rsx_primitive_state_;}
     [[nodiscard]] const auto& rsx_clear_state() const noexcept {return rsx_clear_state_;}
     [[nodiscard]] const auto& rsx_surface_state() const noexcept {return rsx_surface_state_;}
+    [[nodiscard]] const auto& rsx_xrgb_clear_witness() const noexcept {return rsx_xrgb_clear_witness_;}
+    [[nodiscard]] const auto& rsx_local_report_model() const noexcept {return rsx_local_report_model_;}
+    [[nodiscard]] const auto& rsx_xrgb_preserve_storage_model() const noexcept {return rsx_xrgb_preserve_storage_model_;}
+    [[nodiscard]] const auto& rsx_xrgb_backend_label_model() const noexcept {return rsx_xrgb_backend_label_model_;}
     [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
@@ -1167,6 +1297,7 @@ public:
     [[nodiscard]] const auto& display_setup() const noexcept {return display_setup_;}
     [[nodiscard]] const auto& virtual_video() const noexcept {return virtual_video_;}
     [[nodiscard]] const auto& gcm_flip_handler() const noexcept {return gcm_flip_handler_;}
+    [[nodiscard]] const auto& gcm_graphics_handler() const noexcept {return gcm_graphics_handler_;}
     [[nodiscard]] const auto& static1_live_fifo_observation() const noexcept {return static1_live_fifo_observation_;}
     [[nodiscard]] const auto& static1_metadata_prefix() const noexcept {return static1_metadata_prefix_;}
     [[nodiscard]] const auto& gcm_tile_info() const noexcept {return gcm_tile_info_;}

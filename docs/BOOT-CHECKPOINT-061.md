@@ -54,3 +54,7 @@ python3 -B tools/test_package_061.py
 ```
 
 Merged Linux Release `make all test` passed, including all 15 native LV2 CLI methods and the metadata-only synthetic header suite. All 18 authentic RSX startup observer modes passed, and the original ALU 55,293 records / 3,491,880 bytes, semaphore 2,072/2,072 bytes, image-only preflight and pinned 0.82 startup boundary were reproduced exactly. The 0.61 packaging/build scripts remain active. The direct LWAX case is registered with a complete exact-output expectation, increasing the portable runner registration from 775 to 776. The original 775-case full portable Linux run belongs to the initial 0.61 release; this checkpoint does not claim another complete portable runner or Windows run. For each primary ABI source, precise permission gate, quota and mutation test, see the twelve numbered checkpoint documents (0.95–0.106). No physical PS3 rendering accuracy or commercial-game compatibility is established.
+
+## Subsequent authentic FIFO boundary and model-only readback
+
+This later checkpoint extends the unchanged external plaintext guest through label query, graphics handler, old padInfo and real SDK flip enqueue to original CPU PUT. The first accepted model publication and host capture are documented in [first public FIFO readback](RSXTIMESTAMP-FIRST-ACTUAL-FIFO-READBACK.md). Historical 0.106 and intermediate refusals remain selectable; strict mode refuses QUERY_GET. No physical or commercial-game result is claimed.

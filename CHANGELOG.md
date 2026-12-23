@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Authentic first FIFO publication / explicit XRGB model readback (unchanged project version)
+
+- Add validated GCM label address and graphics handler registration, old disconnected-pad info, and explicit SDK enqueue-only flip model. The real public ELF builds its first 55-word FIFO and appends the two flip words before the guest itself writes PUT. No simulated full flush, interrupt or guest DONE.
+- Strict actual guest replay stops at QUERY_GET, PUT=0x10e4/GET=0x1000. Separate opt-in report/preserve-X and backend-label model replays refuse later actual methods with complete rollback. The complete opt-in host-only readback model accepts one actual 57-word guest publication, PUT=GET=0x10e4, commits 921,600 RGB/depth pixels, logical report ticks 1/3 and label255=1, and captures RGB directly from live XRGB backing; physical X remains uncalibrated. Observer stops after original CPU store, 21,951/111, no frame-present/IRQ/guest DONE/physical timing or God of War III claim.
+- Existing release wrappers and project version retained, no new Windows archive or portable QA count claim. See [exact provenance and opt-in commands](docs/RSXTIMESTAMP-FIRST-ACTUAL-FIFO-READBACK.md).
+
 ### Initial GCM boot checkpoint (0.103–0.106, unchanged project version)
 
 - Add a bounded disconnected-pad state, distinct private physical allocation/search-and-map, and explicit owned second-mapper RSX IO backed by real guest memory. Separate checked reverse indices keep the previous heap mapper semantics and avoid aliasing.

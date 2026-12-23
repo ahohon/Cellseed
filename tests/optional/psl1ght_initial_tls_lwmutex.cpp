@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <iterator>
 using namespace cellseed;
@@ -30,9 +31,9 @@ U find_trap(Lv2Process& p,std::uint32_t nid){
 }
 struct Harness {
     Memory m{1u<<25};ElfResult e;Lv2Process proc;Ppu p;U trap;
-    explicit Harness(std::span<const std::uint8_t> b,bool enable=true,bool tls=true,bool reserve=true,bool map=true,bool mutex=true,bool lock=true,bool tls_mutex=true,bool second=false,bool third=false,bool recursive=false,bool release=false,bool final_unlock=false,bool tls_lock=false,bool stdio_probe=false,bool stdout_error=false,bool tls_recursive=false,bool mapped_tty=false,bool mapped_ramfs=false,bool pad_init=false,bool extra_object=false,bool second_map=false,bool gcm_mmapper=false)
+    explicit Harness(std::span<const std::uint8_t> b,bool enable=true,bool tls=true,bool reserve=true,bool map=true,bool mutex=true,bool lock=true,bool tls_mutex=true,bool second=false,bool third=false,bool recursive=false,bool release=false,bool final_unlock=false,bool tls_lock=false,bool stdio_probe=false,bool stdout_error=false,bool tls_recursive=false,bool mapped_tty=false,bool mapped_ramfs=false,bool pad_init=false,bool extra_object=false,bool second_map=false,bool gcm_mmapper=false,bool gcm_label=false,bool gcm_graphics=false,bool pad_info=false,bool sdk_flip=false)
       :e(load_elf(b,m,options)),proc(e.tls){
-        CHECK(e && e.tls && proc.imports().bind(b,m,true).empty());
+        CHECK(e && e.tls);
         CHECK(proc.enable_sparse_spinlock_initialize() && proc.enable_mmapper_address_reservation() &&
             proc.enable_sparse_spinlock_lock() && proc.enable_sparse_spinlock_unlock());
         if(enable){CHECK(proc.enable_mmapper_memory_object());if(map){CHECK(proc.enable_mmapper_search_map());if(mutex){CHECK(proc.enable_mapped_lwmutex_create());if(lock){CHECK(proc.enable_mapped_lwmutex_lock());if(tls_mutex)CHECK(proc.enable_initial_tls_lwmutex_create());}}}}
@@ -51,6 +52,11 @@ struct Harness {
         if(extra_object)CHECK(proc.enable_extended_mmapper_allocation()&&m.enable_large_user_arena()&&m.enable_extended_mmapper_quota());
         if(second_map)CHECK(proc.enable_second_mmapper_search_map());
         if(gcm_mmapper)CHECK(proc.enable_rsx_clear_state()&&proc.enable_second_mmapper_gcm_io()&&m.enable_second_mmapper_rsx_io());
+        if(gcm_label)CHECK(proc.enable_gcm_label_address());
+        if(gcm_graphics)CHECK(proc.enable_gcm_graphics_handler());
+        if(pad_info)CHECK(proc.enable_rsxtimestamp_disconnected_pad_info());
+        if(sdk_flip)CHECK(proc.enable_gcm_sdk_flip_enqueue());
+        CHECK(proc.imports().bind(b,m,true).empty());
         CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;p.pc=e.entry;p.gpr[2]=e.toc;
         if(tls)CHECK(proc.prepare_sparse_main_tls(p,m,e));
         m.write(0x1000,4,0x44000002);trap=find_trap(proc,allocation_nid);
@@ -984,12 +990,242 @@ void second_mmapper_gcm_direct(const std::vector<std::uint8_t>& b){
     {auto h=make(size);h->p.gpr[13]=0;init(*h,output+24,0x8000,size,base+size,Stop::model_limit);}
     std::cout<<"bounded private second-mapper RSX IO and GCM cumulative direct checks="<<checks<<"\n";
 }
-void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper){
+void gcm_label_address_direct(const std::vector<std::uint8_t>& b){
+    constexpr U bank=Memory::rsx_context_base+2*Memory::rsx_device_bytes;
+    auto find=[](Lv2Process& p,std::uint32_t nid)->U{
+        for(U i=0;i<p.imports().count();++i){
+            const auto pc=PrxImports::arena+i*PrxImports::stride+8;
+            const auto* imp=p.imports().at_trap(pc);
+            if(imp&&imp->library=="cellGcmSys"&&imp->nid==nid)return pc;
+        }
+        std::abort();
+    };
+    auto make=[&](bool enabled=true,bool context=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+        prepare(*h);h->reset();h->p.gpr[3]=size;h->p.gpr[5]=output+8;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        h->p.pc=0x1000;h->p.gpr[11]=337;h->p.gpr[3]=base;h->p.gpr[4]=0x08000002u;h->p.gpr[5]=0x40000;h->p.gpr[6]=output+16;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        if(context){
+            h->p.pc=find(h->proc,0x15bae46b);h->p.gpr[3]=output+24;h->p.gpr[4]=0x8000;h->p.gpr[5]=size;h->p.gpr[6]=base+size;
+            CHECK(h->call().cpu.reason==Stop::budget&&h->proc.gcm_first_segment());
+        }
+        return h;
+    };
+    auto query=[&](Harness& h,U index,Stop reason,U result){
+        h.p.pc=find(h.proc,0xf80196c1);h.p.gpr[3]=index;
+        auto regs=h.p.gpr;regs[3]=result;
+        const auto r=h.call();
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs&&!h.proc.rsx_fifo_stats().publishes);
+    };
+    {Lv2Process p;CHECK(!p.enable_gcm_label_address());}
+    {auto h=make();std::array<U,1024> snapshot{};
+      // Verify query transparency for guest-written data, not merely the
+      // initial reference-model sentinel values.
+      for(U i=0;i<snapshot.size();++i){h->m.write(bank+4*i,4,0x9abc0000+i);snapshot[i]=h->m.read(bank+4*i,4);}
+      for(U index=0;index<256;++index){
+        query(*h,index,Stop::budget,bank+16*index);
+        for(U i=0;i<snapshot.size();++i)CHECK(h->m.read(bank+4*i,4)==snapshot[i]);
+        CHECK(h->m.read(Memory::rsx_context_base+0x40,4)==0x1000&&h->m.read(Memory::rsx_context_base+0x44,4)==0x1000&&
+          h->m.read(Memory::rsx_context_base+0x48,4)==0xffffffffu);
+      }
+      query(*h,256,Stop::model_limit,256);
+      for(U i=0;i<snapshot.size();++i)CHECK(h->m.read(bank+4*i,4)==snapshot[i]);}
+    {auto h=make();query(*h,UINT64_MAX,Stop::model_limit,UINT64_MAX);CHECK(h->m.read(bank+0xff0,4)==0x1337c0d3);}
+    {auto h=make(true,false);query(*h,255,Stop::model_limit,255);CHECK(!h->m.covers(bank,1));}
+    {auto h=make(false);query(*h,255,Stop::unhandled_import,255);CHECK(h->m.read(bank+0xff0,4)==0x1337c0d3);}
+    {auto h=make();h->p.gpr[13]=0;query(*h,255,Stop::model_limit,255);CHECK(h->m.read(bank+0xff0,4)==0x1337c0d3);}
+    {auto h=make();Ppu foreign=h->p;foreign.pc=find(h->proc,0xf80196c1);foreign.gpr[3]=255;
+      CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&foreign.gpr[3]==255&&h->m.read(bank+0xff0,4)==0x1337c0d3);}
+    std::cout<<"bounded private GCM label address cumulative direct checks="<<checks<<"\n";
+}
+void gcm_graphics_handler_direct(const std::vector<std::uint8_t>& b){
+    constexpr U desc0=0x50668,desc1=0x50680;
+    auto find=[](Lv2Process& p,std::uint32_t nid)->U{
+        for(U i=0;i<p.imports().count();++i){
+            const auto pc=PrxImports::arena+i*PrxImports::stride+8;
+            const auto* imp=p.imports().at_trap(pc);
+            if(imp&&imp->library=="cellGcmSys"&&imp->nid==nid)return pc;
+        }
+        std::abort();
+    };
+    auto make=[&](bool enabled=true,bool context=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+        prepare(*h);h->reset();h->p.gpr[3]=size;h->p.gpr[5]=output+8;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        h->p.pc=0x1000;h->p.gpr[11]=337;h->p.gpr[3]=base;h->p.gpr[4]=0x08000002u;h->p.gpr[5]=0x40000;h->p.gpr[6]=output+16;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        if(context){
+            h->p.pc=find(h->proc,0x15bae46b);h->p.gpr[3]=output+24;h->p.gpr[4]=0x8000;h->p.gpr[5]=size;h->p.gpr[6]=base+size;
+            CHECK(h->call().cpu.reason==Stop::budget&&h->proc.gcm_first_segment());
+        }
+        CHECK(h->m.read(desc0,4)==0x1074c&&h->m.read(desc0+4,4)==0x5dc00&&h->m.read(desc1,4)==0x1079c&&h->m.read(desc1+4,4)==0x5dc00);
+        if(enabled)CHECK(h->proc.imports().callback_module_descriptor(desc0,h->m.read(desc0,4),h->m.read(desc0+4,4))&&
+          h->proc.imports().callback_module_descriptor(desc1,h->m.read(desc1,4),h->m.read(desc1+4,4)));
+        return h;
+    };
+    auto reg=[&](Harness& h,U desc,Stop reason){
+        h.p.pc=find(h.proc,0xd01b570d);h.p.gpr[3]=desc;
+        const auto regs=h.p.gpr;
+        const auto state=h.proc.gcm_graphics_handler();
+        const auto before0=h.m.read(desc0,8),before1=h.m.read(desc1,8);
+        const auto r=h.call();
+        if(r.cpu.reason!=reason)std::cerr<<"GRAPHICS direct desc=0x"<<std::hex<<desc<<" expected "<<name(reason)<<" got "<<name(r.cpu.reason)
+          <<" first descriptor=0x"<<before0<<" second=0x"<<before1<<std::dec<<"\n";
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs&&h.m.read(desc0,8)==before0&&h.m.read(desc1,8)==before1&&!h.proc.rsx_fifo_stats().publishes);
+        if(reason==Stop::budget){
+            CHECK(state&&h.proc.gcm_graphics_handler());
+            const auto& g=*h.proc.gcm_graphics_handler();
+            if(desc){
+                CHECK(g.handler&&g.handler->descriptor==desc&&g.handler->entry==h.m.read(desc,4)&&g.handler->toc==h.m.read(desc+4,4)&&
+                      g.registrations==state->registrations+1&&g.unregistrations==state->unregistrations);
+            }else CHECK(!g.handler&&g.registrations==state->registrations&&g.unregistrations==state->unregistrations+1);
+        }else CHECK(h.proc.gcm_graphics_handler()==state);
+        if(h.proc.gcm_first_segment())CHECK(h.m.read(Memory::rsx_context_base+0x40,4)==0x1000&&h.m.read(Memory::rsx_context_base+0x44,4)==0x1000&&h.m.read(Memory::rsx_context_base+0x48,4)==0xffffffffu);
+    };
+    {Lv2Process p;CHECK(!p.enable_gcm_graphics_handler());}
+    {auto h=make();reg(*h,desc0,Stop::budget);reg(*h,desc1,Stop::budget);reg(*h,0,Stop::budget);reg(*h,0,Stop::budget);reg(*h,desc0,Stop::budget);
+      CHECK(h->proc.gcm_graphics_handler()->registrations==3&&h->proc.gcm_graphics_handler()->unregistrations==2);
+      h->p.pc=0x1000;h->p.gpr[11]=3;h->p.gpr[3]=0;CHECK(h->call().cpu.reason==Stop::guest_exit&&!h->proc.gcm_graphics_handler()->handler);}
+    for(U invalid:std::array<U,3>{desc1+1,Memory::stack_end-4,UINT64_MAX}){
+        auto h=make();reg(*h,desc0,Stop::budget);reg(*h,invalid,invalid==UINT64_MAX?Stop::model_limit:Stop::memory);
+        CHECK(h->proc.gcm_graphics_handler()->handler->descriptor==desc0);
+    }
+    {auto h=make();reg(*h,desc0,Stop::budget);h->m.write(desc1,4,base+size);reg(*h,desc1,Stop::model_limit);}
+    {auto h=make();reg(*h,desc0,Stop::budget);h->m.write(desc1,4,0x1074c);h->m.write(desc1-16,8,0x1074c);
+     reg(*h,desc1,Stop::model_limit);CHECK(h->proc.gcm_graphics_handler()->handler->descriptor==desc0);}
+    {auto h=make();reg(*h,desc0,Stop::budget);h->m.write(desc1+4,4,0x5dc04);h->m.write(desc1-8,8,0x5dc04);reg(*h,desc1,Stop::model_limit);}
+    {auto h=make(true,false);reg(*h,desc0,Stop::model_limit);CHECK(!h->proc.gcm_graphics_handler()->handler);}
+    {auto h=make(false);reg(*h,desc0,Stop::unhandled_import);CHECK(!h->proc.gcm_graphics_handler());}
+    {auto h=make();reg(*h,desc0,Stop::budget);h->p.gpr[13]=0;reg(*h,desc1,Stop::model_limit);}
+    {auto h=make();reg(*h,desc0,Stop::budget);Ppu foreign=h->p;foreign.pc=find(h->proc,0xd01b570d);foreign.gpr[3]=desc1;
+      const auto before=h->proc.gcm_graphics_handler();CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&h->proc.gcm_graphics_handler()==before);}
+    std::cout<<"bounded private GCM graphics handler registration cumulative direct checks="<<checks<<"\n";
+}
+void disconnected_pad_info_direct(const std::vector<std::uint8_t>& b){
+    constexpr U out=output-0x300;
+    constexpr auto bytes=Lv2Process::DisconnectedPadIo::old_info_bytes;
+    static_assert(bytes==648);
+    auto find=[](Lv2Process& p,bool init)->U{
+        for(U i=0;i<p.imports().count();++i){
+            const auto pc=PrxImports::arena+i*PrxImports::stride+8;
+            const auto* imp=p.imports().at_trap(pc);
+            if(imp&&(init?imp->pad_init():imp->pad_info()))return pc;
+        }
+        std::abort();
+    };
+    auto make=[&](U max=7,bool enabled=true,bool init=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,false,false,false,false,false,enabled);
+        if(init){h->p.pc=find(h->proc,true);h->p.gpr[3]=max;CHECK(h->call().cpu.reason==Stop::budget&&h->proc.disconnected_pad_io());}
+        CHECK(h->m.data_prefix(out-4,bytes+8,true)==bytes+8);
+        return h;
+    };
+    auto query=[&](Harness& h,U pointer,Stop reason,U result,bool success=false){
+        for(U i=0;i<bytes;++i)h.m.write(out+i,1,0x80+(i&0x7f));
+        h.m.write(out-4,4,0x12345678);h.m.write(out+bytes,4,0x87654321);
+        const auto old=h.proc.disconnected_pad_io();
+        h.p.pc=find(h.proc,false);h.p.gpr[3]=pointer;
+        auto regs=h.p.gpr;regs[3]=result;
+        const auto r=h.call();
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs&&h.m.read(out-4,4)==0x12345678&&h.m.read(out+bytes,4)==0x87654321);
+        CHECK(bool(h.proc.disconnected_pad_io())==bool(old));
+        if(old)CHECK(h.proc.disconnected_pad_io()->max_connect==old->max_connect&&h.proc.disconnected_pad_io()->connected==old->connected&&
+                     h.proc.disconnected_pad_io()->port_settings==old->port_settings);
+        if(success){
+            CHECK(old&&pointer==out&&h.m.read(out,4)==old->max_connect);
+            for(U i=4;i<bytes;++i)CHECK(!h.m.read(out+i,1));
+        }else for(U i=0;i<bytes;++i)CHECK(h.m.read(out+i,1)==0x80+(i&0x7f));
+    };
+    {Lv2Process p;CHECK(!p.enable_rsxtimestamp_disconnected_pad_info());}
+    for(U max=1;max<=7;++max){
+        auto h=make(max);query(*h,out,Stop::budget,0,true);query(*h,out,Stop::budget,0,true);
+        query(*h,0,Stop::budget,0xffffffff80121102ull);
+    }
+    {auto h=make(7,true,false);query(*h,out,Stop::budget,0xffffffff80121104ull);query(*h,0,Stop::budget,0xffffffff80121104ull);}
+    for(U bad:std::array<U,5>{out+1,Memory::stack_end-4,UINT64_MAX,0x1000,base}){
+        auto h=make();query(*h,bad,Stop::memory,bad);
+    }
+    {auto h=make(7,false);query(*h,out,Stop::unhandled_import,out);}
+    {auto h=make();h->p.gpr[13]=0;query(*h,out,Stop::model_limit,out);}
+    {auto h=make();Ppu foreign=h->p;foreign.pc=find(h->proc,false);foreign.gpr[3]=out;h->m.write(out,4,0xabcd1234);
+      CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&foreign.gpr[3]==out&&h->m.read(out,4)==0xabcd1234);}
+    std::cout<<"bounded private old padInfo cumulative direct checks="<<checks<<"\n";
+}
+void gcm_sdk_flip_direct(const std::vector<std::uint8_t>& b){
+    constexpr U ctx=Memory::rsx_device_base,ctrl=Memory::rsx_context_base+0x40;
+    constexpr U start=base+size+0x1000,end=base+size+0x7ffc;
+    auto find=[](Lv2Process& p,std::uint32_t nid)->U{
+        for(U i=0;i<p.imports().count();++i){
+            const auto pc=PrxImports::arena+i*PrxImports::stride+8;
+            const auto* imp=p.imports().at_trap(pc);
+            if(imp&&imp->library=="cellGcmSys"&&imp->nid==nid)return pc;
+        }
+        std::abort();
+    };
+    auto make=[&](bool enabled=true,bool reset=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+        prepare(*h);h->reset();h->p.gpr[3]=size;h->p.gpr[5]=output+8;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        h->p.pc=0x1000;h->p.gpr[11]=337;h->p.gpr[3]=base;h->p.gpr[4]=0x08000002u;h->p.gpr[5]=0x40000;h->p.gpr[6]=output+16;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        h->p.pc=find(h->proc,0x15bae46b);h->p.gpr[3]=output+24;h->p.gpr[4]=0x8000;h->p.gpr[5]=size;h->p.gpr[6]=base+size;
+        CHECK(h->call().cpu.reason==Stop::budget&&h->proc.gcm_first_segment());
+        for(U buffer_id:std::array<U,2>{0,7}){
+            h->p.pc=find(h->proc,0xa53d12ae);h->p.gpr[3]=buffer_id;h->p.gpr[4]=0x10000+buffer_id*0x10000;
+            h->p.gpr[5]=0x100;h->p.gpr[6]=64;h->p.gpr[7]=64;
+            CHECK(h->call().cpu.reason==Stop::budget&&h->proc.display_setup()->buffers[buffer_id]);
+        }
+        if(reset){h->p.pc=find(h->proc,0xb2e761d4);CHECK(h->call().cpu.reason==Stop::budget&&h->proc.flip_waiting()->status_known&&!h->proc.flip_waiting()->done);}
+        for(U at=start;at<start+64;at+=4)h->m.write(at,4,0xabcdef00+(at-start)/4);
+        h->m.write(ctx+8,4,start+16); // existing CPU-built unpublished words
+        return h;
+    };
+    auto invoke=[&](Harness& h,U context,U buffer_id,Stop reason,U result,bool append=false){
+        h.p.pc=find(h.proc,0xdc09357e);h.p.gpr[3]=context;h.p.gpr[4]=buffer_id;
+        auto expected=h.p.gpr;expected[3]=result;
+        const auto old=*h.proc.flip_append();
+        const auto current=h.m.read(ctx+8,4),begin=h.m.read(ctx,4),finish=h.m.read(ctx+4,4),callback=h.m.read(ctx+12,4);
+        std::array<U,16> words{};
+        for(U i=0;i<words.size();++i)words[i]=h.m.read(start+i*4,4);
+        const auto label=h.m.read(Memory::rsx_context_base+2*Memory::rsx_device_bytes+0xff0,4);
+        const auto resets=h.proc.flip_waiting()->resets;
+        const auto r=h.call();
+        if(r.cpu.reason!=reason)std::cerr<<"SDK flip expected "<<name(reason)<<" got "<<name(r.cpu.reason)<<" arg "<<buffer_id<<"\n";
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==expected);
+        if(append){
+            CHECK(current>=start&&current+8<=start+64&&h.m.read(ctx+8,4)==current+8);
+            words[(current-start)/4]=0x0004feacu;words[(current-start)/4+1]=buffer_id;
+            CHECK(h.proc.flip_append()->commands==old.commands+1&&h.proc.flip_append()->last_ea==current&&h.proc.flip_append()->last_id==buffer_id);
+        }else CHECK(h.m.read(ctx+8,4)==current&&h.proc.flip_append()->commands==old.commands&&h.proc.flip_append()->last_ea==old.last_ea&&h.proc.flip_append()->last_id==old.last_id);
+        for(U i=0;i<words.size();++i)CHECK(h.m.read(start+i*4,4)==words[i]&&h.m.read_rsx_io_word(0x1000+i*4)==words[i]);
+        CHECK(h.m.read(ctx,4)==begin&&h.m.read(ctx+4,4)==finish&&h.m.read(ctx+12,4)==callback&&
+            h.m.read(ctrl,4)==0x1000&&h.m.read(ctrl+4,4)==0x1000&&h.m.read(ctrl+8,4)==0xffffffffu&&
+            h.m.read(Memory::rsx_context_base+2*Memory::rsx_device_bytes+0xff0,4)==label&&
+            !h.proc.rsx_fifo_stats().publishes&&!h.proc.rsx_state_reject()&&
+            !h.proc.flip_waiting()->done&&h.proc.flip_waiting()->resets==resets&&!h.proc.flip_waiting()->completed_queries);
+    };
+    {Lv2Process p;CHECK(!p.enable_gcm_sdk_flip_enqueue());}
+    {auto h=make();invoke(*h,ctx,0,Stop::budget,0,true);invoke(*h,ctx,7,Stop::model_limit,ctx);}
+    {auto h=make();invoke(*h,ctx,7,Stop::budget,0,true);}
+    for(U buffer_id:std::array<U,2>{8,255}){auto h=make();invoke(*h,ctx,buffer_id,Stop::budget,0xffffffff802100ffull);}
+    for(U buffer_id:std::array<U,3>{1,256,UINT64_MAX}){auto h=make();invoke(*h,ctx,buffer_id,Stop::model_limit,ctx);}
+    {auto h=make();invoke(*h,ctx+16,0,Stop::model_limit,ctx+16);}
+    {auto h=make();h->m.write(ctx+8,4,end-8);h->m.write(end-8,4,0xface1234);h->m.write(end-4,4,0xcafe4321);
+      invoke(*h,ctx,0,Stop::model_limit,ctx);CHECK(h->m.read(end-8,4)==0xface1234&&h->m.read(end-4,4)==0xcafe4321);}
+    {auto h=make(true,false);invoke(*h,ctx,0,Stop::model_limit,ctx);}
+    {auto h=make(false);invoke(*h,ctx,0,Stop::unhandled_import,ctx);}
+    {auto h=make();h->p.gpr[13]=0;invoke(*h,ctx,0,Stop::model_limit,ctx);}
+    {auto h=make();Ppu foreign=h->p;foreign.pc=find(h->proc,0xdc09357e);foreign.gpr[3]=ctx;foreign.gpr[4]=0;
+      CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&!h->proc.flip_append()->commands&&h->m.read(ctx+8,4)==start+16);}
+    std::cout<<"bounded private SDK flip enqueue cumulative direct checks="<<checks<<"\n";
+}
+
+void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper,bool gcm_label,bool gcm_graphics,bool pad_info,bool sdk_flip,bool xrgb_model,bool backend_model,bool readback_model,const char* capture_path){
     constexpr bool advance_chmod=true;
     constexpr bool advance=true;
     Memory m(1u<<25);auto e=load_elf(b,m,options);CHECK(e && e.tls);
     CHECK(m.enable_large_user_arena());if(extra_object)CHECK(m.enable_extended_mmapper_quota());if(gcm_mmapper)CHECK(m.enable_second_mmapper_rsx_io());Lv2Process proc(e.tls);
-    CHECK(proc.enable_rsx_clear_state());CHECK(proc.enable_sparse_spinlock_initialize());
+    CHECK(readback_model?proc.enable_rsx_xrgb_headless_readback(255):backend_model?proc.enable_rsx_xrgb_backend_label_model(255):xrgb_model?proc.enable_rsx_xrgb_preserve_storage_model():proc.enable_rsx_clear_state());CHECK(proc.enable_sparse_spinlock_initialize());
     CHECK(proc.enable_mmapper_address_reservation());CHECK(proc.enable_sparse_spinlock_lock());
     CHECK(proc.enable_sparse_spinlock_unlock());CHECK(proc.enable_mmapper_memory_object());CHECK(proc.enable_mmapper_search_map());CHECK(proc.enable_mapped_lwmutex_create());CHECK(proc.enable_mapped_lwmutex_lock());CHECK(proc.enable_initial_tls_lwmutex_create());CHECK(proc.enable_rsxtimestamp_ram_output());CHECK(proc.enable_rsxtimestamp_virtual_chmod());
     if(second)CHECK(proc.enable_initial_tls_second_lwmutex_create());
@@ -1008,13 +1244,18 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     if(extra_object)CHECK(proc.enable_extended_mmapper_allocation());
     if(second_map)CHECK(proc.enable_second_mmapper_search_map());
     if(gcm_mmapper)CHECK(proc.enable_second_mmapper_gcm_io());
+    if(gcm_label)CHECK(proc.enable_gcm_label_address());
+    if(gcm_graphics)CHECK(proc.enable_gcm_graphics_handler());
+    if(pad_info)CHECK(proc.enable_rsxtimestamp_disconnected_pad_info());
+    if(sdk_flip)CHECK(proc.enable_gcm_sdk_flip_enqueue());
     CHECK(proc.imports().bind(b,m,true).empty());
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
     p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
     CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;
     const std::array<std::string_view,1> args{"rsxtimestamp.elf"};CHECK(install_entry_arguments(p,m,args,{}));
     CHECK(proc.prepare_sparse_main_tls(p,m,e) && proc.tls_ready() && m.sparse_initial_tls_active() && p.gpr[13]==CellTls::tp);
-    U retired=0,reacquisitions=0,recursive_releases=0,final_releases=0,mapped_acquisitions=0,lwax_count=0,tls_reacquisitions=0,tty_writes=0,tls_releases=0,tls_acquisitions=0,tls_final_releases=0,file_writes=0,pad_inits=0;Lv2Result r{};bool prior_lwax_checkpoint=false;
+    std::vector<std::pair<U,std::uint32_t>> model_before;
+    U retired=0,reacquisitions=0,recursive_releases=0,final_releases=0,mapped_acquisitions=0,lwax_count=0,tls_reacquisitions=0,tty_writes=0,tls_releases=0,tls_acquisitions=0,tls_final_releases=0,file_writes=0,pad_inits=0,label_queries=0,label_stores=0,graphics_registrations=0,pad_info_queries=0;Lv2Result r{};bool prior_lwax_checkpoint=false;
     while(retired<100000){
         if(!advance_chmod && retired==4165){CHECK(p.pc==0x21474);break;}
         if(!advance && retired==4130){CHECK(p.pc==0x21348);break;}
@@ -1079,10 +1320,14 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             for(unsigned i=0;i<tty_source.size();++i)tty_source[i]=static_cast<std::uint8_t>(m.read(tty_src+i,1));
         }
         const bool observed_mapped_file_write=syscall&&p.gpr[11]==803&&p.gpr[4]>=0x20000000;
-        U file_count_before=0;std::array<U,32> file_regs{};std::vector<std::uint8_t> file_source;
+        U file_count_before=0,before_file_writes=0;std::array<U,32> file_regs{};std::vector<std::uint8_t> file_source,file_before;
         if(observed_mapped_file_write){
-            CHECK(mapped_tty&&retired==10584&&p.gpr[3]==3&&p.gpr[4]==0x20000350&&p.gpr[5]==59&&p.gpr[6]==0xd01007c0&&
+            CHECK(mapped_tty&&p.gpr[3]==3&&p.gpr[4]>=base&&p.gpr[4]-base<size&&p.gpr[5]&&p.gpr[5]<=size-(p.gpr[4]-base)&&
                 m.covers(p.gpr[4],p.gpr[5])&&!m.data_prefix(p.gpr[4],p.gpr[5],false)&&m.valid_output(p.gpr[6],8));
+            if(!file_writes)CHECK(retired==10584&&p.gpr[4]==0x20000350&&p.gpr[5]==59&&p.gpr[6]==0xd01007c0);
+            else CHECK(gcm_graphics);
+            file_before.assign(proc.ram_output()->bytes().begin(),proc.ram_output()->bytes().end());
+            before_file_writes=proc.ram_output()->writes();
             file_count_before=m.read(p.gpr[6],8);file_regs=p.gpr;file_source.resize(static_cast<std::size_t>(p.gpr[5]));
             for(unsigned i=0;i<file_source.size();++i)file_source[i]=static_cast<std::uint8_t>(m.read(p.gpr[4]+i,1));
         }
@@ -1120,10 +1365,11 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             tls_lock_regs=p.gpr;
         }
         const bool observed_seek=syscall&&p.gpr[11]==818;
-        std::array<U,3> seek_before{};std::array<U,32> seek_regs{};U before_seeks=0,before_position=0;
+        std::array<U,3> seek_before{};std::array<U,32> seek_regs{};U before_seeks=0,before_position=0;std::vector<std::uint8_t> seek_file_before;
         if(observed_seek){
             CHECK(stat&&(retired==6027||mapped_tty)&&p.gpr[3]==3&&!p.gpr[4]&&p.gpr[5]==2&&p.gpr[6]==seek_out&&proc.ram_output()&&
-                proc.ram_output()->live()&&proc.ram_output()->bytes().empty());
+                proc.ram_output()->live()&&(gcm_graphics||proc.ram_output()->bytes().empty()));
+            seek_file_before.assign(proc.ram_output()->bytes().begin(),proc.ram_output()->bytes().end());
             CHECK(m.data_prefix(seek_out,8,true)==8&&m.valid_output(seek_out,8)&&seek_out>=m.main_stack_begin()&&seek_out+8<=Memory::stack_end);
             for(unsigned i=0;i<3;++i)seek_before[i]=m.read(seek_out-8+8*i,8);
             seek_regs=p.gpr;before_seeks=proc.ram_output()->seeks();before_position=proc.ram_output()->position();
@@ -1142,8 +1388,32 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         const bool observed_second_object=pad_init&&imp&&imp->mmapper_allocate_memory()&&proc.mmapper_memory_object();
         const bool observed_second_map=extra_object&&syscall&&p.gpr[11]==337&&proc.second_mmapper_object();
         const bool observed_gcm_init=second_map&&imp&&imp->library=="cellGcmSys"&&imp->nid==0x15bae46b;
-        const bool observed_label=gcm_mmapper&&imp&&imp->library=="cellGcmSys"&&imp->nid==0xf80196c1;
-        if(observed_label)CHECK(retired==13730&&p.gpr[3]==0xff&&proc.gcm_first_segment());
+        const bool observed_label=gcm_mmapper&&imp&&imp->gcm_label_address();
+        const bool observed_graphics_handler=gcm_label&&imp&&imp->gcm_graphics_handler();
+        const bool observed_pad_info=gcm_graphics&&imp&&imp->pad_info();
+        const bool observed_set_flip=pad_info&&imp&&imp->library=="cellGcmSys"&&imp->nid==0xdc09357e;
+        if(observed_set_flip)CHECK(retired==21886&&p.gpr[3]==Memory::rsx_device_base&&!p.gpr[4]&&proc.gcm_first_segment());
+        std::array<std::uint8_t,Lv2Process::DisconnectedPadIo::old_info_bytes> pad_info_before{};
+        U pad_info_out=0,pad_before_guard=0,pad_after_guard=0;
+        if(observed_pad_info){
+            if(!pad_info_queries)CHECK(retired==19714&&p.gpr[3]==0xd0100b30);
+            CHECK(m.data_prefix(p.gpr[3],pad_info_before.size(),true)==pad_info_before.size());
+            pad_info_out=p.gpr[3];pad_before_guard=m.read(pad_info_out-4,4);pad_after_guard=m.read(pad_info_out+pad_info_before.size(),4);
+            for(unsigned i=0;i<pad_info_before.size();++i)pad_info_before[i]=static_cast<std::uint8_t>(m.read(pad_info_out+i,1));
+        }
+        U graphics_desc=0,graphics_words=0;
+        if(observed_graphics_handler){
+            CHECK(retired==13786&&p.gpr[3]==0x50668&&m.data_prefix(p.gpr[3],8,false)==8);
+            graphics_desc=p.gpr[3];graphics_words=m.read(graphics_desc,8);
+            CHECK(proc.imports().callback_target(graphics_words>>32)&&graphics_words==0x0001074c0005dc00ull&&
+                m.read(graphics_desc-16,8)==0x1074c&&m.read(graphics_desc-8,8)==0x5dc00);
+            if(gcm_graphics)CHECK(proc.imports().callback_module_descriptor(graphics_desc,graphics_words>>32,static_cast<std::uint32_t>(graphics_words)));
+        }
+
+        constexpr U label_address=Memory::rsx_context_base+2*Memory::rsx_device_bytes+0xff0;
+        const bool had_label_bank=bool(proc.gcm_first_segment());
+        const auto label_before=had_label_bank?m.read(label_address,4):0;
+        if(observed_label)CHECK((label_queries||retired==13730)&&p.gpr[3]==0xff&&proc.gcm_first_segment());
         U gcm_out=0,gcm_out_before=0;
         if(observed_gcm_init){
             CHECK(retired==12246&&p.gpr[3]==0x10011190&&p.gpr[4]==size&&p.gpr[5]==32*size&&p.gpr[6]==base+size&&
@@ -1165,8 +1435,77 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         }
         auto pad_regs=p.gpr;
         if(observed_pad_init)CHECK(mapped_ramfs&&!proc.disconnected_pad_io()&&retired==10741&&p.gpr[3]==7);
+        // Observe complete live buffers/report records immediately before the
+        // genuine guest PUT store. No seeding, FIFO injection or publication.
+        if(xrgb_model && p.pc==0x11790 && retired==21950){
+            CHECK(proc.display_setup()&&proc.display_setup()->buffers[0]&&proc.display_setup()->buffers[1]);
+            const auto snapshot=[&](U address,U bytes){CHECK(m.covers(address,bytes));for(U off=0;off<bytes;off+=4)
+                model_before.emplace_back(address+off,static_cast<std::uint32_t>(m.read(address+off,4)));};
+            for(unsigned index=0;index<2;++index){const auto& buf=*proc.display_setup()->buffers[index];
+                CHECK(buf.width==1280&&buf.height==720&&buf.pitch==5120);
+                snapshot(U(Memory::rsx_local_base)+buf.offset,U(buf.pitch)*buf.height);}
+            snapshot(U(Memory::rsx_local_base)+0x0ee72f40u,5120ull*720);
+            snapshot(U(Memory::rsx_context_base)+2*Memory::rsx_device_bytes,0x9400);
+        }
         r=proc.run(p,m,1);retired+=r.cpu.retired;
-        if(observed_label)CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.retired==1&&p.gpr==pad_regs);
+        if(observed_set_flip){
+            if(!sdk_flip)CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.retired==1&&p.gpr==pad_regs);
+            else {pad_regs[3]=0;CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs);
+                const auto& g=*proc.gcm_first_segment();CHECK(m.read(g.context+8,4)==g.io+0x10e4);
+                CHECK(m.read_rsx_io_word(0x10dc)==0x0004feacu&&m.read_rsx_io_word(0x10e0)==0);
+                CHECK(m.read(Memory::rsx_context_base+0x40,4)==0x1000&&m.read(Memory::rsx_context_base+0x44,4)==0x1000&&m.read(Memory::rsx_context_base+0x48,4)==0xffffffffu&&!proc.rsx_fifo_stats().publishes);
+                CHECK(proc.flip_append()&&proc.flip_append()->commands==1&&proc.flip_append()->last_ea==g.io+0x10dc&&!proc.flip_append()->last_id);
+                std::cout<<"NATURAL SDK flip enqueue-only 2 words; guest publication pending, no GET movement or frame\n";
+            }
+        }
+        if(observed_pad_info){
+            if(pad_info){
+                pad_regs[3]=0;CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&proc.disconnected_pad_io()&&
+                 m.read(pad_info_out,4)==proc.disconnected_pad_io()->max_connect&&
+                 m.read(pad_info_out-4,4)==pad_before_guard&&m.read(pad_info_out+pad_info_before.size(),4)==pad_after_guard);
+                for(unsigned i=4;i<pad_info_before.size();++i)CHECK(!m.read(pad_info_out+i,1));
+                ++pad_info_queries;
+                std::cout<<"NATURAL old padInfo max="<<m.read(pad_info_out,4)<<" connected=0 info=0, full bytes="<<pad_info_before.size()<<" after="<<retired<<"\n";
+            }else{
+                CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.retired==1&&p.gpr==pad_regs);
+                for(unsigned i=0;i<pad_info_before.size();++i)CHECK(m.read(pad_info_out+i,1)==pad_info_before[i]);
+            }
+        }
+        if(observed_graphics_handler){
+            if(gcm_graphics){
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&m.read(graphics_desc,8)==graphics_words&&proc.gcm_graphics_handler()&&
+                 proc.gcm_graphics_handler()->handler&&proc.gcm_graphics_handler()->handler->descriptor==graphics_desc&&
+                 proc.gcm_graphics_handler()->handler->entry==graphics_words>>32&&proc.gcm_graphics_handler()->handler->toc==static_cast<std::uint32_t>(graphics_words)&&
+                 proc.gcm_graphics_handler()->registrations==1&&!proc.gcm_graphics_handler()->unregistrations&&!proc.rsx_fifo_stats().publishes);
+                ++graphics_registrations;
+                std::cout<<"NATURAL registered guest graphics exception OPD=0x"<<std::hex<<graphics_desc<<" entry=0x"<<(graphics_words>>32)
+                  <<" TOC=0x"<<static_cast<std::uint32_t>(graphics_words)<<std::dec<<" no invocation or IRQ\n";
+            }else CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.retired==1&&p.gpr==pad_regs);
+        }
+        if(observed_label){
+            if(gcm_label){
+                pad_regs[3]=label_address;
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&m.read(label_address,4)==label_before&&label_before==0x1337c0d3&&retired==13731);
+                ++label_queries;
+                std::cout<<"NATURAL label query index=255 guest address=0x"<<std::hex<<label_address<<" unchanged value=0x"<<label_before<<std::dec<<"\n";
+            }else CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.retired==1&&p.gpr==pad_regs);
+        }
+        if(gcm_label&&had_label_bank&&m.read(label_address,4)!=label_before&&readback_model&&proc.rsx_fifo_stats().publishes){
+            // This is the ordered backend release caused by the genuine PUT
+            // transaction, not the earlier CPU initialization of label 255.
+            CHECK(!imp&&!syscall&&r.cpu.reason==Stop::budget&&r.cpu.retired==1&&retired==21951&&p.pc==0x11794&&label_before==0&&m.read(label_address,4)==1);
+            CHECK(proc.rsx_xrgb_backend_label_model()&&proc.rsx_xrgb_backend_label_model()->committed_release);
+            const auto& rel=*proc.rsx_xrgb_backend_label_model()->committed_release;
+            CHECK(rel.index==255&&rel.encoded==0x00010000&&rel.before==0&&rel.value==1);
+            std::cout<<"NATURAL genuine PUT committed ordered backend label255=1 (not CPU label store or flip DONE)\n";
+        }else if(gcm_label&&had_label_bank&&m.read(label_address,4)!=label_before){
+            CHECK(!imp&&!syscall&&r.cpu.reason==Stop::budget&&r.cpu.retired==1&&w==0x912a0000&&
+                lwax_old.gpr[10]==label_address&&static_cast<std::uint32_t>(lwax_old.gpr[9])==0&&
+                label_before==0x1337c0d3&&!m.read(label_address,4)&&retired==13741);
+            ++label_stores;
+            std::cout<<"NATURAL CPU label store opcode=0x"<<std::hex<<w<<" previous=0x"<<label_before
+              <<" new=0x"<<m.read(label_address,4)<<std::dec<<" after="<<retired<<"\n";
+        }
         if(observed_gcm_init){
             if(gcm_mmapper){
                 pad_regs[3]=0;
@@ -1324,8 +1663,10 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         if(observed_mapped_file_write){
             if(mapped_ramfs){
                 file_regs[3]=0;CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==file_regs&&m.read(p.gpr[6],8)==file_source.size()&&
-                  proc.ram_output()->live()&&proc.ram_output()->bytes().size()==file_source.size()&&proc.ram_output()->writes()==1&&proc.ram_output()->position()==file_source.size());
-                CHECK(std::equal(file_source.begin(),file_source.end(),proc.ram_output()->bytes().begin(),proc.ram_output()->bytes().end()));++file_writes;
+                  proc.ram_output()->live()&&proc.ram_output()->bytes().size()==file_before.size()+file_source.size()&&
+                  proc.ram_output()->writes()==before_file_writes+1&&proc.ram_output()->position()==file_before.size()+file_source.size());
+                CHECK(std::equal(file_before.begin(),file_before.end(),proc.ram_output()->bytes().begin())&&
+                  std::equal(file_source.begin(),file_source.end(),proc.ram_output()->bytes().begin()+static_cast<std::ptrdiff_t>(file_before.size()),proc.ram_output()->bytes().end()));++file_writes;
             }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==file_regs&&m.read(p.gpr[6],8)==file_count_before&&
                 proc.ram_output()->live()&&proc.ram_output()->bytes().empty()&&!proc.ram_output()->writes());
             for(unsigned i=0;i<file_source.size();++i)CHECK(m.read(p.gpr[4]+i,1)==file_source[i]);
@@ -1355,9 +1696,9 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         if(observed_seek){
             if(seek){
                 seek_regs[3]=0;CHECK(r.cpu.reason==Stop::budget && r.cpu.retired==1&&p.gpr==seek_regs&&proc.ram_output()->seeks()==before_seeks+1);
-                CHECK(m.read(seek_out,8)==0&&m.read(seek_out-8,8)==seek_before.front()&&m.read(seek_out+8,8)==seek_before.back()&&
-                    proc.ram_output()->position()==0&&proc.ram_output()->live()&&proc.ram_output()->opens()==1&&proc.ram_output()->chmods()==1&&
-                    proc.ram_output()->fstats()==1&&proc.ram_output()->bytes().empty()&&proc.ram_output()->mode()==0644);
+                CHECK(m.read(seek_out,8)==seek_file_before.size()&&m.read(seek_out-8,8)==seek_before.front()&&m.read(seek_out+8,8)==seek_before.back()&&
+                    proc.ram_output()->position()==seek_file_before.size()&&proc.ram_output()->live()&&proc.ram_output()->opens()==1&&proc.ram_output()->chmods()==1&&
+                    proc.ram_output()->fstats()==1&&std::equal(seek_file_before.begin(),seek_file_before.end(),proc.ram_output()->bytes().begin(),proc.ram_output()->bytes().end())&&proc.ram_output()->mode()==0644);
             }else{
                 CHECK(r.cpu.reason==Stop::unhandled_syscall&&p.gpr==seek_regs&&proc.ram_output()->seeks()==before_seeks&&proc.ram_output()->position()==before_position);
                 for(unsigned i=0;i<3;++i)CHECK(m.read(seek_out-8+8*i,8)==seek_before[i]);
@@ -1376,6 +1717,12 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
                 CHECK(r.cpu.reason==(release?Stop::model_limit:Stop::memory)&&r.cpu.retired==1&&p.gpr[3]==target&&proc.lwmutex_queues().size()==queue_count);
                 for(unsigned i=0;i<3;++i)CHECK(m.read(target+8*i,8)==unlock_words[i]);
             }
+        }
+        if(readback_model&&proc.rsx_fifo_stats().publishes){
+            // Halt the observer immediately after genuine guest PUT acceptance.
+            // No subsequent guest instruction, flip completion or interrupt is run.
+            CHECK(proc.rsx_fifo_stats().publishes==1&&r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.pc==0x11794);
+            break;
         }
         if(r.cpu.reason!=Stop::budget)break;
     }
@@ -1468,7 +1815,7 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             *m.second_mmapper_map_base()==base+size&&retired==12247&&proc.import_calls()==76&&r.cpu.reason==Stop::model_limit&&
             r.cpu.pc==0x1ff0258&&r.cpu.opcode==0x44000002&&r.cpu.detail==0x15bae46b&&p.gpr[3]==0x10011190&&p.gpr[4]==size&&p.gpr[5]==32*size&&p.gpr[6]==base+size&&
             tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
-        if(gcm_mmapper){
+        if(gcm_mmapper&&!gcm_label){
             CHECK(retired==13731&&proc.import_calls()==94&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0158&&
                 r.cpu.opcode==0x44000002&&r.cpu.detail==0xf80196c1&&p.gpr[3]==0xff&&proc.gcm_first_segment()&&
                 tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
@@ -1508,15 +1855,136 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     CHECK(std::count_if(queues.begin(),queues.end(),[](const auto& q){return q.control==tls_third;})==(third?1:0));
     CHECK(!m.data_prefix(target,24,false)&&!m.data_prefix(target,24,true));
     CHECK(!m.mmapper_backing_zeroed() && m.user_memory_size().available==(extra_object?30:31)*size);
-    CHECK(proc.mmapper_memory_object() && m.mmapper_mapped() && bool(proc.gcm_first_segment())==gcm_mmapper && !proc.rsx_fifo_stats().publishes);
-    std::cout<<(prior_lwax_checkpoint?"PRIOR checkpoint-before-LWAX=":advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
+    if(gcm_label&&!gcm_graphics){
+        CHECK(retired==13787&&proc.import_calls()==96&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0408&&
+            r.cpu.opcode==0x44000002&&r.cpu.detail==0xd01b570d&&p.gpr[3]==0x50668&&label_queries==1&&label_stores==1&&
+            !m.read(Memory::rsx_context_base+2*Memory::rsx_device_bytes+0xff0,4)&&proc.flip_waiting()&&
+            proc.flip_waiting()->status_known&&!proc.flip_waiting()->done&&proc.flip_waiting()->resets==1&&
+            !proc.flip_waiting()->completed_queries&&!proc.rsx_fifo_stats().publishes&&
+            proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+        std::cout<<"NATURAL label queries="<<label_queries<<" CPU stores="<<label_stores<<" flip reset waiting, no completion\n";
+    }
+    if(gcm_graphics&&!pad_info){
+        constexpr std::string_view expected="rsxtimestamp started (log: /dev_hdd0/tmp/rsxtimestamp.log)\ndisplay 1280x720, running 1800 frames (START to stop early)\n";
+        CHECK(expected.size()==119&&retired==19715&&proc.import_calls()==108&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0708&&
+            r.cpu.opcode==0x44000002&&r.cpu.detail==0x3aaad464&&p.gpr[3]==0xd0100b30&&graphics_registrations==1&&
+            label_queries==1&&label_stores==1&&tty_writes==2&&file_writes==2&&proc.tty().size()==expected.size()&&
+            proc.ram_output()->bytes().size()==expected.size()&&proc.ram_output()->position()==expected.size()&&
+            proc.ram_output()->writes()==2&&proc.gcm_graphics_handler()&&proc.gcm_graphics_handler()->handler&&
+            proc.gcm_graphics_handler()->handler->descriptor==0x50668&&proc.gcm_graphics_handler()->handler->entry==0x1074c&&
+            proc.gcm_graphics_handler()->handler->toc==0x5dc00&&proc.gcm_graphics_handler()->registrations==1&&!proc.gcm_graphics_handler()->unregistrations&&
+            proc.flip_waiting()&&proc.flip_waiting()->status_known&&!proc.flip_waiting()->done&&proc.flip_waiting()->resets==1&&
+            !proc.flip_waiting()->completed_queries&&proc.sysutil_pending()&&!proc.sysutil_pending()->pending&&proc.sysutil_pending()->empty_polls==1);
+        for(unsigned i=0;i<expected.size();++i)CHECK(proc.tty()[i].channel==1&&proc.tty()[i].value==static_cast<std::uint8_t>(expected[i])&&
+            proc.ram_output()->bytes()[i]==static_cast<std::uint8_t>(expected[i]));
+        std::cout<<"NATURAL graphics handler registrations="<<graphics_registrations<<" label queries="<<label_queries<<" CPU stores="<<label_stores
+            <<" exact retained stdout/RAMFS=119 bytes; guest announced intended 1800 frames, no actual frame\n";
+    }
+    if(pad_info){
+        if(!sdk_flip) CHECK(retired==21887&&proc.import_calls()==109&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0398&&
+            r.cpu.opcode==0x44000002&&r.cpu.detail==0xdc09357e&&p.gpr[3]==Memory::rsx_device_base&&!p.gpr[4]&&
+            pad_info_queries==1&&graphics_registrations==1&&proc.gcm_first_segment()&&proc.display_setup()&&proc.display_setup()->buffers[0]&&
+            proc.tty().size()==119&&proc.ram_output()->bytes().size()==119&&tty_writes==2&&file_writes==2&&!proc.rsx_fifo_stats().publishes&&!proc.rsx_state_reject());
+        if(sdk_flip&&!readback_model)CHECK(retired==21951&&proc.import_calls()==111&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x11790&&r.cpu.opcode==0x913f0000&&
+            pad_info_queries==1&&graphics_registrations==1&&proc.gcm_first_segment()&&proc.display_setup()&&proc.display_setup()->buffers[0]&&
+            proc.tty().size()==119&&proc.ram_output()->bytes().size()==119&&tty_writes==2&&file_writes==2&&!proc.rsx_fifo_stats().publishes&&
+            proc.flip_append()&&proc.flip_append()->commands==1&&proc.flip_waiting()&&!proc.flip_waiting()->done&&!proc.flip_waiting()->completed_queries&&
+            proc.rsx_state_reject());
+        if(readback_model){
+            CHECK(retired==21951&&proc.import_calls()==111&&r.cpu.reason==Stop::budget&&p.pc==0x11794&&
+                pad_info_queries==1&&graphics_registrations==1&&proc.gcm_first_segment()&&proc.display_setup()&&proc.display_setup()->buffers[0]&&
+                proc.tty().size()==119&&proc.ram_output()->bytes().size()==119&&tty_writes==2&&file_writes==2&&proc.rsx_fifo_stats().publishes==1&&
+                proc.flip_append()&&proc.flip_append()->commands==1&&proc.flip_waiting()&&!proc.flip_waiting()->done&&!proc.flip_waiting()->completed_queries&&!proc.rsx_state_reject());
+        }
+        for(unsigned i=0;i<119;++i)CHECK(proc.tty()[i].channel==1&&proc.tty()[i].value==proc.ram_output()->bytes()[i]);
+        std::cout<<"NATURAL padInfo queries="<<pad_info_queries<<" graphics handler registrations="<<graphics_registrations<<"\n";
+        if(proc.gcm_first_segment()&&m.has_rsx_context()){
+            const auto& g=*proc.gcm_first_segment();
+            constexpr U ctrl=Memory::rsx_context_base+0x40;
+            const auto put=m.read(ctrl,4),get=m.read(ctrl+4,4);
+            const auto current=m.read(g.context+8,4);
+            if(!sdk_flip)CHECK(g.io==base+size&&m.read(g.context,4)==g.io+0x1000&&current==g.io+0x10dc&&
+                put==0x1000&&get==0x1000&&m.read(ctrl+8,4)==0xffffffffu);
+            else if(readback_model){
+                CHECK(g.io==base+size&&m.read(g.context,4)==g.io+0x1000&&current==g.io+0x10e4&&put==0x10e4&&get==0x10e4&&m.read(ctrl+8,4)==0xffffffffu);
+                CHECK(proc.rsx_xrgb_headless_readback()&&proc.rsx_xrgb_headless_readback()->pending&&!proc.rsx_xrgb_headless_readback()->captured);
+                const auto& pending=*proc.rsx_xrgb_headless_readback()->pending;
+                const auto& desc=pending.selected.descriptor;
+                CHECK(pending.selected.id==0&&desc.offset==0x0f57afc0&&desc.width==1280&&desc.height==720&&desc.pitch==5120&&pending.flip_io==0x10dc&&
+                    pending.backend_index==255&&pending.backend_value==1&&pending.begin_tick==1&&pending.end_tick==3&&pending.raw_x_uncalibrated&&pending.logical_timing_only);
+                CHECK(proc.rsx_xrgb_preserve_storage_model()&&proc.rsx_xrgb_preserve_storage_model()->committed_clear&&proc.rsx_xrgb_preserve_storage_model()->raw_x_uncalibrated&&proc.rsx_xrgb_preserve_storage_model()->committed_rgb_pixels==921600);
+                const auto& witness=*proc.rsx_xrgb_preserve_storage_model()->committed_clear;
+                CHECK(witness.rgb==0x00fe0100&&witness.zstencil==0xffffff00&&witness.depth_offset==0x0ee72f40&&witness.command==0xf3);
+                CHECK(proc.rsx_local_report_model()&&proc.rsx_local_report_model()->committed_events==3&&proc.rsx_local_report_model()->ticks[0]==1&&proc.rsx_local_report_model()->ticks[1]==3);
+                CHECK(proc.rsx_xrgb_backend_label_model()&&proc.rsx_xrgb_backend_label_model()->committed_release);
+                CHECK(model_before.size()==3*921600+0x9400/4);
+                constexpr U bank=Memory::rsx_context_base+2*Memory::rsx_device_bytes;
+                const U color=U(Memory::rsx_local_base)+desc.offset,depth=U(Memory::rsx_local_base)+witness.depth_offset;
+                for(const auto& [address,word]:model_before){
+                    U expected=word;
+                    if(address>=color&&address<color+3686400)expected=(word&0xff000000u)|0x00fe0100u;
+                    else if(address>=depth&&address<depth+3686400)expected=0xffffff00u;
+                    else if(address==bank+0xff0)expected=1;
+                    else if(address>=bank+0x1400&&address<bank+0x1420){const U rel=address-(bank+0x1400);expected=(rel==4)?1:(rel==20)?3:0;}
+                    CHECK(m.read(address,4)==expected);
+                }
+                CHECK(proc.latch_rsx_xrgb_readback(m));
+                const auto& readback=*proc.rsx_xrgb_headless_readback();
+                CHECK(readback.captured&&!readback.pending&&readback.rgb_pixels.size()==2764800&&readback.captured->raw_x_uncalibrated&&readback.captured->logical_timing_only);
+                CHECK(!proc.latch_rsx_xrgb_readback(m)&&!proc.flip_waiting()->done&&!proc.flip_waiting()->completed_queries&&m.read(ctrl+4,4)==0x10e4&&m.read(bank+0xff0,4)==1);
+                // Compare every post-commit captured byte to actual owned guest VRAM.
+                std::vector<std::uint8_t> xrgb_bytes,z_bytes;
+                if(capture_path){xrgb_bytes.reserve(3686400);z_bytes.reserve(3686400);}
+                for(U i=0;i<921600;++i){
+                    for(unsigned c=0;c<3;++c)CHECK(readback.rgb_pixels[3*i+c]==m.read(color+4*i+c+1,1));
+                    if(capture_path)for(unsigned c=0;c<4;++c){xrgb_bytes.push_back(static_cast<std::uint8_t>(m.read(color+4*i+c,1)));z_bytes.push_back(static_cast<std::uint8_t>(m.read(depth+4*i+c,1)));}
+                }
+                if(capture_path){
+                    const std::string prefix(capture_path),rgb=prefix+".rgb",raw=prefix+".xrgb-be",z=prefix+".z24s8";
+                    CHECK(!std::filesystem::exists(rgb)&&!std::filesystem::exists(raw)&&!std::filesystem::exists(z));
+                    const auto write=[&](const std::string& path,const auto& bytes){std::ofstream f(path,std::ios::binary);CHECK(f);f.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));CHECK(f);};
+                    write(rgb,readback.rgb_pixels);write(raw,xrgb_bytes);write(z,z_bytes);
+                }
+                std::cout<<"NATURAL genuine guest PUT accepted: 57 words; one owned model clear + logical reports 1/3 + backend label255=1 + host-only readback 1280x720 RGB from VRAM; X raw storage uncalibrated; no guest DONE, IRQ, present or physical timing\n";
+            }
+            else {const auto& reject=*proc.rsx_state_reject();CHECK(g.io==base+size&&m.read(g.context,4)==g.io+0x1000&&current==g.io+0x10e4&&
+                put==0x10e4&&get==0x1000&&m.read(ctrl+8,4)==0xffffffffu&&
+                m.read_rsx_io_word(0x10dc)==0x0004feacu&&m.read_rsx_io_word(0x10e0)==0&&
+                !m.read(Memory::rsx_context_base+2*Memory::rsx_device_bytes+0xff0,4));
+                if(xrgb_model){
+                    std::cout<<"NATURAL opt-in XRGB model reject io=0x"<<std::hex<<reject.io<<" method=0x"<<reject.method<<" value=0x"<<reject.value<<std::dec<<" staged clear="<<reject.staged_clear_operations<<" staged rgb="<<reject.staged_color_pixels<<" staged depth="<<reject.staged_depth_pixels<<std::endl;
+                    if(backend_model){CHECK(reject.io==0x10dc&&reject.header==0x0004feacu&&reject.method==0xfeac&&reject.value==0&&proc.rsx_xrgb_backend_label_model()&&!proc.rsx_xrgb_backend_label_model()->committed_release);}
+                    else CHECK(reject.io==0x10cc&&reject.header==0x00041d6cu&&reject.method==0x1d6c&&reject.value==0xff0);
+                    CHECK(reject.staged_clear_operations==1&&reject.staged_color_pixels==921600&&reject.staged_depth_pixels==921600);
+                    CHECK(proc.rsx_xrgb_preserve_storage_model()&&!proc.rsx_xrgb_preserve_storage_model()->committed_clear&&!proc.rsx_xrgb_preserve_storage_model()->raw_x_uncalibrated&&!proc.rsx_xrgb_preserve_storage_model()->committed_rgb_pixels);
+                    CHECK(proc.rsx_local_report_model()&&!proc.rsx_local_report_model()->committed_events&&!proc.rsx_local_report_model()->ticks[0]&&!proc.rsx_local_report_model()->ticks[1]);
+                    CHECK(model_before.size()==3*921600+0x9400/4);
+                    for(const auto& [address,word]:model_before)CHECK(m.read(address,4)==word);
+                    std::cout<<"NATURAL model rollback checked "<<model_before.size()<<" unchanged live buffer/report words; no frame, no committed model clear or timing\n";
+                }else{CHECK(reject.io==0x1000&&reject.header==0x00041800u&&reject.method==0x1800&&reject.value==0x01000000u&&!reject.staged_packets&&!reject.staged_writes&&
+                   !reject.staged_clear_packets&&!reject.staged_color_pixels&&!reject.staged_depth_pixels);}
+            }
+            std::cout<<"NATURAL FIFO current=0x"<<std::hex<<current<<" PUT=0x"<<put<<" GET=0x"<<get<<" REF=0x"<<m.read(ctrl+8,4)<<std::dec<<"\n";
+            // Read the actual CPU-built prefix and the explicit SDK enqueue words.
+            // The guest itself writes PUT in sdk_flip; parser refusal preserves GET.
+            for(U at=0x1000;at<(sdk_flip?0x10e4:0x10dc);at+=4){
+                const auto word=m.read_rsx_io_word(at);CHECK(word&&*word==m.read(g.io+at,4));
+                std::cout<<"NATURAL queued FIFO word io=0x"<<std::hex<<at<<" value=0x"<<*word<<std::dec<<"\n";
+            }
+            if(put>get&&put-get<=0x1000&&!((put|get)&3))for(U at=get;at<put;at+=4){const auto w=m.read_rsx_io_word(at);if(!w)break;std::cout<<"NATURAL FIFO word io=0x"<<std::hex<<at<<" value=0x"<<*w<<std::dec<<"\n";}
+            if(const auto& reject=proc.rsx_state_reject();reject)std::cout<<"NATURAL RSX reject io=0x"<<std::hex<<reject->io<<" header=0x"<<reject->header<<" method=0x"<<reject->method<<" value=0x"<<reject->value<<std::dec<<" staged packets="<<reject->staged_packets<<"\n";
+        }
+    }
+    CHECK(proc.mmapper_memory_object() && m.mmapper_mapped() && bool(proc.gcm_first_segment())==gcm_mmapper && proc.rsx_fifo_stats().publishes==(readback_model?1u:0u));
+    std::cout<<(readback_model?"OBSERVER halt-after-accepted-PUT=":prior_lwax_checkpoint?"PRIOR checkpoint-before-LWAX=":advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
         <<" retired="<<retired<<" imports="<<proc.import_calls()<<" initialized="<<proc.sparse_spinlock_initializations()
         <<" acquired="<<proc.sparse_spinlock_locks()<<" released="<<proc.sparse_spinlock_unlocks()<<" GCMcontext="<<bool(proc.gcm_first_segment())<<" accepted_publications="<<proc.rsx_fifo_stats().publishes<<"\n";
     std::cout<<"public mmapper mapping checks="<<checks<<" no game or physical render claim\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc==2 || (argc==3 && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper")));
-    auto b=file(argv[1]);direct(b);const bool second=argc==3,gcm_mmapper=second&&std::string_view(argv[2])=="--gcm-mmapper",second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
+    CHECK(argc==2 || ((argc==3||argc==4) && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper"||std::string_view(argv[2])=="--gcm-label"||std::string_view(argv[2])=="--gcm-graphics"||std::string_view(argv[2])=="--pad-info"||std::string_view(argv[2])=="--sdk-flip"||std::string_view(argv[2])=="--sdk-flip-xrgb-model"||std::string_view(argv[2])=="--sdk-flip-backend-model"||std::string_view(argv[2])=="--sdk-flip-xrgb-readback")));
+    CHECK(argc!=4||std::string_view(argv[2])=="--sdk-flip-xrgb-readback");
+    auto b=file(argv[1]);direct(b);const bool second=argc>=3,readback_model=second&&std::string_view(argv[2])=="--sdk-flip-xrgb-readback",backend_model=readback_model||(second&&std::string_view(argv[2])=="--sdk-flip-backend-model"),xrgb_model=backend_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-model"),sdk_flip=xrgb_model||(second&&std::string_view(argv[2])=="--sdk-flip"),pad_info=sdk_flip||(second&&std::string_view(argv[2])=="--pad-info"),gcm_graphics=pad_info||(second&&std::string_view(argv[2])=="--gcm-graphics"),gcm_label=gcm_graphics||(second&&std::string_view(argv[2])=="--gcm-label"),gcm_mmapper=gcm_label||(second&&std::string_view(argv[2])=="--gcm-mmapper"),second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
     if(second)second_direct(b);
     if(third)third_direct(b);
     if(recursive)recursive_direct(b,release,final_unlock);
@@ -1531,5 +1999,9 @@ int main(int argc,char** argv){
     if(extra_object)extended_mmapper_direct(b);
     if(second_map)second_mmapper_map_direct(b);
     if(gcm_mmapper)second_mmapper_gcm_direct(b);
-    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper);
+    if(gcm_label)gcm_label_address_direct(b);
+    if(gcm_graphics)gcm_graphics_handler_direct(b);
+    if(pad_info)disconnected_pad_info_direct(b);
+    if(sdk_flip)gcm_sdk_flip_direct(b);
+    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper,gcm_label,gcm_graphics,pad_info,sdk_flip,xrgb_model,backend_model,readback_model,argc==4?argv[3]:nullptr);
 }

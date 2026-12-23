@@ -22,6 +22,11 @@ bool PrxImports::callback_target(U entry) const noexcept {
         return entry>=range.begin && fits(entry-range.begin,4,range.length);
     });
 }
+bool PrxImports::callback_module_descriptor(U desc,U entry,U toc) const noexcept {
+    return module_opd_validation_ && std::any_of(module_opds_.begin(),module_opds_.end(),[=](const auto& opd){
+        return opd.descriptor==desc && opd.entry==entry && opd.toc==toc;
+    });
+}
 const PrxImport* PrxImports::at_trap(U pc) const noexcept {
     if(pc<arena+8 || (pc-arena)%stride!=8) return nullptr;
     auto i=(pc-arena)/stride;
@@ -136,6 +141,32 @@ std::string PrxImports::bind(std::span<const std::uint8_t> elf,Memory& mem, bool
     std::vector<GuestRange> code;
     for (const auto& load:loads) if ((load.flags&1) && load.filesz)
         code.push_back({load.va,load.filesz});
+    std::vector<ModuleOpd32> opds;
+    if(module_opd_validation_){
+        // Primary PSL1GHT __get_opd32 is OPD64+16. Snapshot authentic paired
+        // descriptors only in original non-executable file data, with a
+        // GOT anchor in the same data load and a validated executable EA.
+        // This is explicitly opt-in; legacy bind behavior is unchanged.
+        constexpr std::size_t limit=65536;
+        bool overflow=false;
+        for(const auto& l:loads){
+            if(overflow)break;
+            if(!(l.flags&4u)||(l.flags&1u)||l.filesz<24)continue;
+            for(U x=(8-(l.va&7))&7;x<=l.filesz-24;x+=8){
+                const U desc=l.va+x+16;
+                if(desc>UINT32_MAX-7)continue;
+                const auto entry=rd(l.off+x+16,4),toc=rd(l.off+x+20,4);
+                if(!entry||(entry&3)||toc<0x8000||(toc&3)||toc-0x8000<l.va||
+                   !fits(toc-0x8000-l.va,4,l.filesz)||
+                   rd(l.off+x,8)!=entry||rd(l.off+x+8,8)!=toc)continue;
+                if(!std::any_of(code.begin(),code.end(),[entry](const auto& c){
+                    return entry>=c.begin&&fits(entry-c.begin,4,c.length);
+                }))continue;
+                if(opds.size()==limit){opds.clear();overflow=true;break;}
+                opds.push_back({static_cast<std::uint32_t>(desc),static_cast<std::uint32_t>(entry),static_cast<std::uint32_t>(toc)});
+            }
+        }
+    }
     // Arena is disjoint from all input load segments and wholly inside the flat RAM.
     // Each entry: two BE u32s (entry, TOC=0), then a real sc and blr.
     for(std::size_t i=0;i<pending.size();++i) {
@@ -144,7 +175,7 @@ std::string PrxImports::bind(std::span<const std::uint8_t> elf,Memory& mem, bool
         mem.write(base+8,4,0x44000002); mem.write(base+12,4,0x4e800020);
         mem.write(pending[i].slot,4,base);
     }
-    entries_=std::move(pending); file_exec_=std::move(code); producer_sdk_=static_cast<std::uint32_t>(rd(po+12,4)); initialized_=true;
+    entries_=std::move(pending); file_exec_=std::move(code); module_opds_=std::move(opds); producer_sdk_=static_cast<std::uint32_t>(rd(po+12,4)); initialized_=true;
     return {};
 }
 }

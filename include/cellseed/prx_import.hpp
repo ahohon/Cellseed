@@ -7,6 +7,7 @@ enum class PrxKind { unsupported, clock, copy, move, length, lwmutex_create, lwm
 struct PrxImport {
     std::string library;
     std::uint32_t nid, slot;
+    [[nodiscard]] bool pad_info() const noexcept {return library=="sys_io" && nid==0x3aaad464;}
     [[nodiscard]] bool pad_init() const noexcept {
         return library=="sys_io" && nid==0x1cf98800;
     }
@@ -44,6 +45,8 @@ struct PrxImport {
         default: return PrxKind::unsupported;
         }
     }
+    [[nodiscard]] bool gcm_graphics_handler() const noexcept {return library=="cellGcmSys" && nid==0xd01b570d;}
+    [[nodiscard]] bool gcm_label_address() const noexcept {return library=="cellGcmSys" && nid==0xf80196c1;}
     [[nodiscard]] bool gcm_first_segment() const noexcept {
         return library=="cellGcmSys" && (nid==0x15bae46b || nid==0x21ac3697 || nid==0xa547adde || nid==0xe315a0b2);
     }
@@ -52,6 +55,7 @@ struct PrxImport {
     [[nodiscard]] bool gcm_tile_info() const noexcept {return library=="cellGcmSys" && nid==0xbd100dbc;}
     [[nodiscard]] bool gcm_tiled_pitch() const noexcept {return library=="cellGcmSys" && nid==0x055bd74d;}
     [[nodiscard]] bool gcm_debug_output() const noexcept {return library=="cellGcmSys" && nid==0x51c9d62b;}
+    [[nodiscard]] bool gcm_sdk_flip() const noexcept {return library=="cellGcmSys" && nid==0xdc09357e;}
     [[nodiscard]] bool flip_append() const noexcept {return library=="cellGcmSys" && nid==0x21397818;}
     [[nodiscard]] bool flip_waiting() const noexcept {return library=="cellGcmSys" && (nid==0xb2e761d4 || nid==0x72a577ce);}
     [[nodiscard]] bool sysutil_poll() const noexcept {return library=="cellSysutil" && nid==0x189a74da;}
@@ -66,6 +70,9 @@ class PrxImports {
     std::uint32_t producer_sdk_=0;
     std::vector<PrxImport> entries_;
     std::vector<GuestRange> file_exec_; // validated PF_X file bytes in one imported guest image
+    struct ModuleOpd32 {std::uint32_t descriptor,entry,toc;};
+    bool module_opd_validation_=false;
+    std::vector<ModuleOpd32> module_opds_; // original paired OPD64/OPD32 in non-executable file data
 public:
     // Reserved only in this opt-in profile, never a PS3 address promise.
     static constexpr std::uint32_t arena=0x1ff0000, capacity=4096, stride=16;
@@ -73,6 +80,11 @@ public:
     // On failure neither the new bindings nor guest bytes are committed.
     [[nodiscard]] std::string bind(std::span<const std::uint8_t> elf, Memory& mem, bool compact_main=false);
     [[nodiscard]] bool callback_target(std::uint64_t entry) const noexcept;
+    [[nodiscard]] bool enable_module_opd_validation() noexcept {
+        if(initialized_ || module_opd_validation_)return false;
+        module_opd_validation_=true;return true;
+    }
+    [[nodiscard]] bool callback_module_descriptor(std::uint64_t desc,std::uint64_t entry,std::uint64_t toc) const noexcept;
     [[nodiscard]] const PrxImport* at_trap(std::uint64_t pc) const noexcept;
     [[nodiscard]] std::size_t count() const noexcept { return entries_.size(); }
     [[nodiscard]] std::size_t known_count(bool cell_thread=false,bool gcm_first_segment=false,bool virtual_video=false,bool display_setup=false,bool sysutil_registry=false,bool sysutil_poll=false,bool flip_waiting=false,bool flip_append=false) const noexcept;

@@ -730,6 +730,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             return false;
     }
     if(published==ctx.fifo_get)return true;
+    // The host-only XRGB model supports one complete first batch. No
+    // subsequent consumption, even while the selected RGB is pending.
+    if(rsx_xrgb_headless_readback_ && (rsx_xrgb_headless_readback_->pending || rsx_xrgb_headless_readback_->captured))return false;
     if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
@@ -765,11 +768,17 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto vertex=rsx_vertex_arrays_;
     auto fragment=rsx_fragment_binding_;
     auto surface=rsx_surface_state_;
+    if(rsx_xrgb_clear_probe_)rsx_xrgb_clear_witness_.reset();
+    auto report_model=rsx_local_report_model_;
+    auto preserve_model=rsx_xrgb_preserve_storage_model_;
+    auto backend_model=rsx_xrgb_backend_label_model_;
+    bool new_backend_release=false;
     auto clear=rsx_clear_state_;
     auto primitive=rsx_primitive_state_;
     std::uint32_t primitive_packets=0,primitive_writes=0,invalidations=0;
     enum class PointPhase { none,begun,batched,closed };
     std::optional<HeadlessFlipBuffer> queued_flip;
+    std::optional<RsxXrgbReadbackFrame> queued_xrgb_readback;
     std::optional<RsxExperimentalHeadlessFrame> queued_experimental_flip;
     PointPhase point_phase=PointPhase::none;
     struct PointRange { std::uint32_t first,count; };
@@ -815,6 +824,13 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         std::uint32_t color_pitch,depth_pitch,width,height,color_mask,zmask,color,zstencil;
     };
     std::array<ClearPlan,16> plans{};
+    // The local no-draw model admits at most report0, one actual bounded
+    // depth clear, and report1, in that order. This staged event list is
+    // committed alongside the old clear transaction only on full success.
+    constexpr std::uint64_t report_base=reports+0x1400;
+    struct ModelWork {bool report;std::uint32_t index;};
+    std::array<ModelWork,3> model_work{};
+    std::uint32_t model_work_count=0;
     std::uint32_t clear_packets=0,clear_writes=0,plan_count=0;
     std::uint64_t color_pixels=0,depth_pixels=0;
     bool surface_dirty=false;
@@ -823,6 +839,21 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations};
         return false;
     };
+    if(report_model){
+        if((report_model->context_id && *report_model->context_id!=ctx.id) ||
+           m.read(driver+0x34,4)!=0x1400u)return reject(0,0x1800,0);
+        report_model->context_id=ctx.id;
+        // Both fixed records must be owned and exactly in their initialized
+        // or already model-committed state. Do not repair guest changes or
+        // use an arbitrary guest-selected DMA/report destination.
+        for(unsigned i=0;i<2;++i){
+            const auto entry=report_base+16*i;
+            if(m.data_prefix(entry,16,false)!=16 || m.data_prefix(entry,16,true)!=16 ||
+               m.read(entry,8)!=report_model->ticks[i].value_or(UINT64_MAX) ||
+               m.read(entry+8,4)!=0 || m.read(entry+12,4)!=(report_model->ticks[i]?0u:UINT32_MAX))
+                return reject(0,0x1800,0);
+        }
+    }
     const auto set_state=[&](std::uint32_t method,std::uint32_t value) {
         // Only explicitly understood register words; no shader upload,
         // render target, draw, semaphore or flip execution.
@@ -876,11 +907,12 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
            !state.window_offset || !state.shader_window)return false;
         for(unsigned i=0;i<5;++i)if(!state.dma[i] || !state.pitch[i] || !state.offset[i])return false;
         const auto width=*state.clip_h>>16,height=*state.clip_v>>16,format=*state.format;
-        // Linear single-sampled A8R8G8B8 and Z24S8, target A only, origin 0.
+        // Linear single-sampled A8R8G8B8 and Z24S8 by default. The owned
+        // XRGB probe admits only X8R8G8B8 + Z24S8, target A, origin 0.
         // SetSurface encodes floor(log2) dimensions; actual clip dimensions
         // define the surface extent, not the rounded format exponent.
         if(!width || !height || width>4095 || height>4095 || (*state.clip_h&0xffffu) || (*state.clip_v&0xffffu) ||
-           (format&0xffffu)!=0x0148u || ((format>>16)&0xffu)!=static_cast<unsigned>(std::bit_width(width)-1) ||
+           (format&0xffffu)!=(rsx_xrgb_clear_probe_?0x0145u:0x0148u) || ((format>>16)&0xffu)!=static_cast<unsigned>(std::bit_width(width)-1) ||
            (format>>24)!=static_cast<unsigned>(std::bit_width(height)-1) || *state.target!=1 || *state.window_offset ||
            *state.shader_window!=(0x1000u|height))return false;
         const auto local=m.rsx_local_size();
@@ -889,10 +921,12 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             return off<local && span<=local-off &&
                 m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+off,span,false)==span;
         };
-        // B/C/D are inactive; only the known local placeholder descriptors
-        // (pitch64, offset0) are admitted, never treated as full surfaces.
+        // Inactive B/C/D remain placeholders, never writable surfaces. The
+        // explicit XRGB first-frame profile requires the source-level
+        // rsxtimestamp alias to active A; the old offset0 profile is intact.
+        const auto inactive_offset=rsx_xrgb_clear_probe_?*state.offset[0]:0u;
         for(unsigned i=1;i<4;++i)
-            if(*state.pitch[i]!=64 || *state.offset[i]!=0 || !backed(i,4))return false;
+            if(*state.pitch[i]!=64 || *state.offset[i]!=inactive_offset || !backed(i,4))return false;
         if(*state.pitch[0]<width*4 || *state.pitch[4]<width*4)return false;
         const auto color_span=static_cast<std::uint64_t>(*state.pitch[0])*(height-1)+width*4;
         const auto depth_span=static_cast<std::uint64_t>(*state.pitch[4])*(height-1)+width*4;
@@ -916,7 +950,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             case 0x210:field=&state.offset[0];break;case 0x218:field=&state.offset[1];break;
             case 0x288:field=&state.offset[2];break;case 0x28c:field=&state.offset[3];break;
             case 0x214:field=&state.offset[4];break;
-            case 0x208:if((value&0xffffu)!=0x148u)return false;state.format=value;return true;
+            case 0x208:if((value&0xffffu)!=(rsx_xrgb_clear_probe_?0x145u:0x148u))return false;state.format=value;return true;
             case 0x220:if(value!=1)return false;state.target=value;return true;
             case 0x200:case 0x204:
                 if((value&0xffffu) || !(value>>16) || (value>>16)>4095)return false;
@@ -946,6 +980,78 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(!word)return reject(0,0,0);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
             return reject(*word,*word&0xffffu,0);
+        // A backend label is only a staged synchronous effect in this
+        // explicit no-draw model, after the two report events and actual
+        // RGB+Z/S clear. Require the complete canonical offset/release pair
+        // in one publication and the caller-owned slot, never a guest-
+        // selected arbitrary address. Any later rejection rolls it back.
+        if(backend_model && (*word&0xffffu)==0x1d6cu){
+            if(published-next_get<8)return reject(*word,0x1d6c,0);
+            const auto arg=m.read_rsx_io_word(next_get+4);
+            if(!arg)return reject(*word,0x1d6c,0);
+            const auto offset=*arg;
+            if(*word!=0x00041d6cu || (offset&15u) || offset>=0x1000u ||
+               offset/16u!=backend_model->owned_index || backend_model->owned_index==1 ||
+               backend_model->committed_release || !report_model || report_model->context_id!=ctx.id ||
+               report_model->committed_events!=3 || !report_model->ticks[1] || !preserve_model ||
+               !preserve_model->committed_clear || !preserve_model->raw_x_uncalibrated || published-next_get<16)
+                return reject(*word,0x1d6c,offset);
+            const auto release_header=m.read_rsx_io_word(next_get+8);
+            const auto encoded=m.read_rsx_io_word(next_get+12);
+            if(!release_header || *release_header!=0x00041d70u || !encoded)
+                return reject(*word,0x1d6c,offset);
+            const auto destination=reports+offset;
+            if(m.data_prefix(destination,16,true)!=16 || m.data_prefix(destination,16,false)!=16)
+                return reject(*word,0x1d6c,offset);
+            // PSL1GHT's backend-label encoding swaps logical byte 0 and
+            // byte 2. This permutation is its own inverse.
+            const auto value=(*encoded&0xff00ff00u)|((*encoded>>16)&0xffu)|((*encoded&0xffu)<<16);
+            backend_model->committed_release=RsxBackendLabelRelease{backend_model->owned_index,*encoded,
+                static_cast<std::uint32_t>(m.read(destination,4)),value};
+            new_backend_release=true;
+            next_get+=16;continue;
+        }
+        // The separately opted-in host-only XRGB scanout accepts only
+        // the canonical, final flip actually enqueued by the guest import,
+        // after this same complete report/clear/report/label transaction.
+        // No guessed surface selection, completion signal or display timing.
+        if(rsx_xrgb_headless_readback_ && (*word&0xffffu)==0xfeacu){
+            std::optional<std::uint32_t> arg;
+            if(published-next_get>=8)arg=m.read_rsx_io_word(next_get+4);
+            const auto buffer_id=arg.value_or(UINT32_MAX);
+            const auto& capture=*rsx_xrgb_headless_readback_;
+            if(*word!=0x0004feacu || !arg || published-next_get!=8 || queued_xrgb_readback ||
+               capture.pending || capture.captured || !capture.rgb_pixels.empty() ||
+               capture.reserved_pixels.size()!=RsxXrgbHeadlessReadback::max_rgb_bytes ||
+               !new_backend_release || !backend_model || !backend_model->committed_release ||
+               !report_model || report_model->context_id!=ctx.id || report_model->ticks[0]!=1 ||
+               report_model->ticks[1]!=3 || report_model->committed_events!=3 || model_work_count!=3 ||
+               plan_count!=1 || !preserve_model || !preserve_model->committed_clear || !preserve_model->raw_x_uncalibrated ||
+               point_scopes || point_phase!=PointPhase::none || !surface || !surface->complete ||
+               !surface->format || (*surface->format&0xffffu)!=0x145u || !surface->offset[0] || !surface->pitch[0] ||
+               !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || !flip_append_ ||
+               flip_append_->commands!=1 || !gcm_first_segment_ ||
+               flip_append_->last_ea!=gcm_first_segment_->io+next_get || flip_append_->last_id!=buffer_id ||
+               !display_setup_ || buffer_id>=display_setup_->buffers.size() || !display_setup_->buffers[buffer_id])
+                return reject(*word,0xfeac,arg.value_or(0));
+            const auto& d=*display_setup_->buffers[buffer_id];
+            const auto& w=*preserve_model->committed_clear;
+            const auto& label=*backend_model->committed_release;
+            const auto local=m.rsx_local_size();
+            const auto ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+            const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+            if(!d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
+               d.pitch<d.width*4u || d.offset!=*surface->offset[0] || d.pitch!=*surface->pitch[0] ||
+               d.width!=surface->width || d.height!=surface->height || surface->color_span!=span ||
+               d.offset>=local || span>local-d.offset || m.data_prefix(ea,span,false)!=span ||
+               w.command!=0xf3u || !w.x_storage_unknown || w.x || w.y || w.width!=d.width || w.height!=d.height ||
+               w.color_offset!=d.offset || w.color_pitch!=d.pitch || w.rgb_mask!=0xffffffu || w.zmask!=UINT32_MAX ||
+               preserve_model->committed_rgb_pixels!=static_cast<std::uint64_t>(d.width)*d.height)
+                return reject(*word,0xfeac,buffer_id);
+            queued_xrgb_readback=RsxXrgbReadbackFrame{HeadlessFlipBuffer{buffer_id,d},next_get,published,published,next_ref,
+                label.index,label.value,*report_model->ticks[0],*report_model->ticks[1],true,true};
+            next_get+=8;continue;
+        }
         // Exact observed tail after all fourteen correctly ordered live
         // draws, only in the separately installed experimental headless
         // profile. The original guest first disables polygon stipple,
@@ -1078,6 +1184,23 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // reserved bits, or truncated packets.
         if((*word&0xe0030003u) || !count || count>(published-next_get-4)/4)
             return reject(*word,method,0);
+        if(report_model && method==0x1800u){
+            // Exactly the SDK timestamp helper's ZPASS type1 and first two
+            // local indices. No reports for alternate DMA banks, arbitrary
+            // indices, unknown types, or nonincrement/multiword packets.
+            const auto value=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !value || (*value!=0x01000000u && *value!=0x01000010u) ||
+               model_work_count==model_work.size())return reject(*word,method,value.value_or(0));
+            const std::uint32_t index=(*value&0x10u)?1u:0u;
+            if((index==0 && (report_model->ticks[0] || report_model->ticks[1] ||
+                             report_model->committed_events || report_model->committed_depth_clears)) ||
+               (index==1 && (!report_model->ticks[0] || report_model->ticks[1] ||
+                             report_model->committed_events!=2 || report_model->committed_depth_clears!=1)))
+                return reject(*word,method,*value);
+            report_model->ticks[index]=++report_model->committed_events;
+            model_work[model_work_count++]={true,index};
+            next_get+=8;continue;
+        }
         // Old VP upload command stream: explicit validated load/start slot
         // then ordinary incrementing blocks of 4..32 words (complete 128-bit
         // instructions). Store raw microcode only; no decoding or execution,
@@ -1251,7 +1374,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                     if(*value)return reject(*word,method,*value);
                     ++nops;next_get+=8;continue;
                 }else{
-                    // Only a fully validated local A8R8G8B8 + Z24S8 surface.
+                    // Fully validated local surface. The explicit XRGB
+                    // profile has no calibrated storage rule for X and
+                    // refuses every color clear before committing anything.
                     // Require explicit/default full color-write mask and
                     // depth mask1 for depth clears; no ambiguous partial
                     // mask interaction beyond clear command channel flags.
@@ -1264,7 +1389,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                     if(x>=surface->width || y>=surface->height)return reject(*word,method,*value);
                     const auto width=std::min(clear->scissor_h>>16,surface->width-x),
                                height=std::min(clear->scissor_v>>16,surface->height-y);
-                    const auto color_mask=((*value&0x80u)?0xff000000u:0u)|((*value&0x10u)?0x00ff0000u:0u)|
+                    auto color_mask=((*value&0x80u)?0xff000000u:0u)|((*value&0x10u)?0x00ff0000u:0u)|
                                           ((*value&0x20u)?0x0000ff00u:0u)|((*value&0x40u)?0x000000ffu:0u);
                     const auto zmask=((*value&1u)?0xffffff00u:0u)|((*value&2u)?clear->stencil_mask:0u);
                     const auto color_pitch=*surface->pitch[0],depth_pitch=*surface->pitch[4];
@@ -1278,6 +1403,42 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                     if((color_mask && !backed(color_base,color_pitch)) || (zmask && !backed(depth_base,depth_pitch)) ||
                        color_pixels+depth_pixels+pixels*((color_mask?1u:0u)+(zmask?1u:0u))>32u*1024u*1024u)
                         return reject(*word,method,*value);
+                    bool preserve_x_clear=false;
+                    if(rsx_xrgb_clear_probe_ && color_mask){
+                        const auto rgb_mask=color_mask&0x00ffffffu;
+                        const RsxXrgbClearWitness witness{next_get,*surface->format,*value,x,y,width,height,
+                            *surface->offset[0],*surface->offset[4],color_pitch,depth_pitch,rgb_mask,
+                            staged->clear_color.value_or(0)&rgb_mask,zmask,clear->zstencil&zmask,true};
+                        // Strict probe remains an uncommitted witness only.
+                        // Separate, opt-in preserve-X policy accepts only the
+                        // first full color/Z/S clear and full-scissor surface.
+                        if(!preserve_model || !report_model || preserve_model->committed_clear ||
+                           *value!=0xf3u || color_mask!=UINT32_MAX || zmask!=UINT32_MAX ||
+                           x || y || width!=surface->width || height!=surface->height ||
+                           (clear->scissor_h>>16)!=width || (clear->scissor_v>>16)!=height){
+                            rsx_xrgb_clear_witness_=witness;
+                            return reject(*word,method,*value);
+                        }
+                        // Preserve the actual old high byte, write only RGB.
+                        // This is a declared storage policy, not hardware
+                        // calibration. Keep the semantic taint even if a
+                        // guest subsequently reads the deterministic bytes.
+                        color_mask=rgb_mask;preserve_x_clear=true;
+                        preserve_model->committed_clear=witness;
+                        preserve_model->committed_rgb_pixels=pixels;
+                        preserve_model->raw_x_uncalibrated=true;
+                    }
+                    if(report_model){
+                        // This explicit no-draw first-pair model counts only
+                        // one validated clear after report0. Full RGB is
+                        // possible only via the separate preserve-X policy.
+                        if((*value!=3u && !preserve_x_clear) || !report_model->ticks[0] || report_model->ticks[1] ||
+                           report_model->committed_events!=1 || report_model->committed_depth_clears ||
+                           model_work_count==model_work.size())return reject(*word,method,*value);
+                        ++report_model->committed_depth_clears;
+                        ++report_model->committed_events;
+                        model_work[model_work_count++]={false,plan_count};
+                    }
                     plans[plan_count++]={color_base,depth_base,color_pitch,depth_pitch,width,height,color_mask,zmask,
                                          staged->clear_color.value_or(0),clear->zstencil};
                     if(color_mask)color_pixels+=pixels;
@@ -1498,8 +1659,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     // stream order so overlapping sequential clear masks observe earlier
     // committed contents. Pixels outside the clip/scissor and pitch padding
     // are untouched. No allocation, shader execution or rendering.
-    for(std::uint32_t i=0;i<plan_count;++i){
-        const auto& plan=plans[i];
+    const auto apply_clear=[&](const ClearPlan& plan){
         const auto paint=[&](std::uint64_t base,std::uint32_t pitch,std::uint32_t mask,std::uint32_t value){
             if(!mask)return;
             for(std::uint32_t y=0;y<plan.height;++y)
@@ -1511,7 +1671,29 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         };
         paint(plan.color_base,plan.color_pitch,plan.color_mask,plan.color);
         paint(plan.depth_base,plan.depth_pitch,plan.zmask,plan.zstencil);
+    };
+    if(report_model){
+        // Commit in the actually validated event order. The guest remains
+        // suspended throughout this transaction, and no fabricated event is
+        // delivered by wait/poll. Count zero is the *no-draw model* sample
+        // count, not a physical ZPASS measurement. The fourth word is zero.
+        for(std::uint32_t i=0;i<model_work_count;++i){
+            const auto work=model_work[i];
+            if(work.report){
+                const auto entry=report_base+16*work.index;
+                m.write(entry,8,*report_model->ticks[work.index]);
+                m.write(entry+8,4,0);m.write(entry+12,4,0);
+            }else apply_clear(plans[work.index]);
+        }
+    }else{
+        for(std::uint32_t i=0;i<plan_count;++i)apply_clear(plans[i]);
     }
+    }
+    if(new_backend_release){
+        // Deferred until every packet in the full transaction validates and
+        // the staged model clear/report effects above have executed.
+        const auto& release=*backend_model->committed_release;
+        m.write(reports+16u*release.index,4,release.value);
     }
     m.write(ref,4,next_ref);m.write(get,4,next_get);
     ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
@@ -1584,7 +1766,72 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(queued_experimental_flip){
         experimental_prefix_flip_->pending=queued_experimental_flip;++experimental_prefix_flip_->submitted;
     }
+    if(report_model)rsx_local_report_model_=*report_model;
+    if(preserve_model)rsx_xrgb_preserve_storage_model_=*preserve_model;
+    if(backend_model)rsx_xrgb_backend_label_model_=*backend_model;
+    if(queued_xrgb_readback)rsx_xrgb_headless_readback_->pending=queued_xrgb_readback;
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
+    return true;
+}
+bool Lv2Process::latch_rsx_xrgb_readback(Memory& m) noexcept {
+    if(main_memory_!=&m || terminal_ || !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->pending ||
+       !rsx_context_ || !gcm_first_segment_ || !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+       !display_setup_ || !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_xrgb_preserve_storage_model_ ||
+       !rsx_xrgb_preserve_storage_model_->committed_clear || !rsx_xrgb_preserve_storage_model_->raw_x_uncalibrated ||
+       !rsx_local_report_model_ || !rsx_xrgb_backend_label_model_ || !rsx_xrgb_backend_label_model_->committed_release ||
+       !m.has_rsx_context() || !m.has_rsx_device() || !m.rsx_local_size())return false;
+    auto& h=*rsx_xrgb_headless_readback_;
+    const auto frame=*h.pending;
+    const auto& d=frame.selected.descriptor;
+    const auto& s=*rsx_surface_state_;
+    const auto& w=*rsx_xrgb_preserve_storage_model_->committed_clear;
+    const auto& report=*rsx_local_report_model_;
+    const auto& label=*rsx_xrgb_backend_label_model_->committed_release;
+    constexpr auto report_base=reports+0x1400;
+    const auto local=m.rsx_local_size();
+    const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+    const auto depth_span=static_cast<std::uint64_t>(w.depth_pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+    const auto color_ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+    const auto depth_ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+w.depth_offset;
+    const auto rgb_bytes=static_cast<std::size_t>(d.width)*d.height*3;
+    if(h.captured || !h.rgb_pixels.empty() || h.reserved_pixels.size()!=RsxXrgbHeadlessReadback::max_rgb_bytes ||
+       !frame.raw_x_uncalibrated || !frame.logical_timing_only || frame.begin_tick!=1 || frame.end_tick!=3 ||
+       !d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
+       rgb_bytes>h.reserved_pixels.size() || d.pitch<d.width*4u || w.depth_pitch<d.width*4u ||
+       d.offset>=local || span>local-d.offset || w.depth_offset>=local || depth_span>local-w.depth_offset ||
+       m.data_prefix(color_ea,span,false)!=span || m.data_prefix(depth_ea,depth_span,false)!=depth_span ||
+       !s.format || (*s.format&0xffffu)!=0x145u || !s.offset[0] || !s.pitch[0] || !s.offset[4] || !s.pitch[4] ||
+       *s.offset[0]!=d.offset || *s.pitch[0]!=d.pitch || *s.offset[4]!=w.depth_offset || *s.pitch[4]!=w.depth_pitch ||
+       s.width!=d.width || s.height!=d.height || s.color_span!=span || s.depth_span!=depth_span ||
+       w.width!=d.width || w.height!=d.height || w.color_offset!=d.offset || w.color_pitch!=d.pitch ||
+       w.x || w.y || w.command!=0xf3u || !w.x_storage_unknown || w.rgb_mask!=0xffffffu || w.zmask!=UINT32_MAX ||
+       frame.selected.id>=display_setup_->buffers.size() || !display_setup_->buffers[frame.selected.id] ||
+       *display_setup_->buffers[frame.selected.id]!=d || frame.guest_get!=frame.guest_put || frame.guest_get!=frame.flip_io+8 ||
+       rsx_context_->fifo_get!=frame.guest_get || rsx_context_->fifo_ref!=frame.guest_ref ||
+       m.read(put,4)!=frame.guest_put || m.read(get,4)!=frame.guest_get || m.read(ref,4)!=frame.guest_ref ||
+       m.read(gcm_first_segment_->context+8,4)!=gcm_first_segment_->io+frame.guest_put ||
+       m.read_rsx_io_word(frame.flip_io)!=0x0004feacu || m.read_rsx_io_word(frame.flip_io+4)!=frame.selected.id ||
+       report.context_id!=rsx_context_->id || report.committed_events!=3 || report.ticks[0]!=frame.begin_tick ||
+       report.ticks[1]!=frame.end_tick || m.read(report_base,8)!=frame.begin_tick || m.read(report_base+16,8)!=frame.end_tick ||
+       m.read(report_base+8,8)!=0 || m.read(report_base+24,8)!=0 ||
+       label.index!=frame.backend_index || label.value!=frame.backend_value || label.index>=256 ||
+       m.read(reports+16u*label.index,4)!=label.value)return false;
+    // Refuse stale/modified modeled RGB or Z/S instead of reconstructing
+    // from the clear witness. X is deliberately not examined for fidelity.
+    // The single-threaded guest is suspended between validation and copy.
+    for(std::uint32_t y=0;y<d.height;++y)for(std::uint32_t x=0;x<d.width;++x){
+        const auto color=color_ea+static_cast<std::uint64_t>(y)*d.pitch+4*x;
+        const auto depth=depth_ea+static_cast<std::uint64_t>(y)*w.depth_pitch+4*x;
+        if((m.read(color,4)&0xffffffu)!=w.rgb || m.read(depth,4)!=w.zstencil)return false;
+    }
+    for(std::uint32_t y=0;y<d.height;++y)for(std::uint32_t x=0;x<d.width;++x){
+        const auto color=color_ea+static_cast<std::uint64_t>(y)*d.pitch+4*x;
+        const auto at=(static_cast<std::size_t>(y)*d.width+x)*3;
+        for(unsigned c=0;c<3;++c)h.reserved_pixels[at+c]=static_cast<std::uint8_t>(m.read(color+1+c,1));
+    }
+    h.reserved_pixels.resize(rgb_bytes); // shrink preallocated storage
+    h.rgb_pixels.swap(h.reserved_pixels);h.captured=frame;h.pending.reset();
+    // Host capture only. Guest flip DONE, callbacks, IRQs, and clock are untouched.
     return true;
 }
 bool Lv2Process::latch_headless_flip(Memory& m) noexcept {
@@ -1655,6 +1902,36 @@ bool Lv2Process::latch_experimental_prefix_flip(Memory& m) noexcept {
     if(h.two_frames && !second)h.reserved_pixels.swap(h.second_pixels);
     flip_waiting_->done=true;
     return true;
+}
+Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
+    // Explicit SDK enqueue-only model of s32 gcmSetFlip(context,u8).
+    // Unlike the separately modeled reference modern default-context PUT
+    // side-effect, this scope leaves publication to the guest's own flush.
+    // No implicit callback, rollover, GET advance, label release or flip.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       p.gpr[13]!=Memory::initial_tls_tp || !flip_append_ || !flip_waiting_ ||
+       !flip_waiting_->status_known || flip_waiting_->done || !display_setup_ ||
+       !gcm_first_segment_ || !rsx_context_ || !rsx_context_->fifo_ready || !m.has_rsx_context() ||
+       !m.has_rsx_device())return Stop::model_limit;
+    const auto& g=*gcm_first_segment_;
+    const auto id=p.gpr[4];
+    if(id>255 || p.gpr[3]!=g.context)return Stop::model_limit;
+    if(id>7){p.gpr[3]=signed_result(0x802100ffu);return Stop::running;}
+    if(!display_setup_->buffers[static_cast<std::size_t>(id)] || flip_append_->commands ||
+       !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) || !m.covers(g.context,16))return Stop::model_limit;
+    const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
+    const auto ctrl_put=m.read(put,4),ctrl_get=m.read(get,4);
+    if(begin!=g.io+GcmFirstSegment::first_begin || end!=g.io+GcmFirstSegment::first_end ||
+       m.read(g.context+12,4)!=g.callback || current<begin || current>end || end-current<=8 ||
+       (current&3) || (ctrl_put&3) || ctrl_put!=ctrl_get || ctrl_put<GcmFirstSegment::first_begin ||
+       ctrl_put>current-g.io || !m.covers(current,8) ||
+       m.rsx_io_offset(current)!=current-g.io || m.rsx_io_offset(current+4)!=current+4-g.io)
+        return Stop::model_limit;
+    m.write(current,4,0x0004feacu);m.write(current+4,4,id);
+    m.write(g.context+8,4,current+8);
+    auto& append=*flip_append_;++append.commands;
+    append.last_ea=static_cast<std::uint32_t>(current);append.last_id=static_cast<std::uint32_t>(id);
+    p.gpr[3]=0;return Stop::running;
 }
 Stop Lv2Process::flip_append_import(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || !flip_append_ ||
@@ -1926,6 +2203,49 @@ Stop Lv2Process::gcm_debug_output_import(Ppu& p,Memory& m) noexcept {
     ++gcm_debug_output_->requests;
     return Stop::running;
 }
+Stop Lv2Process::gcm_graphics_handler_import(Ppu& p,Memory& m) noexcept {
+    // Primary PSL1GHT wrapper: void gcmSetGraphicsHandlerEx(opd32*).
+    // Only the descriptor registration is modeled, never invocation,
+    // a fabricated hardware exception, IRQ or flip delivery.
+    if(!gcm_graphics_handler_ || main_cpu_!=&p || main_memory_!=&m || thread_pair_ ||
+       !tls_ready_ || p.gpr[13]!=Memory::initial_tls_tp || !gcm_first_segment_ ||
+       !rsx_context_ || !m.has_rsx_context())return Stop::model_limit;
+    auto& state=*gcm_graphics_handler_;
+    const auto desc=p.gpr[3];
+    if(!desc){
+        if(state.unregistrations==UINT64_MAX)return Stop::model_limit;
+        state.handler.reset();++state.unregistrations;return Stop::running;
+    }
+    if(desc<16 || desc>UINT32_MAX-7 || state.registrations==UINT64_MAX)return Stop::model_limit;
+    if((desc&7)||m.data_prefix(desc-16,24,false)!=24)return Stop::memory;
+    const auto entry=m.read(desc,4),toc=m.read(desc+4,4);
+    std::uint32_t instruction=0;
+    // The import's own OPD supplies r2=0: neither that nor the ELF entry
+    // register is a trusted application TOC. Verify the original module's
+    // paired BE64/BE32 descriptor and its same-data-load GOT anchor instead.
+    if(!imports_.callback_module_descriptor(desc,entry,toc)||
+       m.read(desc-16,8)!=entry||m.read(desc-8,8)!=toc||
+       !imports_.callback_target(entry)||!m.fetch32(entry,instruction)||
+       toc<0x8000||(toc&3)||m.data_prefix(toc-0x8000,4,false)!=4||imports_.callback_target(toc-0x8000))
+        return Stop::model_limit;
+    state.handler=GcmGraphicsHandlerRegistration{static_cast<std::uint32_t>(desc),
+        static_cast<std::uint32_t>(entry),static_cast<std::uint32_t>(toc)};
+    ++state.registrations;return Stop::running; // void: preserve r3
+}
+Stop Lv2Process::gcm_label_address_import(Ppu& p,Memory& m) noexcept {
+    // Primary ABI is u32* gcmGetLabelAddress(u8 index). Only canonical
+    // arguments in the existing owned initialized 256x16-byte bank.
+    constexpr std::uint32_t bank_bytes=256*16;
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       p.gpr[13]!=Memory::initial_tls_tp || !gcm_first_segment_ || !rsx_context_ ||
+       !rsx_context_->fifo_ready || !m.has_rsx_context() || p.gpr[3]>255 ||
+       !m.covers(reports,bank_bytes) || m.data_prefix(reports,bank_bytes,true)!=bank_bytes)
+        return Stop::model_limit;
+    // A guest address query is not a semaphore operation: do not modify
+    // label bytes, queue a signal, advance GET/PUT, or synthesize an IRQ.
+    p.gpr[3]=reports+16*p.gpr[3];
+    return Stop::running;
+}
 Stop Lv2Process::gcm_first_segment_import(std::uint32_t nid,Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m)return Stop::model_limit;
     constexpr auto ctx_ea=Memory::rsx_device_base;
@@ -2159,6 +2479,30 @@ Stop Lv2Process::rsx_resource_syscall(std::uint64_t number,Ppu& p,Memory& m) noe
     return Stop::running;
 }
 
+Stop Lv2Process::disconnected_pad_info(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       p.gpr[13]!=Memory::initial_tls_tp)return Stop::model_limit;
+    // PSL1GHT old padInfo: 3 BE-u32, 127 BE-u16 vendor IDs, 127
+    // BE-u16 product IDs, 127 u8 status values and one ABI tail pad.
+    // Reference checks initialization, then NULL, then clears the complete
+    // old structure. No host device state or intercepted input is inferred.
+    if(!disconnected_pad_io_){p.gpr[3]=signed_result(0x80121104u);return Stop::running;}
+    const auto out=p.gpr[3];
+    if(!out){p.gpr[3]=signed_result(0x80121102u);return Stop::running;}
+    constexpr auto bytes=DisconnectedPadIo::old_info_bytes;
+    const auto& state=*disconnected_pad_io_;
+    if(!state.max_connect || state.max_connect>7 ||
+       std::any_of(state.connected.begin(),state.connected.end(),[](bool x){return x;}) ||
+       std::any_of(state.port_settings.begin(),state.port_settings.end(),[](auto x){return x!=0;}))
+        return Stop::model_limit;
+    // This profile admits only a wholly owned, ordinary main-stack result.
+    // Validate the entire 648-byte writable span before modifying any byte.
+    if((out&3) || out<m.main_stack_begin() || out>Memory::stack_end-bytes ||
+       m.data_prefix(out,bytes,true)!=bytes)return Stop::memory;
+    m.clear(out,bytes);
+    m.write(out,4,state.max_connect);
+    p.gpr[3]=0;return Stop::running;
+}
 Stop Lv2Process::disconnected_pad_init(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
        p.gpr[13]!=Memory::initial_tls_tp)return Stop::model_limit;
@@ -2206,6 +2550,7 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
             exitspawn_descriptors_[1]) return Stop::model_limit;
         if(ram_output_)ram_output_->process_terminated();
         disconnected_pad_io_.reset();
+        if(gcm_graphics_handler_)gcm_graphics_handler_->handler.reset();
         if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
         mmapper_memory_object_.reset();
@@ -3398,6 +3743,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 gcm_probe_=inspect_gcm_init(ppu,memory);
             const auto outcome=mmapper_memory_object_enabled_ && imp->mmapper_allocate_memory()
                 ?mmapper_allocate_memory(ppu,memory)
+                :disconnected_pad_info_enabled_ && imp->pad_info()
+                ?disconnected_pad_info(ppu,memory)
                 :disconnected_pad_io_enabled_ && imp->pad_init()
                 ?disconnected_pad_init(ppu,memory)
                 :sparse_spinlock_unlock_enabled_ && imp->sparse_spinlock_unlock()
@@ -3416,6 +3763,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 ?gcm_tiled_pitch_import(ppu,memory)
                 :gcm_debug_output_ && imp->gcm_debug_output()
                 ?gcm_debug_output_import(ppu,memory)
+                :gcm_sdk_flip_enqueue_enabled_ && imp->gcm_sdk_flip()
+                ?gcm_sdk_flip_enqueue_import(ppu,memory)
                 :flip_append_ && imp->flip_append()
                 ?flip_append_import(ppu,memory)
                 :flip_waiting_ && imp->flip_waiting()
@@ -3428,6 +3777,10 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 ?display_setup_import(imp->nid,ppu,memory)
                 :virtual_video_ && imp->virtual_video()
                 ?virtual_video_import(imp->nid,ppu,memory)
+                :gcm_graphics_handler_ && imp->gcm_graphics_handler()
+                ?gcm_graphics_handler_import(ppu,memory)
+                :gcm_label_address_enabled_ && imp->gcm_label_address()
+                ?gcm_label_address_import(ppu,memory)
                 :gcm_first_segment_enabled_ && imp->gcm_first_segment()
                     ?gcm_first_segment_import(imp->nid,ppu,memory)
                     :dispatch_import(imp->kind(),ppu,memory);
@@ -3620,6 +3973,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
             if(ram_output_)ram_output_->process_terminated();
             disconnected_pad_io_.reset();
+            if(gcm_graphics_handler_)gcm_graphics_handler_->handler.reset();
             if(event_flags_enabled_)close_event_flags();
             if(rsx_resources_){memory.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
             trap.reason = Stop::guest_exit;
