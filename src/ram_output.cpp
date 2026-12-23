@@ -8,7 +8,7 @@ constexpr std::uint64_t rc(std::uint32_t e){
     return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::bit_cast<std::int32_t>(e)));
 }
 }
-Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m,std::uint64_t virtual_us) noexcept {
+Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m,std::uint64_t virtual_us,bool admitted_mapped_source) noexcept {
     // These are seconds on the emulator's deterministic private virtual clock,
     // never host filesystem metadata or wall-clock timestamps.
     const auto seconds=virtual_us/1000000;
@@ -35,7 +35,7 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m,std::uint64_t virt
         if(!append)size_=0;
         if(!exists_){mode_=static_cast<uint32_t>(mode);if(virtual_fstat_)atime_=mtime_=ctime_=seconds;}
         else if(!append && virtual_fstat_)mtime_=ctime_=seconds;
-        exists_=true;live_=true;++opens_;return ret(0);
+        exists_=true;live_=true;position_=0;++opens_;return ret(0);
     }
     if(number==834){
         if(!virtual_chmod_)return Stop::unhandled_syscall;
@@ -58,12 +58,25 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m,std::uint64_t virt
         if(fd!=3 || !live_){m.write(dst,8,0);return ret(badfd);}
         if(n>capacity-size_)return Stop::model_limit; // never a partial file or a made-up PS3 errno
         // For zero length a non-null buffer is not dereferenced.
-        if(n && m.data_prefix(src,n,false)!=n)return ret(fault);
+        // The LV2 caller must have independently admitted the sole owned
+        // mapped source and ordinary main-stack count output; independently
+        // retain profile and complete-span checks here. No other operation
+        // gains mapped permission and no guest address is a host path.
+        const bool mapped_read=admitted_mapped_source && profile_==Profile::rsxtimestamp_append &&
+            m.mmapper_mapped() && n && src>=Memory::mmapper_map_base && src-Memory::mmapper_map_base<m.mmapper_backing_size() &&
+            n<=m.mmapper_backing_size()-(src-Memory::mmapper_map_base) && m.covers(src,n) &&
+            dst>=m.main_stack_begin() && dst<=Memory::stack_end-8 && m.data_prefix(dst,8,true)==8;
+        if(n && !mapped_read && m.data_prefix(src,n,false)!=n)return ret(fault);
         // No concurrent guest or native alias. Snapshot all source bytes before nwrite,
         // which may legitimately overlap the guest source. Size is committed only at end.
         const auto length=static_cast<std::size_t>(n);
         for(std::size_t i=0;i<length;++i)content_[size_+i]=static_cast<std::uint8_t>(m.read(src+i,1));
-        m.write(dst,8,n);size_+=length;if(length && virtual_fstat_)mtime_=ctime_=seconds;++writes_;return ret(0);
+        m.write(dst,8,n);size_+=length;
+        // The modeled append descriptor always writes at the actual EOF, independent
+        // of the current cursor. A zero-byte call does not reposition it.
+        if(length && virtual_lseek_)position_=size_;
+        if(length && virtual_fstat_)mtime_=ctime_=seconds;
+        ++writes_;return ret(0);
     }
     if(number==809){
         if(!virtual_fstat_)return Stop::unhandled_syscall;
@@ -85,9 +98,21 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m,std::uint64_t virt
         put64(12,atime_);put64(20,mtime_);put64(28,ctime_);put64(36,size_);put64(44,virtual_block_size);
         ++fstats_;return ret(0);
     }
+    if(number==818){
+        if(!virtual_lseek_)return Stop::unhandled_syscall;
+        if(p.gpr[3]!=3 || !exists_ || !live_)return ret(badfd);
+        // Exact SEEK_END+0 on the private append descriptor, observed outgoing
+        // 64-bit position word in the admitted main stack. Reject all other
+        // offsets, whence values and destinations before modifying the cursor.
+        const auto dst=p.gpr[6];
+        constexpr std::uint64_t dst_observed=0xd01007c0;
+        if(p.gpr[4] || p.gpr[5]!=2 || dst!=dst_observed)return Stop::model_limit;
+        if(dst<m.main_stack_begin() || dst>Memory::stack_end-8 || m.data_prefix(dst,8,true)!=8 || !m.valid_output(dst,8))return ret(fault);
+        m.write(dst,8,size_);position_=size_;++seeks_;return ret(0);
+    }
     if(number==804){
         if(p.gpr[3]!=3 || !live_)return ret(badfd);
-        live_=false;++closes_;return ret(0);
+        live_=false;position_=0;++closes_;return ret(0);
     }
     return Stop::unhandled_syscall;
 }

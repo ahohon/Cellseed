@@ -30,7 +30,7 @@ U find_trap(Lv2Process& p,std::uint32_t nid){
 }
 struct Harness {
     Memory m{1u<<25};ElfResult e;Lv2Process proc;Ppu p;U trap;
-    explicit Harness(std::span<const std::uint8_t> b,bool enable=true,bool tls=true,bool reserve=true,bool map=true,bool mutex=true,bool lock=true,bool tls_mutex=true,bool second=false,bool third=false,bool recursive=false,bool release=false)
+    explicit Harness(std::span<const std::uint8_t> b,bool enable=true,bool tls=true,bool reserve=true,bool map=true,bool mutex=true,bool lock=true,bool tls_mutex=true,bool second=false,bool third=false,bool recursive=false,bool release=false,bool final_unlock=false,bool tls_lock=false,bool stdio_probe=false,bool stdout_error=false,bool tls_recursive=false,bool mapped_tty=false,bool mapped_ramfs=false)
       :e(load_elf(b,m,options)),proc(e.tls){
         CHECK(e && e.tls && proc.imports().bind(b,m,true).empty());
         CHECK(proc.enable_sparse_spinlock_initialize() && proc.enable_mmapper_address_reservation() &&
@@ -40,6 +40,13 @@ struct Harness {
         if(third)CHECK(proc.enable_initial_tls_third_lwmutex_create());
         if(recursive)CHECK(proc.enable_mapped_lwmutex_recursive_lock());
         if(release)CHECK(proc.enable_mapped_lwmutex_recursive_unlock());
+        if(final_unlock)CHECK(proc.enable_mapped_lwmutex_final_unlock());
+        if(tls_lock)CHECK(proc.enable_initial_tls_second_lwmutex_lock());
+        if(stdio_probe)CHECK(proc.enable_rsxtimestamp_ram_output()&&proc.enable_rsxtimestamp_virtual_chmod()&&proc.enable_rsxtimestamp_virtual_fstat());
+        if(stdout_error)CHECK(proc.enable_rsxtimestamp_stdout_fstat_error());
+        if(tls_recursive)CHECK(proc.enable_initial_tls_owned_lwmutex_operations());
+        if(mapped_tty)CHECK(proc.enable_rsxtimestamp_mapped_tty_capture());
+        if(mapped_ramfs)CHECK(proc.enable_rsxtimestamp_mapped_ramfs_append());
         CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;p.pc=e.entry;p.gpr[2]=e.toc;
         if(tls)CHECK(proc.prepare_sparse_main_tls(p,m,e));
         m.write(0x1000,4,0x44000002);trap=find_trap(proc,allocation_nid);
@@ -267,9 +274,9 @@ void prepare_recursive(Harness& h,bool with_tls=true){
     relock_args(h);
     CHECK(h.m.read(target,8)==0x100000000ull && !h.m.read(target+12,4));
 }
-void recursive_direct(const std::vector<std::uint8_t>& b,bool release){
+void recursive_direct(const std::vector<std::uint8_t>& b,bool release,bool final_unlock){
     {Lv2Process p;CHECK(!p.enable_mapped_lwmutex_recursive_lock());}
-    auto verify=[&](Harness& h,bool accepted,U expected_depth,U expected_rc,Stop reason){
+    auto verify=[&](Harness& h,bool accepted,U expected_depth,U expected_rc,Stop reason,std::optional<U> expected_owner={}){
         const auto snapshot=[&](){
             std::array<U,15> words{};
             for(unsigned i=0;i<5;++i)words[i]=h.m.read(target-8+8*i,8);
@@ -278,7 +285,8 @@ void recursive_direct(const std::vector<std::uint8_t>& b,bool release){
         };
         auto words=snapshot();const auto queues=h.proc.lwmutex_queues();
         std::vector<LwMutexQueue> saved(queues.begin(),queues.end());auto regs=h.p.gpr;
-        if(accepted){regs[3]=expected_rc;words[2]=(words[2]&0xffffffff00000000ull)|expected_depth;}
+        if(accepted){regs[3]=expected_rc;words[2]=(words[2]&0xffffffff00000000ull)|expected_depth;
+            if(expected_owner)words[1]=(*expected_owner<<32)|(words[1]&0xffffffffull);}
         CHECK(h.call().cpu.reason==reason && h.p.gpr==regs && snapshot()==words);
         const auto after=h.proc.lwmutex_queues();CHECK(after.size()==saved.size());
         for(unsigned i=0;i<saved.size();++i)CHECK(after[i].control==saved[i].control && after[i].id==saved[i].id&&
@@ -340,6 +348,36 @@ void recursive_direct(const std::vector<std::uint8_t>& b,bool release){
     {Harness h(b,true,true,true,true,true,true,true,true,true,true,true);prepare_release(h);Memory foreign(1u<<25);
       CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit && h.m.read(target+12,4)==2);}
     std::cout<<"bounded mapped recursive lwmutex release cumulative direct checks="<<checks<<"\n";
+    if(!final_unlock)return;
+    {Lv2Process p;CHECK(!p.enable_mapped_lwmutex_final_unlock());}
+    const auto prepare_final=[&](Harness& h){
+        prepare_release(h);verify(h,true,1,0,Stop::budget);unlock_args(h);verify(h,true,0,0,Stop::budget);unlock_args(h);
+        CHECK(h.m.read(target,4)==1 && !h.m.read(target+4,4) && !h.m.read(target+12,4));
+    };
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prepare_final(h);
+     CHECK(!h.proc.enable_mapped_lwmutex_final_unlock());
+     h.m.write(target-8,8,0x1122334455667788ull);h.m.write(target+20,4,0xcafefeed);h.m.write(target+24,8,0xdeadbeefabcdef00ull);
+     verify(h,true,0,0,Stop::budget,0xffffffffu);
+     relock_args(h);verify(h,true,0,0,Stop::budget,1);unlock_args(h);verify(h,true,0,0,Stop::budget,0xffffffffu);
+     unlock_args(h);verify(h,false,0,0,Stop::model_limit);
+     CHECK(!h.m.data_prefix(target,24,false)&&!h.m.data_prefix(target,24,true)&&!h.m.valid_output(target,4));
+     Memory dma(256*1024);std::uint32_t op=0;CHECK(!h.m.fetch32(target,op)&&!dma.copy_from(0,h.m,target,24)&&!h.m.copy_from(target,dma,0,24));
+    }
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true);prepare_final(h);verify(h,false,0,0,Stop::model_limit);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prepare_recursive(h,false);unlock_args(h);verify(h,false,0,0,Stop::model_limit);}
+    for(auto [offset,value]:std::array<std::pair<U,U>,6>{{{0,2},{0,0xffffffffu},{0,0xfffffffeu},{4,1},{8,0x22},{16,0x95009999}}}){
+      Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prepare_final(h);h.m.write(target+offset,4,value);
+      verify(h,false,0,0,Stop::model_limit);
+    }
+    for(auto [reg,value]:std::array<std::pair<unsigned,U>,3>{{{3,target+8},{3,tls_target},{13,0}}}){
+      Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prepare_final(h);h.p.gpr[reg]=value;
+      verify(h,false,0,0,reg==3?Stop::memory:Stop::model_limit);
+    }
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prepare_final(h);Ppu foreign=h.p;
+      CHECK(h.proc.run(foreign,h.m,1).cpu.reason==Stop::model_limit && h.m.read(target,4)==1);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prepare_final(h);Memory foreign(1u<<25);
+      CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit && h.m.read(target,4)==1);}
+    std::cout<<"bounded mapped lwmutex final-release cumulative direct checks="<<checks<<"\n";
 }
 constexpr U stat_out=0xd0100700;
 void fstat_direct(){
@@ -393,7 +431,313 @@ void fstat_direct(){
     }
     std::cout<<"bounded virtual rsxtimestamp fstat cumulative direct checks="<<checks<<"\n";
 }
-void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat){
+constexpr U seek_out=0xd01007c0;
+void lseek_direct(){
+    struct Test {
+        Memory m{0x3000}; Ppu p; RamOutput f{RamOutput::Profile::rsxtimestamp_append};
+        U clock=0;
+        Test(){CHECK(m.map_main_stack());m.set_image_readable({{0x1000,0x400}});m.set_image_writable({{0x1300,0x100}});
+            constexpr std::string_view path="/dev_hdd0/tmp/rsxtimestamp.log";
+            for(unsigned i=0;i<path.size();++i)m.write(0x1000+i,1,static_cast<unsigned char>(path[i]));
+            m.write(0x1000+path.size(),1,0);m.write(0x1300,8,0x41ff001b420a0d43ull);
+            m.write(seek_out-8,8,0x1234567887654321ull);m.write(seek_out,8,UINT64_MAX);m.write(seek_out+8,8,0xaabbccddeeff1020ull);
+        }
+        Stop call(unsigned n,U a=0,U b=0,U c=0,U d=0,U e=0,U g=0){
+            p.gpr[3]=a;p.gpr[4]=b;p.gpr[5]=c;p.gpr[6]=d;p.gpr[7]=e;p.gpr[8]=g;return f.syscall(n,p,m,clock);
+        }
+        void enable(){CHECK(f.enable_virtual_chmod()&&f.enable_virtual_fstat()&&f.enable_virtual_lseek()&&!f.enable_virtual_lseek());}
+        void open(){CHECK(call(801,0x1000,0x441,Memory::initial_sp-0x20,0644)==Stop::running&&!p.gpr[3]&&f.exists()&&f.live()&&!f.position());}
+        auto snapshot(){return std::array<U,3>{m.read(seek_out-8,8),m.read(seek_out,8),m.read(seek_out+8,8)};}
+        auto metadata(){return std::array<U,6>{f.opens(),f.closes(),f.chmods(),f.writes(),f.fstats(),f.mode()};}
+        void check_seek(){
+            const auto prior=snapshot();const auto calls=f.seeks();const auto meta=metadata();
+            const std::vector<std::uint8_t> data(f.bytes().begin(),f.bytes().end());
+            CHECK(call(818,3,0,2,seek_out,0x9876,0x5432)==Stop::running&&!p.gpr[3]&&f.seeks()==calls+1);
+            CHECK(p.gpr[4]==0&&p.gpr[5]==2&&p.gpr[6]==seek_out&&p.gpr[7]==0x9876&&p.gpr[8]==0x5432&&
+                f.position()==data.size()&&m.read(seek_out,8)==data.size()&&m.read(seek_out-8,8)==prior[0]&&m.read(seek_out+8,8)==prior[2]);
+            CHECK(metadata()==meta&&f.live()&&f.exists()&&std::equal(data.begin(),data.end(),f.bytes().begin(),f.bytes().end()));
+        }
+        void wr(U n,U src=0x1300){CHECK(call(803,3,src,n,Memory::initial_sp-0x10)==Stop::running&&!p.gpr[3]&&m.read(Memory::initial_sp-0x10,8)==n);}
+    };
+    {Test t;CHECK(!t.f.enable_virtual_lseek()&&t.f.enable_virtual_chmod()&&!t.f.enable_virtual_lseek()&&t.f.enable_virtual_fstat());
+      t.open();const auto b=t.snapshot();CHECK(!t.f.enable_virtual_lseek()&&t.call(818,3,0,2,seek_out)==Stop::unhandled_syscall&&t.p.gpr[3]==3&&t.snapshot()==b&&!t.f.seeks());}
+    {RamOutput old;CHECK(!old.enable_virtual_lseek());Lv2Process p;CHECK(!p.enable_rsxtimestamp_virtual_lseek());}
+    {Test t;t.enable();const auto b=t.snapshot();CHECK(t.call(818,3,0,2,seek_out)==Stop::running&&t.p.gpr[3]==0xffffffff8001002aull&&t.snapshot()==b&&!t.f.seeks()&&!t.f.position());}
+    {Test t;t.enable();t.clock=1500000;t.open();t.check_seek();
+      t.clock=2500000;t.wr(8);CHECK(t.f.position()==8&&t.f.bytes().size()==8);t.check_seek();
+      CHECK(t.call(804,3)==Stop::running&&!t.f.live()&&!t.f.position());
+      t.clock=3500000;t.open();CHECK(t.f.bytes().size()==8);t.wr(0);CHECK(!t.f.position()&&t.f.bytes().size()==8);
+      t.clock=4500000;t.wr(3);CHECK(t.f.position()==11&&t.f.bytes().size()==11);
+      CHECK(t.f.bytes()[0]==0x41&&t.f.bytes()[7]==0x43&&t.f.bytes()[8]==0x41&&t.f.bytes()[9]==0xff&&t.f.bytes()[10]==0);
+      t.check_seek();
+      CHECK(t.call(809,3,stat_out)==Stop::running&&!t.p.gpr[3]&&t.m.read(stat_out+20,8)==4&&t.m.read(stat_out+28,8)==4&&t.m.read(stat_out+36,8)==11&&t.f.position()==11);
+      // A seek affects the cursor only, not virtual timestamps or contents.
+      t.clock=9000000;t.check_seek();CHECK(t.call(809,3,stat_out)==Stop::running&&!t.p.gpr[3]&&t.m.read(stat_out+20,8)==4&&t.m.read(stat_out+28,8)==4&&t.m.read(stat_out+36,8)==11);
+      CHECK(t.call(804,3)==Stop::running&&!t.f.position());t.open();CHECK(!t.f.position());
+      const auto prior=t.snapshot();const auto seeks=t.f.seeks();const auto meta=t.metadata();
+      for(U fd:std::array<U,4>{0,1,4,0x100000003ull})CHECK(t.call(818,fd,0,2,seek_out)==Stop::running&&t.p.gpr[3]==0xffffffff8001002aull&&t.snapshot()==prior&&!t.f.position()&&t.f.seeks()==seeks&&t.metadata()==meta);
+      for(U offset:std::array<U,3>{1,UINT64_MAX,0x100000000ull})CHECK(t.call(818,3,offset,2,seek_out)==Stop::model_limit&&t.p.gpr[3]==3&&t.snapshot()==prior&&!t.f.position()&&t.f.seeks()==seeks&&t.metadata()==meta);
+      for(U whence:std::array<U,4>{0,1,3,0x100000002ull})CHECK(t.call(818,3,0,whence,seek_out)==Stop::model_limit&&t.p.gpr[3]==3&&t.snapshot()==prior&&!t.f.position()&&t.f.seeks()==seeks&&t.metadata()==meta);
+      for(U dst:std::array<U,7>{0,seek_out+1,seek_out+8,seek_out-8,base,Memory::initial_tls_data,0x100000000ull})
+         CHECK(t.call(818,3,0,2,dst)==Stop::model_limit&&t.p.gpr[3]==3&&t.snapshot()==prior&&!t.f.position()&&t.f.seeks()==seeks&&t.metadata()==meta);
+      {Memory missing_stack{0x3000};Ppu p;p.gpr[3]=3;p.gpr[5]=2;p.gpr[6]=seek_out;
+        CHECK(t.f.syscall(818,p,missing_stack,t.clock)==Stop::running&&p.gpr[3]==0xffffffff8001000dull&&t.snapshot()==prior&&!t.f.position()&&t.f.seeks()==seeks&&t.metadata()==meta);}
+      CHECK(t.call(803,3,0x1300,RamOutput::capacity,Memory::initial_sp-0x10)==Stop::model_limit&&!t.f.position()&&t.f.bytes().size()==11);
+      CHECK(t.call(803,3,0,1,Memory::initial_sp-0x10)==Stop::running&&t.p.gpr[3]==0xffffffff8001000dull&&!t.f.position()&&t.f.bytes().size()==11);
+      t.check_seek();t.f.process_terminated();CHECK(!t.f.live()&&!t.f.position()&&t.f.bytes().size()==11);
+      CHECK(t.call(818,3,0,2,seek_out)==Stop::running&&t.p.gpr[3]==0xffffffff8001002aull);
+    }
+    std::cout<<"bounded virtual rsxtimestamp lseek cumulative direct checks="<<checks<<"\n";
+}
+void tls_second_lock_direct(const std::vector<std::uint8_t>& b){
+    const auto args=[](Harness& h){h.p.pc=find_trap(h.proc,lock_nid);h.p.gpr[3]=tls_second;h.p.gpr[4]=0;};
+    const auto prep=[&](Harness& h){prepare_recursive(h);args(h);};
+    const auto verify=[&](Harness& h,bool success,Stop reason){
+        const auto snapshot=[&](){
+            std::array<U,15> words{};
+            for(unsigned i=0;i<5;++i)words[i]=h.m.read(tls_second-8+8*i,8);
+            for(unsigned i=0;i<3;++i){words[5+i]=h.m.read(tls_target+8*i,8);words[8+i]=h.m.read(tls_third+8*i,8);words[11+i]=h.m.read(target+8*i,8);}
+            words[14]=h.m.user_memory_size().available;return words;
+        };
+        auto words=snapshot();const auto queues=h.proc.lwmutex_queues();std::vector<LwMutexQueue> saved(queues.begin(),queues.end());auto regs=h.p.gpr;
+        if(success){regs[3]=0;words[1]=0x100000000ull;}
+        CHECK(h.call().cpu.reason==reason&&h.p.gpr==regs&&snapshot()==words);
+        const auto after=h.proc.lwmutex_queues();CHECK(after.size()==saved.size());
+        for(unsigned i=0;i<saved.size();++i)CHECK(after[i].control==saved[i].control&&after[i].id==saved[i].id&&after[i].attribute==saved[i].attribute&&after[i].name_be==saved[i].name_be);
+    };
+    {Lv2Process p;CHECK(!p.enable_initial_tls_second_lwmutex_lock());}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);
+      CHECK(!h.proc.enable_initial_tls_second_lwmutex_lock());
+      h.m.write(tls_second-8,8,0x1122334455667788ull);h.m.write(tls_second+20,4,0xcafefeed);h.m.write(tls_second+24,8,0xdeadbeefabcdef00ull);
+      verify(h,true,Stop::budget);
+      CHECK(!h.m.data_prefix(tls_second,24,false)&&!h.m.data_prefix(tls_second,24,true)&&!h.m.valid_output(tls_second,4));
+      Memory dma(256*1024);std::uint32_t op=0;CHECK(!h.m.fetch32(tls_second,op)&&!dma.copy_from(0,h.m,tls_second,24)&&!h.m.copy_from(tls_second,dma,0,24));
+      args(h);verify(h,false,Stop::model_limit);
+    }
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);verify(h,false,Stop::memory);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare_recursive(h,false);args(h);verify(h,false,Stop::model_limit);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);h.p.pc=find_trap(h.proc,unlock_nid);verify(h,false,Stop::memory);}
+    for(auto [offset,value]:std::array<std::pair<U,U>,6>{{{0,2},{0,0xfffffffeu},{4,1},{8,0x22},{12,1},{16,0x95009999}}}){
+      Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);h.m.write(tls_second+offset,4,value);
+      verify(h,false,Stop::model_limit);
+    }
+    for(auto [reg,value]:std::array<std::pair<unsigned,U>,5>{{{3,tls_second+8},{3,tls_target},{3,tls_third},{4,1},{13,0}}}){
+      Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);h.p.gpr[reg]=value;
+      verify(h,false,reg==4?Stop::model_limit:Stop::memory);
+    }
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);Ppu foreign=h.p;
+      CHECK(h.proc.run(foreign,h.m,1).cpu.reason==Stop::model_limit&&h.m.read(tls_second,4)==0xffffffffu);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);Memory foreign(1u<<25);
+      CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit&&h.m.read(tls_second,4)==0xffffffffu);}
+    // The new progression reaches stdio (not a private-file descriptor). The
+    // RAMFS must not pretend to know its metadata or write an output structure.
+    for(U fd:std::array<U,3>{0,1,2}){
+      Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prep(h);
+      h.p.pc=0x1000;h.p.gpr[11]=801;h.p.gpr[3]=0x10000020;h.p.gpr[4]=0x441;h.p.gpr[5]=output;h.p.gpr[6]=0644;h.p.gpr[7]=h.p.gpr[8]=0;
+      CHECK(h.call().cpu.reason==Stop::budget&&!h.p.gpr[3]&&h.proc.ram_output()->live()&&h.m.read(output,4)==3);
+      constexpr U dst=0xd01000e0;std::array<U,15> guard{};
+      for(unsigned i=0;i<15;++i){guard[i]=0x10203040+i;h.m.write(dst-4+4*i,4,guard[i]);}
+      h.p.pc=0x1000;h.p.gpr[11]=809;h.p.gpr[3]=fd;h.p.gpr[4]=dst;auto regs=h.p.gpr;
+      CHECK(h.call().cpu.reason==Stop::model_limit&&h.p.gpr==regs&&h.proc.ram_output()->live()&&!h.proc.ram_output()->fstats()&&h.proc.ram_output()->bytes().empty());
+      for(unsigned i=0;i<15;++i)CHECK(h.m.read(dst-4+4*i,4)==guard[i]);
+    }
+    std::cout<<"bounded second initial TLS lock cumulative direct checks="<<checks<<"\n";
+}
+void stdout_fstat_error_direct(const std::vector<std::uint8_t>& b){
+    {Lv2Process p;CHECK(!p.enable_rsxtimestamp_stdout_fstat_error());}
+    const auto prepare=[&](Harness& h){
+        prepare_recursive(h);
+        h.p.pc=0x1000;h.p.gpr[11]=801;h.p.gpr[3]=0x10000020;h.p.gpr[4]=0x441;h.p.gpr[5]=output;h.p.gpr[6]=0644;h.p.gpr[7]=h.p.gpr[8]=0;
+        CHECK(h.call().cpu.reason==Stop::budget&&!h.p.gpr[3]&&h.proc.ram_output()->live()&&h.m.read(output,4)==3);
+    };
+    constexpr U dst=0xd01000e0;
+    const auto check=[&](Harness& h,U fd,U addr,bool accepted){
+        std::array<U,15> guard{};for(unsigned i=0;i<15;++i){guard[i]=0x10203040+i;h.m.write(dst-4+4*i,4,guard[i]);}
+        const auto* file=h.proc.ram_output();CHECK(file&&file->live());const auto count=h.proc.stdout_fstat_errors();
+        const std::array<U,7> before{file->opens(),file->closes(),file->writes(),file->chmods(),file->fstats(),file->seeks(),file->mode()};
+        h.p.pc=0x1000;h.p.gpr[11]=809;h.p.gpr[3]=fd;h.p.gpr[4]=addr;h.p.gpr[5]=0xa1a2a3a4;h.p.gpr[6]=0xb1b2b3b4;
+        auto regs=h.p.gpr;if(accepted)regs[3]=0xffffffff8001002aull;
+        CHECK(h.call().cpu.reason==(accepted?Stop::budget:Stop::model_limit)&&h.p.gpr==regs&&h.proc.stdout_fstat_errors()==count+(accepted?1:0));
+        CHECK(file->live()&&file->exists()&&file->bytes().empty()&&file->position()==0);
+        CHECK((std::array<U,7>{file->opens(),file->closes(),file->writes(),file->chmods(),file->fstats(),file->seeks(),file->mode()})==before);
+        for(unsigned i=0;i<15;++i)CHECK(h.m.read(dst-4+4*i,4)==guard[i]);
+    };
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare(h);
+      CHECK(!h.proc.enable_rsxtimestamp_stdout_fstat_error());check(h,1,dst,true);check(h,1,dst,true);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare(h);check(h,1,dst,false);}
+    for(U fd:std::array<U,2>{0,2}){Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare(h);check(h,fd,dst,false);}
+    for(U addr:std::array<U,5>{0,dst+4,dst-4,base,Memory::initial_tls_data}){
+      Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare(h);check(h,1,addr,false);}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare(h);
+      h.p.pc=0x1000;h.p.gpr[11]=809;h.p.gpr[3]=1;h.p.gpr[4]=dst;Ppu foreign=h.p;
+      CHECK(h.proc.run(foreign,h.m,1).cpu.reason==Stop::model_limit&&!h.proc.stdout_fstat_errors());}
+    {Harness h(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true);prepare(h);
+      h.p.pc=0x1000;h.p.gpr[11]=809;h.p.gpr[3]=1;h.p.gpr[4]=dst;Memory foreign(1u<<25);
+      CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit&&!h.proc.stdout_fstat_errors());}
+    std::cout<<"bounded stdout raw-fstat error cumulative direct checks="<<checks<<"\n";
+}
+void tls_owned_operations_direct(const std::vector<std::uint8_t>& b){
+    struct OwnedHarness:Harness{
+        OwnedHarness(const std::vector<std::uint8_t>& bytes,bool enable=true)
+          :Harness(bytes,true,true,true,true,true,true,true,true,true,true,true,true,true,false,false,enable){}
+    };
+    {Lv2Process p;CHECK(!p.enable_initial_tls_owned_lwmutex_operations());}
+    constexpr std::array<U,4> controls{tls_target,tls_second,tls_third,target};
+    const auto args=[](Harness& h,U obj,bool unlock=false){h.p.pc=find_trap(h.proc,unlock?unlock_nid:lock_nid);h.p.gpr[3]=obj;h.p.gpr[4]=unlock?0x1234567887654321ull:0;};
+    const auto verify=[&](Harness& h,unsigned index,Stop reason,std::optional<U> new_owner={},std::optional<U> new_depth={},U rc=0){
+        const auto snapshot=[&](){
+            std::array<U,21> words{};
+            for(unsigned k=0;k<controls.size();++k)for(unsigned j=0;j<5;++j)words[k*5+j]=h.m.read(controls[k]-8+8*j,8);
+            words[20]=h.m.user_memory_size().available;return words;
+        };
+        auto words=snapshot();const auto queues=h.proc.lwmutex_queues();std::vector<LwMutexQueue> saved(queues.begin(),queues.end());auto regs=h.p.gpr;
+        if(reason==Stop::budget){regs[3]=rc;if(new_owner)words[index*5+1]=(*new_owner<<32)|(words[index*5+1]&0xffffffffull);
+            if(new_depth)words[index*5+2]=(words[index*5+2]&0xffffffff00000000ull)|*new_depth;}
+        CHECK(h.call().cpu.reason==reason&&h.p.gpr==regs&&snapshot()==words);
+        const auto after=h.proc.lwmutex_queues();CHECK(after.size()==saved.size());
+        for(unsigned j=0;j<saved.size();++j)CHECK(after[j].control==saved[j].control&&after[j].id==saved[j].id&&after[j].attribute==saved[j].attribute&&after[j].name_be==saved[j].name_be);
+    };
+    for(unsigned index=0;index<3;++index){
+        const U obj=controls[index];
+        {OwnedHarness h(b);prepare_recursive(h);CHECK(!h.proc.enable_initial_tls_owned_lwmutex_operations());
+         // Another owned TLS control may be held independently; its state is
+         // covered by every snapshot of the selected control's operations.
+         const auto other=(index+1)%3;args(h,controls[other]);verify(h,other,Stop::budget,1,0);
+         h.m.write(obj-8,8,0x1122334455667788ull);h.m.write(obj+20,4,0xcafefeed);h.m.write(obj+24,8,0xdeadbeefabcdef00ull);
+         args(h,obj);verify(h,index,Stop::budget,1,0);args(h,obj);verify(h,index,Stop::budget,1,1);
+         args(h,obj);verify(h,index,Stop::budget,1,2);
+         args(h,obj,true);verify(h,index,Stop::budget,1,1);args(h,obj,true);verify(h,index,Stop::budget,1,0);
+         args(h,obj,true);verify(h,index,Stop::budget,0xffffffffu,0);args(h,obj,true);verify(h,index,Stop::model_limit);
+         CHECK(!h.m.data_prefix(obj,24,false)&&!h.m.data_prefix(obj,24,true)&&!h.m.valid_output(obj,4));
+         Memory dma(256*1024);std::uint32_t op=0;CHECK(!h.m.fetch32(obj,op)&&!dma.copy_from(0,h.m,obj,24)&&!h.m.copy_from(obj,dma,0,24));}
+        {OwnedHarness h(b);prepare_recursive(h);args(h,obj);verify(h,index,Stop::budget,1,0);h.m.write(obj+12,4,0xfffffffeu);
+         args(h,obj);verify(h,index,Stop::budget,1,0xffffffffu);args(h,obj);verify(h,index,Stop::budget,1,0xffffffffu,0xffffffff80010011ull);
+         args(h,obj,true);verify(h,index,Stop::budget,1,0xfffffffeu);}
+        {OwnedHarness h(b,false);prepare_recursive(h);args(h,obj);if(index==1){verify(h,index,Stop::budget,1,0);args(h,obj);verify(h,index,Stop::model_limit);}else verify(h,index,Stop::memory);}
+        {OwnedHarness h(b);prepare_recursive(h,false);args(h,obj);verify(h,index,Stop::model_limit);}
+        for(auto [offset,value]:std::array<std::pair<U,U>,6>{{{0,2},{0,0xfffffffeu},{4,1},{8,0x22},{12,1},{16,0x95009999}}}){
+          OwnedHarness h(b);prepare_recursive(h);args(h,obj);h.m.write(obj+offset,4,value);verify(h,index,Stop::model_limit);
+        }
+        for(auto [reg,value]:std::array<std::pair<unsigned,U>,3>{{{3,obj+8},{4,1},{13,0}}}){
+          OwnedHarness h(b);prepare_recursive(h);args(h,obj);h.p.gpr[reg]=value;verify(h,index,reg==4?Stop::model_limit:Stop::memory);
+        }
+        {OwnedHarness h(b);prepare_recursive(h);args(h,obj);Ppu foreign=h.p;CHECK(h.proc.run(foreign,h.m,1).cpu.reason==Stop::model_limit&&h.m.read(obj,4)==0xffffffffu);}
+        {OwnedHarness h(b);prepare_recursive(h);args(h,obj);Memory foreign(1u<<25);CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit&&h.m.read(obj,4)==0xffffffffu);}
+    }
+    {OwnedHarness h(b);prepare_recursive(h);constexpr U src=0x20000760,out=0xd00fff70;
+      for(unsigned i=0;i<59;++i)h.m.write(src+i,1,i+1);
+      h.m.write(out,4,0x12345678);
+      CHECK(h.m.covers(src,59)&&!h.m.data_prefix(src,59,false)&&h.m.valid_output(out,4));
+      h.p.pc=0x1000;h.p.gpr[11]=403;h.p.gpr[3]=1;h.p.gpr[4]=src;h.p.gpr[5]=59;h.p.gpr[6]=out;auto regs=h.p.gpr;
+      CHECK(h.call().cpu.reason==Stop::model_limit&&h.p.gpr==regs&&h.m.read(out,4)==0x12345678&&h.proc.tty().empty());
+      for(unsigned i=0;i<59;++i)CHECK(h.m.read(src+i,1)==i+1);}
+    std::cout<<"bounded owned startup TLS mutex operations cumulative direct checks="<<checks<<"\n";
+}
+void mapped_tty_direct(const std::vector<std::uint8_t>& b){
+    struct TtyHarness:Harness{
+        explicit TtyHarness(const std::vector<std::uint8_t>& bytes,bool enable=true,bool ramfs=false)
+          :Harness(bytes,true,true,true,true,true,true,true,true,true,true,true,true,true,ramfs,false,true,enable){}
+    };
+    {Lv2Process p;CHECK(!p.enable_rsxtimestamp_mapped_tty_capture());}
+    constexpr U src=0x20000760,out=0xd00fff70;
+    const auto prepare=[&](Harness& h){
+        prepare_recursive(h);
+        for(unsigned i=0;i<59;++i)h.m.write(src+i,1,i*37+91);
+        h.m.write(out-4,4,0x10203040);h.m.write(out,4,0xaabbccdd);h.m.write(out+4,4,0xdeafbeef);
+        CHECK(h.m.covers(src,59)&&!h.m.data_prefix(src,59,false)&&h.m.valid_output(out,4));
+    };
+    const auto args=[](Harness& h,U channel,U addr,U n,U count){h.p.pc=0x1000;h.p.gpr[11]=403;h.p.gpr[3]=channel;h.p.gpr[4]=addr;h.p.gpr[5]=n;h.p.gpr[6]=count;};
+    const auto check=[&](Harness& h,U channel,U addr,U n,U count,bool accepted){
+        const auto before=std::array<U,3>{h.m.read(out-4,4),h.m.read(out,4),h.m.read(out+4,4)};
+        auto prior=h.proc.tty();const std::vector<TtyByte> saved(prior.begin(),prior.end());std::vector<std::uint8_t> source;
+        if(h.m.covers(addr,n)&&n<=h.proc.tty_capacity())for(unsigned i=0;i<n;++i)source.push_back(static_cast<std::uint8_t>(h.m.read(addr+i,1)));
+        args(h,channel,addr,n,count);auto regs=h.p.gpr;if(accepted)regs[3]=0;
+        CHECK(h.call().cpu.reason==(accepted?Stop::budget:Stop::model_limit)&&h.p.gpr==regs);
+        auto after=h.proc.tty();CHECK(after.size()==saved.size()+(accepted?n:0));
+        for(unsigned i=0;i<saved.size();++i)CHECK(after[i].channel==saved[i].channel&&after[i].value==saved[i].value);
+        if(accepted){CHECK(h.m.read(count,4)==n);for(unsigned i=0;i<n;++i)CHECK(after[saved.size()+i].channel==channel&&after[saved.size()+i].value==source[i]);}
+        else CHECK(h.m.read(out,4)==before[1]);
+        CHECK(h.m.read(out-4,4)==before[0]&&h.m.read(out+4,4)==before[2]);
+        for(unsigned i=0;i<source.size();++i)CHECK(h.m.read(addr+i,1)==source[i]);
+    };
+    {TtyHarness h(b);prepare(h);CHECK(!h.proc.enable_rsxtimestamp_mapped_tty_capture());check(h,1,src,59,out,true);
+      constexpr U end=base+size-5;for(unsigned i=0;i<5;++i)h.m.write(end+i,1,0x80+i);
+      check(h,1,end,5,out,true);check(h,1,end,0,out,true);CHECK(h.proc.tty().size()==64);
+      CHECK(!h.m.data_prefix(src,59,false)&&!h.m.data_prefix(src,59,true)&&!h.m.valid_output(src,4));
+      Memory dma(256*1024);std::uint32_t op=0;CHECK(!h.m.fetch32(src,op)&&!dma.copy_from(0,h.m,src,59)&&!h.m.copy_from(src,dma,0,59));
+    }
+    {TtyHarness h(b,false);prepare(h);check(h,1,src,59,out,false);}
+    for(U channel:std::array<U,2>{0,2}){TtyHarness h(b);prepare(h);check(h,channel,src,59,out,false);}
+    for(U count:std::array<U,4>{out+1,src,Memory::initial_tls_data,0x10000}){TtyHarness h(b);prepare(h);check(h,1,src,59,count,false);}
+    {TtyHarness h(b);prepare(h);check(h,1,base+size-5,6,out,false);}
+    {TtyHarness h(b);prepare(h);h.p.gpr[13]=0;check(h,1,src,59,out,false);}
+    {TtyHarness h(b);prepare(h);args(h,1,src,59,out);Ppu foreign=h.p;CHECK(h.proc.run(foreign,h.m,1).cpu.reason==Stop::model_limit&&h.proc.tty().empty());}
+    {TtyHarness h(b);prepare(h);args(h,1,src,59,out);Memory foreign(1u<<25);CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit&&h.proc.tty().empty());}
+    {TtyHarness h(b);prepare(h);const auto cap=h.proc.tty_capacity();CHECK(cap==16384);
+      for(unsigned i=0;i<cap;++i)h.m.write(src+i,1,i*131+17);
+      check(h,1,src,cap,out,true);check(h,1,src,1,out,false);CHECK(h.proc.tty().size()==cap);}
+    {TtyHarness h(b,true,true);prepare(h);
+      h.p.pc=0x1000;h.p.gpr[11]=801;h.p.gpr[3]=0x10000020;h.p.gpr[4]=0x441;h.p.gpr[5]=output;h.p.gpr[6]=0644;h.p.gpr[7]=h.p.gpr[8]=0;
+      CHECK(h.call().cpu.reason==Stop::budget&&!h.p.gpr[3]&&h.proc.ram_output()->live());
+      h.p.pc=0x1000;h.p.gpr[11]=803;h.p.gpr[3]=3;h.p.gpr[4]=src;h.p.gpr[5]=59;h.p.gpr[6]=out;auto regs=h.p.gpr;
+      const auto count_before=h.m.read(out,8);CHECK(h.call().cpu.reason==Stop::model_limit&&h.p.gpr==regs&&h.m.read(out,8)==count_before&&h.proc.ram_output()->bytes().empty()&&h.proc.tty().empty());}
+    std::cout<<"bounded owned mapped TTY capture cumulative direct checks="<<checks<<"\n";
+}
+void mapped_ramfs_direct(const std::vector<std::uint8_t>& b){
+    struct FileHarness:Harness{
+        explicit FileHarness(const std::vector<std::uint8_t>& bytes,bool enable=true)
+          :Harness(bytes,true,true,true,true,true,true,true,true,true,true,true,true,true,true,false,true,true,enable){}
+    };
+    {Lv2Process p;CHECK(!p.enable_rsxtimestamp_mapped_ramfs_append());}
+    constexpr U src=0x20000350,out=0xd01007c0;
+    const auto open=[&](Harness& h){
+        h.p.pc=0x1000;h.p.gpr[11]=801;h.p.gpr[3]=0x10000020;h.p.gpr[4]=0x441;h.p.gpr[5]=output;h.p.gpr[6]=0644;h.p.gpr[7]=h.p.gpr[8]=0;
+        CHECK(h.call().cpu.reason==Stop::budget&&!h.p.gpr[3]&&h.proc.ram_output()->live()&&h.m.read(output,4)==3);
+    };
+    const auto prepare=[&](Harness& h){
+        prepare_recursive(h);open(h);for(unsigned i=0;i<59;++i)h.m.write(src+i,1,i*37+91);
+        h.m.write(out-8,8,0x1020304050607080ull);h.m.write(out,8,0xaabbccddee924005ull);h.m.write(out+8,8,0xdeafbeef01020304ull);
+        CHECK(h.m.covers(src,59)&&!h.m.data_prefix(src,59,false)&&h.m.valid_output(out,8));
+    };
+    const auto args=[](Harness& h,U fd,U addr,U n,U count){h.p.pc=0x1000;h.p.gpr[11]=803;h.p.gpr[3]=fd;h.p.gpr[4]=addr;h.p.gpr[5]=n;h.p.gpr[6]=count;};
+    const auto check=[&](Harness& h,U fd,U addr,U n,U count,bool accepted){
+        const auto before=std::array<U,3>{h.m.read(out-8,8),h.m.read(out,8),h.m.read(out+8,8)};
+        const auto* file=h.proc.ram_output();CHECK(file);const std::vector<std::uint8_t> saved(file->bytes().begin(),file->bytes().end());
+        const auto writes=file->writes(),opens=file->opens(),closes=file->closes(),chmods=file->chmods(),fstats=file->fstats(),seeks=file->seeks();const auto mode=file->mode();
+        const bool live=file->live();const auto position=file->position();const auto tty=h.proc.tty();
+        std::vector<std::uint8_t> source;if(h.m.covers(addr,n)&&n<=RamOutput::capacity)for(unsigned i=0;i<n;++i)source.push_back(static_cast<std::uint8_t>(h.m.read(addr+i,1)));
+        args(h,fd,addr,n,count);auto regs=h.p.gpr;if(accepted)regs[3]=0;
+        CHECK(h.call().cpu.reason==(accepted?Stop::budget:Stop::model_limit)&&h.p.gpr==regs);
+        CHECK(file->bytes().size()==saved.size()+(accepted?n:0)&&std::equal(saved.begin(),saved.end(),file->bytes().begin()));
+        CHECK(file->writes()==writes+(accepted?1:0)&&file->opens()==opens&&file->closes()==closes&&file->chmods()==chmods&&file->fstats()==fstats&&file->seeks()==seeks&&file->mode()==mode&&file->live()==live&&h.proc.tty().size()==tty.size());
+        if(accepted){CHECK(h.m.read(count,8)==n);CHECK(std::equal(source.begin(),source.end(),file->bytes().begin()+static_cast<std::ptrdiff_t>(saved.size())));}
+        else CHECK(h.m.read(out,8)==before[1]&&file->position()==position);
+        CHECK(h.m.read(out-8,8)==before[0]&&h.m.read(out+8,8)==before[2]);
+        for(unsigned i=0;i<source.size();++i)CHECK(h.m.read(addr+i,1)==source[i]);
+    };
+    {FileHarness h(b);prepare(h);CHECK(!h.proc.enable_rsxtimestamp_mapped_ramfs_append());check(h,3,src,59,out,true);
+      constexpr U end=base+size-5;for(unsigned i=0;i<5;++i)h.m.write(end+i,1,0x80+i);
+      check(h,3,end,5,out,true);check(h,3,end,0,out,true);CHECK(h.proc.ram_output()->bytes().size()==64);
+      h.p.pc=0x1000;h.p.gpr[11]=804;h.p.gpr[3]=3;CHECK(h.call().cpu.reason==Stop::budget&&!h.p.gpr[3]&&!h.proc.ram_output()->live());open(h);
+      check(h,3,src,2,out,true);CHECK(h.proc.ram_output()->bytes().size()==66);
+      CHECK(!h.m.data_prefix(src,59,false)&&!h.m.data_prefix(src,59,true)&&!h.m.valid_output(src,4));
+      Memory dma(256*1024);std::uint32_t op=0;CHECK(!h.m.fetch32(src,op)&&!dma.copy_from(0,h.m,src,59)&&!h.m.copy_from(src,dma,0,59));
+    }
+    {FileHarness h(b,false);prepare(h);check(h,3,src,59,out,false);}
+    for(U fd:std::array<U,3>{0,1,4}){FileHarness h(b);prepare(h);check(h,fd,src,59,out,false);}
+    for(U count:std::array<U,4>{out+1,src,Memory::initial_tls_data,0x10000}){FileHarness h(b);prepare(h);check(h,3,src,59,count,false);}
+    {FileHarness h(b);prepare(h);check(h,3,base+size-5,6,out,false);}
+    {FileHarness h(b);prepare(h);h.p.gpr[13]=0;check(h,3,src,59,out,false);}
+    {FileHarness h(b);prepare(h);h.p.pc=0x1000;h.p.gpr[11]=804;h.p.gpr[3]=3;CHECK(h.call().cpu.reason==Stop::budget&&!h.p.gpr[3]&&!h.proc.ram_output()->live());check(h,3,src,59,out,false);}
+    {FileHarness h(b);prepare(h);args(h,3,src,59,out);Ppu foreign=h.p;CHECK(h.proc.run(foreign,h.m,1).cpu.reason==Stop::model_limit&&h.proc.ram_output()->bytes().empty());}
+    {FileHarness h(b);prepare(h);args(h,3,src,59,out);Memory foreign(1u<<25);CHECK(h.proc.run(h.p,foreign,1).cpu.reason==Stop::model_limit&&h.proc.ram_output()->bytes().empty());}
+    {FileHarness h(b);prepare(h);constexpr auto cap=RamOutput::capacity;CHECK(cap==size);
+      // Entire exact sole owned object; never expand the mapping or RAMFS quota.
+      for(unsigned i=0;i<cap;++i)h.m.write(base+i,1,i*131+17);
+      check(h,3,base,cap,out,true);check(h,3,src,1,out,false);CHECK(h.proc.ram_output()->bytes().size()==cap);}
+    std::cout<<"bounded owned mapped RAMFS append cumulative direct checks="<<checks<<"\n";
+}
+void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs){
     constexpr bool advance_chmod=true;
     constexpr bool advance=true;
     Memory m(1u<<25);auto e=load_elf(b,m,options);CHECK(e && e.tls);
@@ -406,18 +750,41 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     if(recursive)CHECK(proc.enable_mapped_lwmutex_recursive_lock());
     if(release)CHECK(proc.enable_mapped_lwmutex_recursive_unlock());
     if(stat)CHECK(proc.enable_rsxtimestamp_virtual_fstat());
+    if(seek)CHECK(proc.enable_rsxtimestamp_virtual_lseek());
+    if(final_unlock)CHECK(proc.enable_mapped_lwmutex_final_unlock());
+    if(tls_lock)CHECK(proc.enable_initial_tls_second_lwmutex_lock());
+    if(stdout_error)CHECK(proc.enable_rsxtimestamp_stdout_fstat_error());
+    if(tls_recursive)CHECK(proc.enable_initial_tls_owned_lwmutex_operations());
+    if(mapped_tty)CHECK(proc.enable_rsxtimestamp_mapped_tty_capture());
+    if(mapped_ramfs)CHECK(proc.enable_rsxtimestamp_mapped_ramfs_append());
     CHECK(proc.imports().bind(b,m,true).empty());
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
     p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
     CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;
     const std::array<std::string_view,1> args{"rsxtimestamp.elf"};CHECK(install_entry_arguments(p,m,args,{}));
     CHECK(proc.prepare_sparse_main_tls(p,m,e) && proc.tls_ready() && m.sparse_initial_tls_active() && p.gpr[13]==CellTls::tp);
-    U retired=0,reacquisitions=0,recursive_releases=0;Lv2Result r{};
+    U retired=0,reacquisitions=0,recursive_releases=0,final_releases=0,mapped_acquisitions=0,lwax_count=0,tls_reacquisitions=0,tty_writes=0,tls_releases=0,tls_acquisitions=0,tls_final_releases=0,file_writes=0;Lv2Result r{};bool prior_lwax_checkpoint=false;
     while(retired<100000){
         if(!advance_chmod && retired==4165){CHECK(p.pc==0x21474);break;}
         if(!advance && retired==4130){CHECK(p.pc==0x21348);break;}
         const auto* imp=proc.imports().at_trap(p.pc);std::uint32_t w=0;
         const bool syscall=!imp&&m.fetch32(p.pc,w)&&w==0x44000002;
+        if(stdout_error&&!lwax&&p.pc==0x2249c&&w==0x7d2a1aaa){
+            // Old natural unsupported boundary is now a checkpoint before the
+            // newly implemented architectural instruction, not a fake refusal.
+            CHECK(retired==6657);prior_lwax_checkpoint=true;break;
+        }
+        const bool observed_lwax=!imp&&(w>>26)==31&&((w>>1)&1023u)==341u;
+        std::array<U,32> lwax_regs{};U lwax_ea=0,lwax_word=0;unsigned lwax_rt=0;
+        auto lwax_old=p;
+        if(observed_lwax){
+            CHECK(lwax&&!(w&1));lwax_rt=(w>>21)&31u;const auto ra=(w>>16)&31u,rb=(w>>11)&31u;
+            lwax_ea=(ra?p.gpr[ra]:0)+p.gpr[rb];lwax_word=m.read(lwax_ea,4);lwax_regs=p.gpr;
+            lwax_regs[lwax_rt]=lwax_word|((lwax_word&0x80000000ull)?0xffffffff00000000ull:0ull);
+            if(!lwax_count)CHECK(retired==6657&&p.pc==0x2249c&&w==0x7d2a1aaa);
+            std::cout<<"NATURAL LWAX pc=0x"<<std::hex<<p.pc<<" EA=0x"<<lwax_ea<<" word=0x"<<lwax_word<<" RT=0x"<<lwax_regs[lwax_rt]<<std::dec<<" after="<<retired<<"\n";
+        }
+
         if(imp||syscall){
             std::cout<<"NATURAL "<<(imp?"import ":"syscall ");
             if(imp)std::cout<<imp->library<<":0x"<<std::hex<<imp->nid;else std::cout<<std::dec<<p.gpr[11]<<std::hex;
@@ -438,7 +805,7 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             const auto queues=proc.lwmutex_queues();
             const auto q=std::find_if(queues.begin(),queues.end(),[](const auto& entry){return entry.control==target;});
             CHECK(third&&(reacquisitions==0?retired==5000:reacquisitions==1?recursive&&retired==5114:stat)&&!p.gpr[4]&&q!=queues.end()&&q->attribute==0x12&&!q->name_be&&
-              m.read(target,8)==0x0000000100000000ull&&m.read(target+12,4)==reacquisitions-recursive_releases&&m.read(target+8,4)==q->attribute&&
+              (m.read(target,8)==0x0000000100000000ull||(mapped_tty&&m.read(target,8)==0xffffffff00000000ull))&&m.read(target+12,4)==reacquisitions-recursive_releases&&m.read(target+8,4)==q->attribute&&
               m.read(target+16,4)==q->id);
             for(unsigned i=0;i<3;++i)later_words[i]=m.read(target+8*i,8);
             std::cout<<"MAPPED subsequent lock owner=0x"<<std::hex<<m.read(target,4)<<" waiters=0x"<<m.read(target+4,4)
@@ -450,7 +817,26 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             CHECK(recursive&&(!recursive_releases?retired==5225:release)&&reacquisitions>=2&&m.read(target,8)==0x100000000ull&&m.read(target+12,4)==reacquisitions-recursive_releases);
             for(unsigned i=0;i<3;++i)unlock_words[i]=m.read(target+8*i,8);
         }
-        const bool observed_stat=syscall&&p.gpr[11]==809;
+        const bool observed_mapped_tty=syscall&&p.gpr[11]==403&&p.gpr[4]>=0x20000000;
+        U tty_before=0,tty_out=0,tty_src=0;std::size_t old_tty_size=0;std::array<U,32> tty_regs{};std::vector<std::uint8_t> tty_source;
+        if(observed_mapped_tty){
+            CHECK(tls_recursive&&p.gpr[3]==1&&p.gpr[5]>0&&p.gpr[5]<=proc.tty_capacity()&&m.covers(p.gpr[4],p.gpr[5])&&
+              !m.data_prefix(p.gpr[4],p.gpr[5],false)&&m.valid_output(p.gpr[6],4));
+            if(!tty_writes)CHECK(retired==8402&&p.gpr[4]==0x20000760&&p.gpr[5]==59&&p.gpr[6]==0xd00fff70);
+            tty_src=p.gpr[4];tty_out=p.gpr[6];tty_before=m.read(tty_out,4);tty_regs=p.gpr;old_tty_size=proc.tty().size();
+            tty_source.resize(static_cast<std::size_t>(p.gpr[5]));
+            for(unsigned i=0;i<tty_source.size();++i)tty_source[i]=static_cast<std::uint8_t>(m.read(tty_src+i,1));
+        }
+        const bool observed_mapped_file_write=syscall&&p.gpr[11]==803&&p.gpr[4]>=0x20000000;
+        U file_count_before=0;std::array<U,32> file_regs{};std::vector<std::uint8_t> file_source;
+        if(observed_mapped_file_write){
+            CHECK(mapped_tty&&retired==10584&&p.gpr[3]==3&&p.gpr[4]==0x20000350&&p.gpr[5]==59&&p.gpr[6]==0xd01007c0&&
+                m.covers(p.gpr[4],p.gpr[5])&&!m.data_prefix(p.gpr[4],p.gpr[5],false)&&m.valid_output(p.gpr[6],8));
+            file_count_before=m.read(p.gpr[6],8);file_regs=p.gpr;file_source.resize(static_cast<std::size_t>(p.gpr[5]));
+            for(unsigned i=0;i<file_source.size();++i)file_source[i]=static_cast<std::uint8_t>(m.read(p.gpr[4]+i,1));
+        }
+        const bool observed_stat=syscall&&p.gpr[11]==809&&p.gpr[3]==3;
+        const bool observed_standard_stat=syscall&&p.gpr[11]==809&&p.gpr[3]<3;
         std::array<U,15> stat_before{};std::array<U,32> stat_regs{};U before_fstats=0;
         if(observed_stat){
             CHECK(release&&retired==5319&&p.gpr[3]==3&&p.gpr[4]==stat_out&&proc.ram_output()&&proc.ram_output()->live()&&
@@ -458,6 +844,38 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             CHECK(m.data_prefix(stat_out,52,true)==52&&stat_out>=m.main_stack_begin()&&stat_out+52<=Memory::stack_end);
             for(unsigned i=0;i<15;++i)stat_before[i]=m.read(stat_out-4+4*i,4);
             stat_regs=p.gpr;before_fstats=proc.ram_output()->fstats();
+        }
+        constexpr U standard_stat_out=0xd01000e0;
+        std::array<U,15> standard_before{};std::array<U,32> standard_regs{};U before_standard_fstats=0;
+        if(observed_standard_stat){
+            CHECK(tls_lock&&retired==6628&&p.gpr[3]==1&&p.gpr[4]==standard_stat_out&&proc.ram_output()&&
+                proc.ram_output()->live()&&m.data_prefix(standard_stat_out,52,true)==52);
+            for(unsigned i=0;i<15;++i)standard_before[i]=m.read(standard_stat_out-4+4*i,4);
+            standard_regs=p.gpr;before_standard_fstats=proc.ram_output()->fstats();
+        }
+        constexpr std::array<U,4> tls_controls{tls_target,tls_second,tls_third,target};
+        const auto control_it=std::find(tls_controls.begin(),tls_controls.begin()+3,target_before);
+        const bool actual_tls_op=imp&&(imp->nid==lock_nid||imp->nid==unlock_nid)&&control_it!=tls_controls.begin()+3;
+        const bool actual_tls_unlock=actual_tls_op&&imp->nid==unlock_nid;
+        const auto tls_index=static_cast<unsigned>(control_it-tls_controls.begin());
+        std::array<U,20> tls_lock_before{};std::array<U,32> tls_lock_regs{};U tls_owner=0,tls_depth=0;
+        if(actual_tls_op){
+            const auto queues=proc.lwmutex_queues();const auto q=std::find_if(queues.begin(),queues.end(),[&](const auto& entry){return entry.control==target_before;});
+            tls_owner=m.read(target_before,4);tls_depth=m.read(target_before+12,4);
+            CHECK(final_unlock&&q!=queues.end()&&q->attribute==0x12&&!q->name_be&&m.owned_initial_tls_range(target_before,24)&&
+                !m.read(target_before+4,4)&&m.read(target_before+8,4)==q->attribute&&m.read(target_before+16,4)==q->id&&
+                (actual_tls_unlock||!p.gpr[4])&&(tls_owner==1||(tls_owner==0xffffffffu&&!tls_depth)));
+            for(unsigned k=0;k<tls_controls.size();++k)for(unsigned j=0;j<5;++j)tls_lock_before[k*5+j]=m.read(tls_controls[k]-8+8*j,8);
+            tls_lock_regs=p.gpr;
+        }
+        const bool observed_seek=syscall&&p.gpr[11]==818;
+        std::array<U,3> seek_before{};std::array<U,32> seek_regs{};U before_seeks=0,before_position=0;
+        if(observed_seek){
+            CHECK(stat&&(retired==6027||mapped_tty)&&p.gpr[3]==3&&!p.gpr[4]&&p.gpr[5]==2&&p.gpr[6]==seek_out&&proc.ram_output()&&
+                proc.ram_output()->live()&&proc.ram_output()->bytes().empty());
+            CHECK(m.data_prefix(seek_out,8,true)==8&&m.valid_output(seek_out,8)&&seek_out>=m.main_stack_begin()&&seek_out+8<=Memory::stack_end);
+            for(unsigned i=0;i<3;++i)seek_before[i]=m.read(seek_out-8+8*i,8);
+            seek_regs=p.gpr;before_seeks=proc.ram_output()->seeks();before_position=proc.ram_output()->position();
         }
         U lock_attributes=0,lock_id_pad=0;
         if(mapped_first_actual_lock){
@@ -470,6 +888,11 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         const bool mcrf_actual=p.pc==0x21348;
         const auto cr_before=p.cr,xer_before=p.xer;
         r=proc.run(p,m,1);retired+=r.cpu.retired;
+        if(observed_lwax){
+            CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==lwax_regs&&m.read(lwax_ea,4)==lwax_word&&
+                p.pc==lwax_old.pc+4&&p.cr==lwax_old.cr&&p.xer==lwax_old.xer&&p.lr==lwax_old.lr&&p.ctr==lwax_old.ctr&&p.fpr==lwax_old.fpr&&p.vr==lwax_old.vr&&p.vscr==lwax_old.vscr&&p.fpscr==lwax_old.fpscr);
+            ++lwax_count;
+        }
         if(mcrf_actual){
             CHECK(advance && w==0x4e000000 && p.pc==0x2134c &&
                 r.cpu.reason==Stop::budget && r.cpu.retired==1 && p.xer==xer_before &&
@@ -541,10 +964,10 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         }
         if(mapped_later_actual_lock){
             if(recursive){
-                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&!p.gpr[3]&&!p.gpr[4]&&
-                    proc.lwmutex_queues().size()==queue_count && m.read(target,8)==later_words[0]&&
-                    m.read(target+8,8)==later_words[1]+1 && m.read(target+16,8)==later_words[2]);
-                ++reacquisitions;
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&!p.gpr[3]&&!p.gpr[4]&&proc.lwmutex_queues().size()==queue_count&&m.read(target+16,8)==later_words[2]);
+                if(later_words[0]==0xffffffff00000000ull){
+                    CHECK(mapped_tty&&m.read(target,8)==0x100000000ull&&m.read(target+8,8)==later_words[1]);++mapped_acquisitions;
+                }else{CHECK(m.read(target,8)==later_words[0]&&m.read(target+8,8)==later_words[1]+1);++reacquisitions;}
             }else{
                 CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr[3]==target&&!p.gpr[4]&&
                      proc.lwmutex_queues().size()==queue_count);
@@ -563,11 +986,65 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
                 for(unsigned i=0;i<15;++i)CHECK(m.read(stat_out-4+4*i,4)==stat_before[i]);
             }
         }
+        if(observed_mapped_tty){
+            if(mapped_tty){
+                tty_regs[3]=0;CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==tty_regs&&m.read(tty_out,4)==tty_source.size()&&proc.tty().size()==old_tty_size+tty_source.size());
+                for(unsigned i=0;i<tty_source.size();++i)CHECK(proc.tty()[old_tty_size+i].channel==1&&proc.tty()[old_tty_size+i].value==tty_source[i]);
+                ++tty_writes;
+            }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==tty_regs&&m.read(tty_out,4)==tty_before&&proc.tty().empty());
+            for(unsigned i=0;i<tty_source.size();++i)CHECK(m.read(tty_src+i,1)==tty_source[i]);
+        }
+        if(observed_mapped_file_write){
+            if(mapped_ramfs){
+                file_regs[3]=0;CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==file_regs&&m.read(p.gpr[6],8)==file_source.size()&&
+                  proc.ram_output()->live()&&proc.ram_output()->bytes().size()==file_source.size()&&proc.ram_output()->writes()==1&&proc.ram_output()->position()==file_source.size());
+                CHECK(std::equal(file_source.begin(),file_source.end(),proc.ram_output()->bytes().begin(),proc.ram_output()->bytes().end()));++file_writes;
+            }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==file_regs&&m.read(p.gpr[6],8)==file_count_before&&
+                proc.ram_output()->live()&&proc.ram_output()->bytes().empty()&&!proc.ram_output()->writes());
+            for(unsigned i=0;i<file_source.size();++i)CHECK(m.read(p.gpr[4]+i,1)==file_source[i]);
+        }
+        if(observed_standard_stat){
+            if(stdout_error){
+                standard_regs[3]=0xffffffff8001002aull;
+                CHECK(r.cpu.reason==Stop::budget && r.cpu.retired==1 && p.gpr==standard_regs && proc.stdout_fstat_errors()==1);
+            }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==standard_regs&&!proc.stdout_fstat_errors());
+            CHECK(proc.ram_output()->fstats()==before_standard_fstats);
+            for(unsigned i=0;i<15;++i)CHECK(m.read(standard_stat_out-4+4*i,4)==standard_before[i]);
+        }
+        if(actual_tls_op){
+            if(tls_recursive||(tls_lock&&!actual_tls_unlock&&target_before==tls_second&&tls_owner==0xffffffffu)){
+                tls_lock_regs[3]=0;const auto i=tls_index*5;
+                if(actual_tls_unlock){
+                    CHECK(tls_owner==1);
+                    if(tls_depth){tls_lock_before[i+2]-=1;++tls_releases;}
+                    else {tls_lock_before[i+1]=0xffffffff00000000ull;++tls_final_releases;}
+                }else if(tls_owner==0xffffffffu){tls_lock_before[i+1]=0x100000000ull;++tls_acquisitions;}
+                else if(tls_depth==UINT32_MAX)tls_lock_regs[3]=0xffffffff80010011ull;
+                else {tls_lock_before[i+2]+=1;++tls_reacquisitions;}
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==tls_lock_regs&&proc.lwmutex_queues().size()==queue_count);
+            }else CHECK(r.cpu.reason==(lwax?Stop::model_limit:Stop::memory)&&r.cpu.retired==1&&p.gpr==tls_lock_regs&&proc.lwmutex_queues().size()==queue_count);
+            for(unsigned k=0;k<tls_controls.size();++k)for(unsigned j=0;j<5;++j)CHECK(m.read(tls_controls[k]-8+8*j,8)==tls_lock_before[k*5+j]);
+        }
+        if(observed_seek){
+            if(seek){
+                seek_regs[3]=0;CHECK(r.cpu.reason==Stop::budget && r.cpu.retired==1&&p.gpr==seek_regs&&proc.ram_output()->seeks()==before_seeks+1);
+                CHECK(m.read(seek_out,8)==0&&m.read(seek_out-8,8)==seek_before.front()&&m.read(seek_out+8,8)==seek_before.back()&&
+                    proc.ram_output()->position()==0&&proc.ram_output()->live()&&proc.ram_output()->opens()==1&&proc.ram_output()->chmods()==1&&
+                    proc.ram_output()->fstats()==1&&proc.ram_output()->bytes().empty()&&proc.ram_output()->mode()==0644);
+            }else{
+                CHECK(r.cpu.reason==Stop::unhandled_syscall&&p.gpr==seek_regs&&proc.ram_output()->seeks()==before_seeks&&proc.ram_output()->position()==before_position);
+                for(unsigned i=0;i<3;++i)CHECK(m.read(seek_out-8+8*i,8)==seek_before[i]);
+            }
+        }
         if(mapped_unlock){
             if(release&&recursive_releases<reacquisitions){
                 CHECK(r.cpu.reason==Stop::budget && r.cpu.retired==1 && !p.gpr[3] && proc.lwmutex_queues().size()==queue_count &&
                     m.read(target,8)==unlock_words[0]&&m.read(target+8,8)==unlock_words[1]-1&&m.read(target+16,8)==unlock_words[2]);
                 ++recursive_releases;
+            }else if(final_unlock){
+                CHECK(r.cpu.reason==Stop::budget && r.cpu.retired==1 && !p.gpr[3] && proc.lwmutex_queues().size()==queue_count &&
+                    m.read(target,8)==0xffffffff00000000ull&&m.read(target+8,8)==unlock_words[1]&&m.read(target+16,8)==unlock_words[2]);
+                ++final_releases;
             }else{
                 CHECK(r.cpu.reason==(release?Stop::model_limit:Stop::memory)&&r.cpu.retired==1&&p.gpr[3]==target&&proc.lwmutex_queues().size()==queue_count);
                 for(unsigned i=0;i<3;++i)CHECK(m.read(target+8*i,8)==unlock_words[i]);
@@ -610,16 +1087,64 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
           r.cpu.opcode==0x44000002&&p.gpr[11]==809&&p.gpr[3]==3&&p.gpr[4]==0xd0100700&&reacquisitions==2&&recursive_releases==1&&
           m.read(target,8)==0x100000000ull&&m.read(target+8,4)==0x12&&m.read(target+12,4)==1);
     }
-    if(stat){
+    if(stat&&!seek){
         CHECK(retired==6028&&proc.import_calls()==46&&r.cpu.reason==Stop::unhandled_syscall&&r.cpu.pc==0x21150&&
             r.cpu.opcode==0x44000002&&p.gpr[11]==818&&p.gpr[3]==3&&!p.gpr[4]&&p.gpr[5]==2&&p.gpr[6]==0xd01007c0&&
             reacquisitions==3&&recursive_releases==2&&m.read(target+12,4)==1&&proc.ram_output()->fstats()==1);
     }
+    if(final_unlock&&!tls_lock){
+        CHECK(retired==6494&&proc.import_calls()==49&&r.cpu.reason==Stop::memory&&r.cpu.pc==0x1ff0ea8&&
+            r.cpu.opcode==0x44000002&&r.cpu.detail==lock_nid&&p.gpr[3]==tls_second&&!p.gpr[4]&&
+            reacquisitions==3&&recursive_releases==3&&final_releases==1&&m.read(target,8)==0xffffffff00000000ull&&
+            m.read(target+8,4)==0x12&&!m.read(target+12,4)&&m.read(tls_second,8)==0xffffffff00000000ull&&
+            m.read(tls_second+8,4)==0x12&&!m.read(tls_second+12,4));
+    }
+    if(tls_lock&&!stdout_error){
+        CHECK(retired==6629&&proc.import_calls()==49&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x216a4&&r.cpu.opcode==0x44000002&&
+          p.gpr[11]==809&&p.gpr[3]==1&&p.gpr[4]==0xd01000e0&&final_releases==1&&m.read(target,8)==0xffffffff00000000ull&&
+          m.read(tls_second,8)==0x100000000ull&&m.read(tls_second+8,4)==0x12&&!m.read(tls_second+12,4)&&proc.ram_output()->fstats()==1);
+    }
+    if(stdout_error&&!lwax){
+        CHECK(prior_lwax_checkpoint&&retired==6657&&proc.import_calls()==49&&r.cpu.reason==Stop::budget&&p.pc==0x2249c&&
+          m.read(p.pc,4)==0x7d2a1aaa&&p.gpr[4]==0xffffffff8001002aull&&proc.stdout_fstat_errors()==1&&
+          m.read(tls_second,8)==0x100000000ull&&proc.ram_output()->fstats()==1);
+    }
+    if(lwax&&!tls_recursive){
+        CHECK(retired==8284&&proc.import_calls()==52&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1ff0ea8&&
+          r.cpu.opcode==0x44000002&&r.cpu.detail==lock_nid&&p.gpr[3]==tls_second&&!p.gpr[4]&&lwax_count==2&&
+          m.read(tls_second,8)==0x100000000ull&&m.read(tls_second+8,4)==0x12&&!m.read(tls_second+12,4));
+    }
+    if(tls_recursive&&!mapped_tty){
+        CHECK(retired==8403&&proc.import_calls()==52&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x215ec&&r.cpu.opcode==0x44000002&&
+          p.gpr[11]==403&&p.gpr[3]==1&&p.gpr[4]==0x20000760&&p.gpr[5]==59&&p.gpr[6]==0xd00fff70&&
+          tls_reacquisitions==1&&m.read(tls_second,8)==0x100000000ull&&m.read(tls_second+12,4)==1&&proc.tty().empty());
+    }
+    if(mapped_tty&&!mapped_ramfs){
+        CHECK(retired==10585&&proc.import_calls()==59&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x215b0&&r.cpu.opcode==0x44000002&&
+            p.gpr[11]==803&&p.gpr[3]==3&&p.gpr[4]==0x20000350&&p.gpr[5]==59&&p.gpr[6]==0xd01007c0&&tty_writes==1&&proc.tty().size()==59&&
+            mapped_acquisitions==2&&tls_acquisitions==2&&tls_reacquisitions==1&&tls_releases==1&&tls_final_releases==2&&proc.ram_output()->bytes().empty());
+        constexpr char hex[]="0123456789abcdef";std::cout<<"NATURAL private TTY capture hex=";
+        for(const auto& byte:proc.tty()){CHECK(byte.channel==1);std::cout<<hex[byte.value>>4]<<hex[byte.value&15];}std::cout<<"\n";
+    }
+    if(mapped_ramfs){
+        CHECK(retired==10742&&proc.import_calls()==61&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0758&&r.cpu.opcode==0x44000002&&
+            r.cpu.detail==0x1cf98800&&p.gpr[3]==7&&tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+        for(unsigned i=0;i<59;++i)CHECK(proc.tty()[i].channel==1&&proc.tty()[i].value==proc.ram_output()->bytes()[i]);
+        constexpr char hex[]="0123456789abcdef";std::cout<<"NATURAL private stdout and RAMFS log identical hex=";
+        for(const auto byte:proc.ram_output()->bytes())std::cout<<hex[byte>>4]<<hex[byte&15];
+        std::cout<<"\n";
+    }
     CHECK(m.read(tls_target,8)==0xffffffff00000000ull&&m.read(tls_target+8,4)==0x12&&
        !m.read(tls_target+12,4)&&!m.data_prefix(tls_target,24,false)&&!m.data_prefix(tls_target,24,true));
-    CHECK(proc.ram_output()&&proc.ram_output()->exists()&&proc.ram_output()->chmods()==1&&proc.ram_output()->live()&&proc.ram_output()->bytes().empty());
+    CHECK(proc.ram_output()&&proc.ram_output()->exists()&&proc.ram_output()->chmods()==1&&proc.ram_output()->live()&&(mapped_ramfs||proc.ram_output()->bytes().empty()));
     std::cout<<"NATURAL ramfs opens="<<proc.ram_output()->opens()<<" chmods="<<proc.ram_output()->chmods()
         <<" mode="<<std::oct<<proc.ram_output()->mode()<<std::dec<<" bytes="<<proc.ram_output()->bytes().size()<<"\n";
+    if(seek&&!final_unlock){
+        CHECK(retired==6268&&proc.import_calls()==48&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1ff0ec8&&
+            r.cpu.opcode==0x44000002&&r.cpu.detail==unlock_nid&&p.gpr[3]==target&&p.gpr[4]==target&&
+            reacquisitions==3&&recursive_releases==3&&m.read(target,4)==1&&!m.read(target+12,4)&&
+            proc.ram_output()->seeks()==1&&proc.ram_output()->position()==0);
+    }
     const auto queues=proc.lwmutex_queues();
     CHECK(std::count_if(queues.begin(),queues.end(),[](const auto& q){return q.control==target;})==1);
     CHECK(std::count_if(queues.begin(),queues.end(),[](const auto& q){return q.control==tls_second;})==(second?1:0));
@@ -627,17 +1152,23 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     CHECK(!m.data_prefix(target,24,false)&&!m.data_prefix(target,24,true));
     CHECK(!m.mmapper_backing_zeroed() && m.user_memory_size().available==31*size);
     CHECK(proc.mmapper_memory_object() && m.mmapper_mapped() && !proc.gcm_first_segment() && !proc.rsx_fifo_stats().publishes);
-    std::cout<<(advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
+    std::cout<<(prior_lwax_checkpoint?"PRIOR checkpoint-before-LWAX=":advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
         <<" retired="<<retired<<" imports="<<proc.import_calls()<<" initialized="<<proc.sparse_spinlock_initializations()
         <<" acquired="<<proc.sparse_spinlock_locks()<<" released="<<proc.sparse_spinlock_unlocks()<<" GCMcontext="<<bool(proc.gcm_first_segment())<<" accepted_publications="<<proc.rsx_fifo_stats().publishes<<"\n";
     std::cout<<"public mmapper mapping checks="<<checks<<" no game or physical render claim\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc==2 || (argc==3 && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat")));
-    auto b=file(argv[1]);direct(b);const bool second=argc==3,stat=second&&std::string_view(argv[2])=="--fstat",release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
+    CHECK(argc==2 || (argc==3 && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs")));
+    auto b=file(argv[1]);direct(b);const bool second=argc==3,mapped_ramfs=second&&std::string_view(argv[2])=="--mapped-ramfs",mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
     if(second)second_direct(b);
     if(third)third_direct(b);
-    if(recursive)recursive_direct(b,release);
+    if(recursive)recursive_direct(b,release,final_unlock);
     if(stat)fstat_direct();
-    actual(b,second,third,recursive,release,stat);
+    if(seek)lseek_direct();
+    if(tls_lock)tls_second_lock_direct(b);
+    if(stdout_error)stdout_fstat_error_direct(b);
+    if(tls_recursive)tls_owned_operations_direct(b);
+    if(mapped_tty)mapped_tty_direct(b);
+    if(mapped_ramfs)mapped_ramfs_direct(b);
+    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs);
 }

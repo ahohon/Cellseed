@@ -336,7 +336,18 @@ Stop Lv2Process::change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept {
         m.mmapper_mapped() && obj==Memory::mmapper_map_base+0xe0 && m.covers(obj,24);
     const bool mapped_lock=mapped_control && mapped_lwmutex_lock_enabled_ && operation==PrxKind::lwmutex_lock;
     const bool mapped_recursive_unlock=mapped_control && mapped_lwmutex_recursive_unlock_enabled_ && operation==PrxKind::lwmutex_unlock;
-    if ((obj&7) || (!mapped_lock && !mapped_recursive_unlock && (m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)))
+    constexpr auto initial_tls_first_control=Memory::initial_tls_data+0x5d8;
+    constexpr auto initial_tls_second_control=Memory::initial_tls_data+0x698;
+    constexpr auto initial_tls_third_control=Memory::initial_tls_data+0x758;
+    const bool owned_tls_control=main_cpu_==&p && main_memory_==&m && !thread_pair_ && tls_ready_ && p.gpr[13]==Memory::initial_tls_tp &&
+        m.owned_initial_tls_range(obj,24) && m.covers(obj,24);
+    const bool tls_second_lock=tls_second_lwmutex_lock_enabled_ && operation==PrxKind::lwmutex_lock &&
+        obj==initial_tls_second_control && owned_tls_control;
+    const bool tls_owned_operation=tls_owned_lwmutex_operations_enabled_ &&
+        (operation==PrxKind::lwmutex_lock || operation==PrxKind::lwmutex_unlock) && owned_tls_control &&
+        (obj==initial_tls_first_control || obj==initial_tls_second_control || obj==initial_tls_third_control);
+    if ((obj&7) || (!mapped_lock && !mapped_recursive_unlock && !tls_second_lock && !tls_owned_operation &&
+        (m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)))
         return Stop::memory;
     if (main_cpu_!=&p) return Stop::model_limit;
     const auto queues=lwmutex_queues();
@@ -358,10 +369,23 @@ Stop Lv2Process::change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept {
         const bool reacquire=mapped_lwmutex_recursive_lock_enabled_ && p.gpr[13]==Memory::initial_tls_tp &&
             m.read(obj,4)==main_thread_id && !m.read(obj+4,4) &&
             owned_tls_queue(0x5d8) && owned_tls_queue(0x698) && owned_tls_queue(0x758);
-        // This profile admits only a positive counted recursive release.
-        // Final (depth-zero) release and all other mapped operations remain denied.
-        if(mapped_recursive_unlock){if(!reacquire || !m.read(obj+12,4))return Stop::model_limit;}
+        // Counted release and final release are distinct opt-ins. The latter
+        // only permits the same validated sole owner at depth zero with no
+        // waiters; the ordinary handler below changes the owner to free.
+        if(mapped_recursive_unlock){
+            if(!reacquire || (!m.read(obj+12,4) && !mapped_lwmutex_final_unlock_enabled_))return Stop::model_limit;
+        }
         else if(!free && !reacquire)return Stop::model_limit;
+    }
+    // Exact three created initial TLS controls, each with its own real queue,
+    // owned span and matching control fields. Under the new opt-in only, the
+    // normal single-owner handler may lock or unlock a valid recursive control.
+    if(tls_second_lock || tls_owned_operation){
+        if((operation==PrxKind::lwmutex_lock && p.gpr[4]) || q==queues.end() || q->attribute!=0x12 || q->name_be)return Stop::model_limit;
+        const bool free=m.read(obj,8)==0xffffffff00000000ull && !m.read(obj+12,4);
+        const bool same_owner=tls_owned_operation && m.read(obj,4)==main_thread_id && !m.read(obj+4,4);
+        if(operation==PrxKind::lwmutex_unlock){if(!same_owner)return Stop::model_limit;}
+        else if(!free && !same_owner)return Stop::model_limit;
     }
     if (q==queues.end()) {
         // The dead marker reports an error without looking up/releasing any ID.
@@ -2523,7 +2547,17 @@ Stop Lv2Process::pair_flag_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory& mem,
 Stop Lv2Process::capture_tty(Ppu& p,Memory& memory) noexcept {
     const auto channel=p.gpr[3],src=p.gpr[4],n=p.gpr[5],out=p.gpr[6];
     if(channel>15 || n>UINT32_MAX){p.gpr[3]=signed_result(invalid);return Stop::running;}
-    if(!memory.valid_output(out,4) || (n && memory.data_prefix(src,n,false)!=n)){
+    // One explicit access route for the owned, CPU-readable mapped object into
+    // the process-private TTY byte capture only. No generic HLE output/span,
+    // terminal, native filesystem or other external destination gains access.
+    const bool mapped_input=tls_owned_lwmutex_operations_enabled_ && memory.mmapper_mapped() && n &&
+        src>=Memory::mmapper_map_base && src-Memory::mmapper_map_base<memory.mmapper_backing_size();
+    const bool mapped_admitted=mapped_input && mapped_tty_capture_enabled_ && main_cpu_==&p && main_memory_==&memory &&
+        !thread_pair_ && tls_ready_ && p.gpr[13]==Memory::initial_tls_tp && mmapper_memory_object_ &&
+        channel==1 && n<=memory.mmapper_backing_size()-(src-Memory::mmapper_map_base) && memory.covers(src,n) &&
+        out>=memory.main_stack_begin() && out<=Memory::stack_end-4 && memory.valid_output(out,4) && memory.data_prefix(out,4,true)==4;
+    if(mapped_input && !mapped_admitted)return Stop::model_limit;
+    if(!memory.valid_output(out,4) || (n && !mapped_admitted && memory.data_prefix(src,n,false)!=n)){
         p.gpr[3]=signed_result(bad_ptr);return Stop::running;
     }
     if(n>tty_capacity()-tty_size_)return Stop::model_limit;
@@ -3463,13 +3497,42 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             break;
         }
-        case 801: case 803: case 804: case 809: case 834: {
+        case 801: case 803: case 804: case 809: case 818: case 834: {
             auto stop=Stop::unhandled_syscall;
             if(ram_output_){
                 const bool admitted=main_cpu_==&ppu && main_memory_==&memory &&
                     (!rsxtimestamp_ram_output_enabled_ || (!thread_pair_ && tls_ready_ &&
                       mmapper_memory_object_ && memory.mmapper_mapped()));
-                stop=admitted ? ram_output_->syscall(number,ppu,memory,clock_us_) : Stop::model_limit;
+                // Descriptor 0..2 are not private log descriptors. Once this
+                // startup profile reaches a standard-stream stat, refuse it
+                // before the private file handler could invent CELL_EBADF for
+                // an unmodeled standard stream. No terminal metadata yet.
+                const bool standard_stat=tls_second_lwmutex_lock_enabled_ && number==809 && ppu.gpr[3]<3;
+                if(admitted && standard_stat && stdout_fstat_error_enabled_ && ppu.gpr[3]==1 &&
+                    ppu.gpr[4]==0xd01000e0 && ppu.gpr[4]>=memory.main_stack_begin() &&
+                    ppu.gpr[4]<=Memory::stack_end-52 && memory.data_prefix(ppu.gpr[4],52,true)==52){
+                    // The pinned libc writes stdout via a TTY channel, distinct
+                    // from regular FS descriptor IDs (start at 3 in the reference
+                    // implementation). Raw filesystem fstat on 1 therefore fails
+                    // lookup before touching the supplied stat object. No invented
+                    // successful TTY fstat or native filesystem operation.
+                    ppu.gpr[3]=signed_result(0x8001002au);++stdout_fstat_errors_;stop=Stop::running;
+                }else {
+                    // The newly admitted mapped TTY read does not grant mapped
+                    // reads to another sink. A real mapped file write remains
+                    // an explicit model boundary, not a fictional bad pointer.
+                    const bool mapped_file_write=mapped_tty_capture_enabled_ && number==803 && memory.mmapper_mapped() &&
+                        ppu.gpr[5] && ppu.gpr[4]>=Memory::mmapper_map_base &&
+                        ppu.gpr[4]-Memory::mmapper_map_base<memory.mmapper_backing_size();
+                    const bool mapped_append=mapped_file_write && mapped_ramfs_append_enabled_ && admitted &&
+                        !thread_pair_ && tls_ready_ && ppu.gpr[13]==Memory::initial_tls_tp && mmapper_memory_object_ &&
+                        ppu.gpr[3]==3 && ram_output_->live() &&
+                        ppu.gpr[5]<=memory.mmapper_backing_size()-(ppu.gpr[4]-Memory::mmapper_map_base) && memory.covers(ppu.gpr[4],ppu.gpr[5]) &&
+                        ppu.gpr[6]>=memory.main_stack_begin() && ppu.gpr[6]<=Memory::stack_end-8 &&
+                        memory.valid_output(ppu.gpr[6],8) && memory.data_prefix(ppu.gpr[6],8,true)==8;
+                    stop=admitted && !standard_stat && (!mapped_file_write || mapped_append) ?
+                        ram_output_->syscall(number,ppu,memory,clock_us_,mapped_append) : Stop::model_limit;
+                }
             }
             if(stop!=Stop::running){
                 trap.reason=stop;terminal_=Lv2Result{trap,number};return *terminal_;

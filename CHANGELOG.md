@@ -2,6 +2,14 @@
 
 ## 0.61
 
+### Boot checkpoint (0.95–0.102, unchanged project version)
+
+- Add bounded private virtual seek, mapped final unlock, second initial TLS mutex lock, explicit stdout fstat error, architectural LWAX, bounded owned TLS/mapped mutex operations, mapped TTY and private mapped RAMFS append.
+- Original unchanged public rsxtimestamp reaches 10,742 instructions / 61 imports, writes exactly 59 identical stdout and private RAMFS bytes, and stops at unresolved `ioPadInit` NID `0x1cf98800`. No pad, GCM or frame success is asserted. Historical controls remain explicit, with the older unsupported LWAX boundary now a pre-instruction checkpoint.
+- Add exact-output LWAX QA registration (776 total registered), without a new Windows build or release. See [boot checkpoint validation](docs/BOOT-CHECKPOINT-061.md).
+
+### Initial 0.61 release
+
 - Integrate SPU ORX, NAND, EQV, ANDHI and ORHI checkpoints and their exact independent tests. Merged replay of latest original ALU: 55,293 records / 3,491,880 bytes, both reference streams exact; next opcode `0x45404102` remains unsupported.
 - Integrate the second and third initial TLS mutex, recursive mapped lightweight-mutex lock and unlock, and virtual file metadata checkpoints. Merged replay of latest original rsxtimestamp: 6,028 instructions / 46 imports, raw 818 remains unsupported; no GCM context or publications.
 - Add image-only compact/sparse CELL_LV2 validation and explicitly pinned versioned sparse startup diagnostic, preserving the original 0.82 observer stop. No decryption, arbitrary SELF execution or game support.

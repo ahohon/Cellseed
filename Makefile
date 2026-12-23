@@ -2338,3 +2338,50 @@ test-public-psl1ght-mapped-recursive-lwmutex-unlock: $(BUILD)/psl1ght_initial_tl
 test-public-psl1ght-rsxtimestamp-fstat: $(BUILD)/psl1ght_initial_tls_lwmutex
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
 	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --fstat
+
+.PHONY: test-public-psl1ght-rsxtimestamp-lseek
+test-public-psl1ght-rsxtimestamp-lseek: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --lseek
+
+.PHONY: test-public-psl1ght-mapped-final-lwmutex-unlock
+test-public-psl1ght-mapped-final-lwmutex-unlock: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --final-unlock
+
+.PHONY: test-public-psl1ght-second-initial-tls-lwmutex-lock
+test-public-psl1ght-second-initial-tls-lwmutex-lock: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --tls-second-lock
+
+.PHONY: test-public-psl1ght-rsxtimestamp-stdout-fstat-error
+test-public-psl1ght-rsxtimestamp-stdout-fstat-error: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --stdout-fstat-error
+
+$(BUILD)/ppu_lwax_tests: tests/ppu_lwax_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-lwax
+test-ppu-lwax: $(BUILD)/ppu_lwax_tests
+	$(BUILD)/ppu_lwax_tests
+test: test-ppu-lwax
+
+.PHONY: test-public-psl1ght-rsxtimestamp-lwax
+test-public-psl1ght-rsxtimestamp-lwax: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --lwax
+
+.PHONY: test-public-psl1ght-owned-initial-tls-lwmutex-operations
+test-public-psl1ght-owned-initial-tls-lwmutex-operations: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --tls-owned-operations
+
+.PHONY: test-public-psl1ght-rsxtimestamp-mapped-tty
+test-public-psl1ght-rsxtimestamp-mapped-tty: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --mapped-tty
+
+.PHONY: test-public-psl1ght-rsxtimestamp-mapped-ramfs
+test-public-psl1ght-rsxtimestamp-mapped-ramfs: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --mapped-ramfs

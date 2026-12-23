@@ -357,7 +357,8 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
-    bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false;
+    bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false,mapped_lwmutex_final_unlock_enabled_=false,tls_second_lwmutex_lock_enabled_=false,stdout_fstat_error_enabled_=false,tls_owned_lwmutex_operations_enabled_=false,mapped_tty_capture_enabled_=false,mapped_ramfs_append_enabled_=false;
+    std::uint64_t stdout_fstat_errors_=0;
     [[nodiscard]] Stop mmapper_search_map(Ppu&,Memory&) noexcept;
     std::optional<MmapperMemoryObject> mmapper_memory_object_;
     [[nodiscard]] Stop mmapper_allocate_memory(Ppu&,Memory&) noexcept;
@@ -627,6 +628,26 @@ public:
     [[nodiscard]] bool enable_mapped_lwmutex_recursive_unlock() noexcept {
         if(main_cpu_ || thread_pair_ || !mapped_lwmutex_recursive_lock_enabled_ || mapped_lwmutex_recursive_unlock_enabled_)return false;
         mapped_lwmutex_recursive_unlock_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mapped_lwmutex_final_unlock() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_lwmutex_recursive_unlock_enabled_ || mapped_lwmutex_final_unlock_enabled_)return false;
+        mapped_lwmutex_final_unlock_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_initial_tls_second_lwmutex_lock() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_lwmutex_final_unlock_enabled_ || tls_second_lwmutex_lock_enabled_)return false;
+        tls_second_lwmutex_lock_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_initial_tls_owned_lwmutex_operations() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_second_lwmutex_lock_enabled_ || tls_owned_lwmutex_operations_enabled_)return false;
+        tls_owned_lwmutex_operations_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_rsxtimestamp_mapped_tty_capture() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_owned_lwmutex_operations_enabled_ || mapped_tty_capture_enabled_)return false;
+        mapped_tty_capture_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_rsxtimestamp_mapped_ramfs_append() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_tty_capture_enabled_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_ || mapped_ramfs_append_enabled_)return false;
+        mapped_ramfs_append_enabled_=true;return true;
     }
     [[nodiscard]] const std::optional<MmapperMemoryObject>& mmapper_memory_object() const noexcept {
         return mmapper_memory_object_;
@@ -910,6 +931,15 @@ public:
         if(main_cpu_ || thread_pair_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_ || !mapped_lwmutex_recursive_unlock_enabled_)return false;
         return ram_output_->enable_virtual_fstat();
     }
+    bool enable_rsxtimestamp_virtual_lseek() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_ || !mapped_lwmutex_recursive_unlock_enabled_)return false;
+        return ram_output_->enable_virtual_lseek();
+    }
+    bool enable_rsxtimestamp_stdout_fstat_error() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_second_lwmutex_lock_enabled_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_ || stdout_fstat_error_enabled_)return false;
+        stdout_fstat_error_enabled_=true;return true;
+    }
+    [[nodiscard]] std::uint64_t stdout_fstat_errors() const noexcept {return stdout_fstat_errors_;}
     bool enable_rsx_resources() noexcept {
         if(main_cpu_ || thread_pair_ || rsx_resources_)return false;
         rsx_resources_=true;return true;
