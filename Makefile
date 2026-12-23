@@ -2625,6 +2625,9 @@ test-public-psl1ght-spurs-shared-startup: $(BUILD)/inspect_psl1ght_spurs_startup
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-tls-ro
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-fstat
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-lbzx
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-priority
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-attribute
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-prefix
 
 $(BUILD)/ppu_lbzx_tests: tests/ppu_lbzx_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
@@ -2632,3 +2635,38 @@ $(BUILD)/ppu_lbzx_tests: tests/ppu_lbzx_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu
 test-ppu-lbzx: $(BUILD)/ppu_lbzx_tests
 	$(BUILD)/ppu_lbzx_tests
 test: test-ppu-lbzx
+
+$(BUILD)/psl1ght_rsxtest_gcm_io: tests/optional/psl1ght_rsxtest_gcm_io.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-gcm-io
+test-public-psl1ght-rsxtest-gcm-io: $(BUILD)/psl1ght_rsxtest_gcm_io
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_gcm_io "$(RSXTEST_ELF)"
+
+$(BUILD)/psl1ght_rsxtest_video_availability: tests/optional/psl1ght_rsxtest_video_availability.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-video-availability
+test-public-psl1ght-rsxtest-video-availability: $(BUILD)/psl1ght_rsxtest_video_availability
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_video_availability "$(RSXTEST_ELF)" "$(BUILD)/rsxtest-first-fifo.bin"
+
+$(BUILD)/psl1ght_main_priority: tests/optional/psl1ght_main_priority.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-main-priority
+test-public-psl1ght-main-priority: $(BUILD)/psl1ght_main_priority
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/psl1ght_main_priority "$(SPURS_ELF)"
+
+$(BUILD)/psl1ght_spurs_attribute: tests/optional/psl1ght_spurs_attribute.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spurs-attribute
+test-public-psl1ght-spurs-attribute: $(BUILD)/psl1ght_spurs_attribute
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/psl1ght_spurs_attribute "$(SPURS_ELF)"
+
+$(BUILD)/psl1ght_spurs_prefix: tests/optional/psl1ght_spurs_prefix.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spurs-prefix
+test-public-psl1ght-spurs-prefix: $(BUILD)/psl1ght_spurs_prefix
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/psl1ght_spurs_prefix "$(SPURS_ELF)"

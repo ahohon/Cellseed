@@ -121,7 +121,7 @@ struct VirtualVideoState {
     std::uint8_t resolution=2,scan=1,conversion=0,aspect=2,format=0;
     std::uint16_t refresh=1; // 59.94 Hz declaration; no actual clock
     std::uint32_t pitch=1280*4;
-    std::uint64_t state_queries=0,configurations=0,config_queries=0;
+    std::uint64_t state_queries=0,configurations=0,config_queries=0,availability_queries=0;
 };
 struct DisplayBufferDescriptor {
     std::uint32_t offset,pitch,width,height;
@@ -429,6 +429,14 @@ struct PpuThreadPairStats {
 // Explicit empty-process reference resource limit configuration. This records
 // the admitted request only; it creates no SPU local store/object/thread,
 // scheduler, mailbox, interrupt, task or workload.
+struct Lv2SpursAttributeReference {
+    static constexpr std::uint32_t bytes=512,alignment=8;
+    std::uint64_t address=0;
+    std::uint32_t revision=0,sdk_version=0,n_spus=0,spu_priority=0,ppu_priority=0;
+    bool exit_if_no_work=false;
+    std::optional<std::uint32_t> prefix_size{};
+    std::array<std::uint8_t,15> prefix{};
+};
 struct Lv2SpuResourceLimits {
     std::uint32_t requested_total,raw_limit,managed_limit;
 };
@@ -478,6 +486,9 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
+    bool main_priority_query_enabled_=false;
+    struct MainPriority {const Ppu* cpu;const Memory* memory;std::uint32_t value;};
+    std::optional<MainPriority> main_priority_;
     bool tls_ro_lwmutex_attributes_enabled_=false,stdout_fstat_owned_stack_enabled_=false;
     bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false,mapped_lwmutex_final_unlock_enabled_=false,tls_second_lwmutex_lock_enabled_=false,stdout_fstat_error_enabled_=false,tls_owned_lwmutex_operations_enabled_=false,mapped_tty_capture_enabled_=false,mapped_ramfs_append_enabled_=false;
     bool disconnected_pad_io_enabled_=false,disconnected_pad_info_enabled_=false;
@@ -514,13 +525,17 @@ private:
     std::optional<GcmFirstSegment> gcm_first_segment_;
     bool gcm_callback_blocked_=false;
     std::optional<VirtualVideoState> virtual_video_;
+    bool virtual_video_availability_enabled_=false;
     std::optional<DisplaySetupState> display_setup_;
     std::optional<SysutilRegistry> sysutil_registry_;
     std::optional<SysutilPendingQueue> sysutil_pending_;
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
     bool gcm_sdk_flip_enqueue_enabled_=false;
-    bool spu_resource_limits_reference_enabled_=false;
+    bool spu_resource_limits_reference_enabled_=false,spurs_attribute_reference_enabled_=false,spurs_prefix_reference_enabled_=false;
+    std::optional<Lv2SpursAttributeReference> spurs_attribute_reference_;
+    [[nodiscard]] Stop initialize_spurs_attribute(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop set_spurs_attribute_prefix(Ppu&,Memory&) noexcept;
     std::optional<Lv2SpuResourceLimits> spu_resource_limits_;
     bool gcm_xrgb_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_xrgb_wait_flip_ea_;
@@ -712,12 +727,26 @@ public:
     // Explicit host pre-entry setup for the modern static sparse ABI;
     // the old import-initialized path is unchanged unless selected here.
     [[nodiscard]] bool prepare_sparse_main_tls(Ppu&,Memory&,const ElfResult&) noexcept;
+    // Read-only single-main priority from a validated process32 record at TLS preparation.
+    [[nodiscard]] bool enable_main_priority_query() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !tls_ || main_priority_query_enabled_)return false;
+        main_priority_query_enabled_=true;return true;
+    }
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     // Explicit pre-start, single-PPU high sparse data profile only.
     [[nodiscard]] bool enable_spu_resource_limits_reference() noexcept {
         if(main_cpu_ || thread_pair_ || !tls_ || spu_resource_limits_reference_enabled_)return false;
         spu_resource_limits_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !main_priority_query_enabled_ || !spu_resource_limits_reference_enabled_ || spurs_attribute_reference_enabled_)return false;
+        spurs_attribute_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spurs_prefix_reference() noexcept {
+        if(main_cpu_ || tls_ready_ || !spurs_attribute_reference_enabled_ || spurs_prefix_reference_enabled_)return false;
+        spurs_prefix_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& spurs_attribute_reference() const noexcept {return spurs_attribute_reference_;}
     [[nodiscard]] const auto& spu_resource_limits() const noexcept {return spu_resource_limits_;}
     bool enable_sparse_spinlock_initialize() noexcept {
         if(main_cpu_ || thread_pair_ || sparse_spinlock_init_ || !tls_)return false;
@@ -868,7 +897,7 @@ public:
         return mmapper_memory_object_;
     }
     [[nodiscard]] bool enable_thread_pair() noexcept {
-        if(main_cpu_ || thread_pair_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
+        if(main_cpu_ || thread_pair_ || main_priority_query_enabled_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
            tls_->filesz>tls_->memsz || event_flags_enabled_ || ram_output_ || tty_large_capture_ || rsx_resources_)return false;
         thread_pair_.emplace();return true;
     }
@@ -1174,6 +1203,12 @@ public:
     bool enable_virtual_video() noexcept {
         if(!enable_gcm_first_segment())return false;
         virtual_video_.emplace();return true;
+    }
+    // Explicit side-effect-free availability query for the one declared
+    // virtual mode, independently of physical display capabilities.
+    bool enable_virtual_video_availability() noexcept {
+        if(main_cpu_ || thread_pair_ || !virtual_video_ || virtual_video_availability_enabled_)return false;
+        virtual_video_availability_enabled_=true;return true;
     }
     bool enable_display_setup() noexcept {
         if(!enable_virtual_video())return false;

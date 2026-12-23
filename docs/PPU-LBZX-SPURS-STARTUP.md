@@ -9,3 +9,5 @@ The unchanged original open PSL1GHT MIT SPURS sample (plaintext ELF SHA256 `a50b
 Observer: `build/inspect_psl1ght_spurs_startup /path/to/ELF --spu-limits-lbzx` (after the preceding explicitly enabled startup-model checkpoints).
 
 In the merged build, `--spu-limits-fstat` deliberately retains the original pre-LBZX state as an observer budget checkpoint at PC `0x17d10`, 6,054 retired /33 imports and the exact fetched opcode, without executing LBZX. It is not an unsupported-instruction stop once architectural LBZX is present. `--spu-limits-lbzx` independently runs through LBZX to raw syscall48. The default strict loader remains unchanged.
+
+The later same-version [128 MiB GCM IO](PSL1GHT-RSXTEST-128M-GCM-IO.md), [first original rsxtest PUT](PSL1GHT-RSXTEST-VIDEO-AVAILABILITY-FIRST-PUT.md) and [SPURS prefix](PSL1GHT-SPURS-PREFIX.md) checkpoints are separate bounded opt-ins; no instance execution or physical frame is claimed.

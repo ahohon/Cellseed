@@ -40,3 +40,5 @@ new-address refusal, nonzero misalignment, stack-end cross, null,
 wrong fd, wrong TLS pointer, sparse read-only output, foreign CPU
 and lower stack guard. The separate SPURS witness uses the same
 production gate at its own actual stack pointer.
+
+The later same-version [128 MiB GCM IO](PSL1GHT-RSXTEST-128M-GCM-IO.md), [first original rsxtest PUT](PSL1GHT-RSXTEST-VIDEO-AVAILABILITY-FIRST-PUT.md) and [SPURS prefix](PSL1GHT-SPURS-PREFIX.md) checkpoints are separate bounded opt-ins; no instance execution or physical frame is claimed.

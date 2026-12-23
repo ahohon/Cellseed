@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version actual first original rsxtest FIFO and SPURS attributes
+
+- Extend the explicitly selected large GCM IO reverse namespace within its finite quota. Original guest initialization at retirement 7,033 uses command span `0x80000`, IO size `0x8000000`, EA `0x20100000`, 128 slots, GET/PUT `0x1000`, zero publications; independent owned checks 21,190. Keep old limits and transactional range/alias invariants, no multi-segment callback or physical timing.
+- Explicit declared virtual 720p availability readback: original first CPU PUT at instruction 7,673 /59 imports, PC `0x1afb8`, opcode `0x913f0000`. Original twelve words (BE48 SHA-256 `25447f5b3a13b8682529de9b25091c0f870a8e01895e64d0fe710fa96ac553d6`); exact strict refusal `0x1d6c` at IO `0x1000`, GET/REF and label255 untouched, zero publication; 3,394 checks. No first rsxtest frame or physical display.
+- Explicit single main PPU priority metadata read (514 checks/27 cases), 512-byte SPURS attribute initialization (25,250/34), and length-delimited name prefix (31,544/40). Original guest advances through real priority 1001 and actual attribute/prefix writes to 14,218 retired /61 imports, 206 stdout bytes. Natural unsupported `spursInitializeWithAttribute` NID `0xaa6269a8`, no actual SPURS instance, tasks, scheduler, game or FPS.
+
 ### Same-version broader open-homebrew startup
 
 - Add independently verified opt-in process32 primary parameters, empty-process SPU resource limits, bounded large mapper quota, immutable RO TLS mutex attribute gate and stdout fstat EBADF stack-span gate. All retain explicit ownership checks, original strict/default rejection and bounded semantics; no fake successful stat, host filesystem access or forced memory map.

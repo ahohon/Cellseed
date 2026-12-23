@@ -56,8 +56,9 @@ class Memory {
     // Distinct reverse namespace for explicitly admitted second owned
     // mapper pages. Never derive a heap index from a mapper EA.
     bool second_mmapper_rsx_io_enabled_=false;
-    std::array<std::uint16_t,64> second_rsx_io_=[]{
-        std::array<std::uint16_t,64> slots{};slots.fill(io_unmapped);return slots;
+    static constexpr std::size_t second_io_slots=160,extended_io_slots=64;
+    std::array<std::uint16_t,second_io_slots> second_rsx_io_=[]{
+        std::array<std::uint16_t,second_io_slots> slots{};slots.fill(io_unmapped);return slots;
     }();
     [[nodiscard]] const std::uint16_t* rsx_reverse_slot(std::uint64_t ea) const noexcept;
     [[nodiscard]] std::uint16_t* rsx_reverse_slot(std::uint64_t ea) noexcept;
@@ -158,7 +159,13 @@ public:
     [[nodiscard]] std::optional<std::uint32_t> read_rsx_io_word(std::uint64_t io) const noexcept;
     [[nodiscard]] std::optional<std::uint32_t> rsx_io_offset(std::uint64_t ea) const noexcept;
     [[nodiscard]] bool second_mmapper_rsx_io_backing(std::uint64_t ea,std::uint64_t size) const noexcept {
-        return second_mmapper_rsx_io_enabled_ && size && !((ea|size)&(io_page-1)) && covers_second_mmapper(ea,size);
+        if(!second_mmapper_rsx_io_enabled_ || !size || ((ea|size)&(io_page-1)) ||
+           !covers_second_mmapper(ea,size))return false;
+        // The entire span must fit the bounded reverse namespace as well
+        // as the live allocation; the older 64MiB quota stays unchanged.
+        const auto limit=(large_mmapper_quota_?second_io_slots:extended_io_slots)*io_page;
+        const auto offset=ea-*second_mmapper_map_base_;
+        return offset<limit && size<=limit-offset;
     }
     [[nodiscard]] bool rsx_io_backing(std::uint64_t ea,std::uint64_t size) const noexcept {
         return covers_1m_heap(ea,size)||second_mmapper_rsx_io_backing(ea,size);
@@ -225,7 +232,7 @@ public:
     [[nodiscard]] bool enable_extended_mmapper_quota() noexcept;
     // Explicit host test budget for large public sample memory operations;
     // not a physical PS3 available-RAM claim. Old 64 MiB opt-in is unchanged.
-    static constexpr std::uint32_t large_mmapper_quota_bytes=160u*1024u*1024u;
+    static constexpr std::uint32_t large_mmapper_quota_bytes=static_cast<std::uint32_t>(second_io_slots)*io_page;
     [[nodiscard]] bool enable_large_mmapper_quota() noexcept;
     [[nodiscard]] bool enable_second_mmapper_rsx_io() noexcept;
     [[nodiscard]] bool extended_mmapper_quota_enabled() const noexcept {return extended_mmapper_quota_;}

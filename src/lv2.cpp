@@ -2363,6 +2363,19 @@ Stop Lv2Process::virtual_video_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
         return !(out%alignment) && m.data_prefix(out,n,true)==n &&
                !(out<Memory::rsx_context_base+Memory::rsx_context_bytes && Memory::rsx_device_base<out+n);
     };
+    if(nid==0xa322db75) {
+        // Primary reference returns a boolean for current declared
+        // resolution and matching aspect (or AUTO). Only known 2D
+        // enumeration, zero option and declared outputs are admitted.
+        if(!virtual_video_availability_enabled_ || p.gpr[3]>1 || p.gpr[5]>2 || p.gpr[6] ||
+           video.availability_queries==UINT64_MAX)return Stop::model_limit;
+        const auto id=p.gpr[4];
+        if(id!=1 && id!=2 && id!=4 && id!=5 && (id<10 || id>13))return Stop::model_limit;
+        const bool available=p.gpr[3]==0 && id==video.resolution &&
+            (!p.gpr[5] || p.gpr[5]==video.aspect);
+        ++video.availability_queries;
+        p.gpr[3]=available?1u:0u;return Stop::running;
+    }
     if(nid==0x887572d5) {
         const auto out=p.gpr[5];
         if(!out){p.gpr[3]=signed_result(illegal_parameter);return Stop::running;}
@@ -2590,6 +2603,7 @@ Stop Lv2Process::gcm_first_segment_import(std::uint32_t nid,Ppu& p,Memory& m) no
            !m.covers(*slot,16) || m.read(*slot,8) || m.read(*slot+8,8))return Stop::model_limit;
         if(!v.output32_writable)return Stop::memory;
         if(!v.window32 || !v.io_address_1m || !v.io_size_1m || !v.command_within_io ||
+           v.io_bytes>Memory::rsx_io_limit ||
            ((!v.io_readable || !v.io_writable) && !owned_mmapper) || v.command_bytes<GcmFirstSegment::segment_bytes ||
            v.command_bytes%GcmFirstSegment::segment_bytes ||
            !m.rsx_io_backing(v.io_address,v.io_bytes) ||
@@ -2840,6 +2854,54 @@ Stop Lv2Process::disconnected_pad_init(Ppu& p,Memory& m) noexcept {
     disconnected_pad_io_->max_connect=max_connect;
     p.gpr[3]=0;return Stop::running;
 }
+Stop Lv2Process::initialize_spurs_attribute(Ppu& p,Memory& m) noexcept {
+    using Attr=Lv2SpursAttributeReference;
+    const auto address=p.gpr[3],revision=p.gpr[4],sdk=p.gpr[5],n=p.gpr[6],spu=p.gpr[7],ppu=p.gpr[8],exit=p.gpr[9],sp=p.gpr[1];
+    // This explicit open-reference object is not a SPURS instance. A single
+    // guest-owned attribute is admitted; no group/thread or scheduler exists.
+    if(!main_priority_ || main_priority_->cpu!=&p || main_priority_->memory!=&m ||
+       !tls_ready_ || p.gpr[13]!=CellTls::tp || !m.sparse_initial_tls_active() ||
+       !spu_resource_limits_ || spurs_attribute_reference_ || revision!=2 || sdk!=0x330000 || !n ||
+       n>spu_resource_limits_->managed_limit || n>spu_resource_limits_->requested_total ||
+       spu<16 || spu>255 || ppu>3071 || exit>1 ||
+       (address&(Attr::alignment-1)) || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 ||
+       address<sp+0x30 || address>Memory::stack_end-Attr::bytes ||
+       m.data_prefix(address,Attr::bytes,true)!=Attr::bytes)return Stop::model_limit;
+    // Preflight the full span before any writes. BE fields are the publicly
+    // documented reference structure; the entire remaining object is zero.
+    for(unsigned i=0;i<Attr::bytes;i+=8)m.write(address+i,8,0);
+    m.write(address,4,revision);m.write(address+4,4,sdk);m.write(address+8,4,n);
+    m.write(address+12,4,spu);m.write(address+16,4,ppu);m.write(address+20,1,exit);
+    spurs_attribute_reference_=Attr{address,static_cast<std::uint32_t>(revision),static_cast<std::uint32_t>(sdk),
+        static_cast<std::uint32_t>(n),static_cast<std::uint32_t>(spu),static_cast<std::uint32_t>(ppu),bool(exit)};
+    p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::set_spurs_attribute_prefix(Ppu& p,Memory& m) noexcept {
+    using Attr=Lv2SpursAttributeReference;
+    const auto address=p.gpr[3],source=p.gpr[4],size=p.gpr[5],sp=p.gpr[1];
+    if(!main_priority_ || main_priority_->cpu!=&p || main_priority_->memory!=&m ||
+       !tls_ready_ || p.gpr[13]!=CellTls::tp || !m.sparse_initial_tls_active() || !spurs_attribute_reference_ ||
+       address!=spurs_attribute_reference_->address || spurs_attribute_reference_->prefix_size || size>15 ||
+       sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 || address<sp+0x30 || address>Memory::stack_end-Attr::bytes ||
+       m.data_prefix(address,Attr::bytes,true)!=Attr::bytes)return Stop::model_limit;
+    const auto& a=*spurs_attribute_reference_;
+    // Admit the original immutable high sparse source profile only. The copy
+    // is length-delimited (not C-string based) and never reads past the input.
+    const auto source_bytes=std::max<std::uint64_t>(1,size);
+    if(!m.has_sparse_image() || source<Memory::sparse_image_begin || source>Memory::sparse_image_end-source_bytes ||
+       m.data_prefix(source,source_bytes,false)!=source_bytes || m.data_prefix(source,source_bytes,true)!=0 ||
+       (source<address+Attr::bytes && address<source+source_bytes))return Stop::model_limit;
+    const std::array<std::uint32_t,5> fields{a.revision,a.sdk_version,a.n_spus,a.spu_priority,a.ppu_priority};
+    for(unsigned i=0;i<fields.size();++i)if(m.read(address+4*i,4)!=fields[i])return Stop::model_limit;
+    if(m.read(address+20,1)!=a.exit_if_no_work)return Stop::model_limit;
+    for(unsigned i=21;i<Attr::bytes;++i)if(m.read(address+i,1))return Stop::model_limit;
+    std::array<std::uint8_t,15> staged{};
+    for(unsigned i=0;i<size;++i)staged[i]=static_cast<std::uint8_t>(m.read(source+i,1));
+    for(unsigned i=0;i<size;++i)m.write(address+21+i,1,staged[i]);
+    m.write(address+36,4,size);
+    spurs_attribute_reference_->prefix_size=static_cast<std::uint32_t>(size);
+    spurs_attribute_reference_->prefix=staged;p.gpr[3]=0;return Stop::running;
+}
 Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
     if (kind==PrxKind::video_resolution) {
         const auto id=static_cast<std::uint32_t>(p.gpr[3]); // guest int parameter
@@ -2950,10 +3012,18 @@ bool Lv2Process::prepare_sparse_main_tls(Ppu& p,Memory& m,const ElfResult& image
        !image || !tls_ || !image.tls || p.pc!=image.entry || p.gpr[2]!=image.toc || p.gpr[13] ||
        m.main_stack_begin()==Memory::stack_end || p.gpr[1]<m.main_stack_begin() ||
        p.gpr[1]>=Memory::stack_end || m.data_prefix(p.gpr[1],16,true)!=16)return false;
+    if(main_priority_query_enabled_){
+        if(!image.process_parameters)return false;
+        const auto& params=*image.process_parameters;
+        if(params.version!=0x9000 || params.sdk_version!=0x192001 || params.primary_prio>3071 ||
+           (params.primary_stacksize!=0x10000 && params.primary_stacksize!=Memory::stack_bytes) ||
+           params.malloc_pagesize!=0x100000 || m.main_stack_begin()!=Memory::stack_end-params.primary_stacksize)return false;
+    }
     const auto& t=*tls_;const auto& e=*image.tls;
     if(t.va!=e.va || t.filesz!=e.filesz || t.memsz!=e.memsz ||
        !m.prepare_sparse_initial_tls(t.va,t.filesz,t.memsz))return false;
     p.gpr[13]=CellTls::tp;
+    if(main_priority_query_enabled_)main_priority_=MainPriority{&p,&m,image.process_parameters->primary_prio};
     tls_ready_=true;
     return true;
 }
@@ -3975,6 +4045,8 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
 }
 Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     if(thread_pair_)return run_thread_pair(ppu,memory,budget);
+    if(budget && main_priority_ && (main_priority_->cpu!=&ppu || main_priority_->memory!=&memory))
+        return {{Stop::model_limit,0,ppu.pc,0}};
     // Pin the logical main thread before its first guest instruction (regardless of
     // which import it calls first). Merely polling with a zero budget cannot claim it.
     if (budget && !main_cpu_) {
@@ -4078,7 +4150,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=mmapper_memory_object_enabled_ && imp->mmapper_allocate_memory()
+            const auto outcome=spurs_prefix_reference_enabled_ && imp->library=="cellSpurs" && imp->nid==0x07529113
+                ?set_spurs_attribute_prefix(ppu,memory)
+                :spurs_attribute_reference_enabled_ && imp->library=="cellSpurs" && imp->nid==0x95180230
+                ?initialize_spurs_attribute(ppu,memory)
+                :mmapper_memory_object_enabled_ && imp->mmapper_allocate_memory()
                 ?mmapper_allocate_memory(ppu,memory)
                 :disconnected_pad_info_enabled_ && imp->pad_info()
                 ?disconnected_pad_info(ppu,memory)
@@ -4116,7 +4192,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 ?sysutil_registry_import(imp->nid,ppu,memory)
                 :display_setup_ && imp->display_setup()
                 ?display_setup_import(imp->nid,ppu,memory)
-                :virtual_video_ && imp->virtual_video()
+                :virtual_video_ && (imp->virtual_video() ||
+                    (virtual_video_availability_enabled_ && imp->library=="cellSysutil" && imp->nid==0xa322db75))
                 ?virtual_video_import(imp->nid,ppu,memory)
                 :gcm_graphics_handler_ && imp->gcm_graphics_handler()
                 ?gcm_graphics_handler_import(ppu,memory)
@@ -4139,6 +4216,23 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         constexpr std::uint64_t process_exit = 3;
         const auto number = ppu.gpr[11];
         switch (number) {
+        case 48: { // sys_ppu_thread_get_priority
+            if(!main_priority_query_enabled_){
+                trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            const auto id=ppu.gpr[3],out=ppu.gpr[4];
+            if(!main_priority_ || main_priority_->cpu!=&ppu || main_priority_->memory!=&memory ||
+               !tls_ready_ || ppu.gpr[13]!=CellTls::tp || !memory.sparse_initial_tls_active() || id>UINT32_MAX){
+                trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            // Single-main profile has no other live PPU thread IDs.
+            if(id!=main_thread_id){ppu.gpr[3]=signed_result(0x80010005u);break;}
+            if((out&3) || out<memory.main_stack_begin() || out>Memory::stack_end-4 ||
+               !memory.valid_output(out,4) || memory.data_prefix(out,4,true)!=4){
+                trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            memory.write(out,4,main_priority_->value);ppu.gpr[3]=0;break;
+        }
         case 169: { // sys_spu_initialize
             if(!spu_resource_limits_reference_enabled_){
                 trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;

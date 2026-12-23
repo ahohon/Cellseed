@@ -1,0 +1,9 @@
+# Explicit SPURS attribute reference model
+
+Pinned open PSL1GHT [exports](https://github.com/ps3dev/PSL1GHT/blob/280ed5d20a98c9b212e9a0a9c8f006ff1d9f18ca/ppu/sprx/libspurs/exports.h), [wrapper](https://github.com/ps3dev/PSL1GHT/blob/280ed5d20a98c9b212e9a0a9c8f006ff1d9f18ca/ppu/sprx/libspurs/spurs_wrapper.c) and [types](https://github.com/ps3dev/PSL1GHT/blob/280ed5d20a98c9b212e9a0a9c8f006ff1d9f18ca/ppu/include/spurs/types.h) establish NID 95180230, revision 2, SDK 0x330000, 512-byte object, 8-byte alignment. The open reference [layout](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/Modules/cellSpurs.h) and [initializer](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/Modules/cellSpurs.cpp) establish the full zeroing and BE32 fields at 0,4,8,12,16 plus one bool byte at 20. This is expressly a reference model, not measurement of hardware memory.
+
+One explicitly enabled, wholly writable main-stack attribute beyond active stack linkage is admitted. Validated process32 main ownership, initialized SPU reference capacity, ordinary priority ranges (SPU 16..255, PPU 0..3071), and bool 0..1 are required. No partial writes or second object admission; unsupported import behavior remains default. No SPURS instance, group, task, thread, scheduler or event is created.
+
+Original plaintext open SPURS ELF, SHA256 a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6, naturally initializes attribute at retirement 12406 (SP d01009a0, object d0100b00, nSpus6, SPU priority250, PPU priority1000, exit1). All 512 bytes and 16 outside guard bytes verified. Next unknown `cellSpurs:0x07529113` (name prefix) at PC 1ff0808, retirement13289 /58 imports; 178 actual stdout bytes ending in `Setting name prefix`. Original fixture is not bundled.
+
+`make test-public-psl1ght-spurs-attribute SPURS_ELF=/path/to/original.elf` and `build/inspect_psl1ght_spurs_startup /path/to/original.elf --spu-limits-attribute`.

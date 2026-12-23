@@ -38,3 +38,5 @@ The separately enabled successor [owned texture bridge](RSX-OWNED-TEXTURE-BRIDGE
 The later same-version broader sample startup checkpoint adds explicitly enabled [process32](PSL1GHT-PROCESS32-PRIMARY-PARAMETERS.md), [SPU limits](PSL1GHT-SPURS-EMPTY-PROCESS-SPU-LIMITS.md), [large mapper](PSL1GHT-RSXTEST-LARGE-MAPPER.md), [TLS attrs](PSL1GHT-TLS-READONLY-MUTEX-ATTRIBUTES.md) and [negative stdout fstat](PSL1GHT-STDOUT-FSTAT-OWNED-STACK.md). External fixture ELF files are supplied separately and checksum-pinned.
 
 The independently verified [PPU LBZX core](PPU-LBZX-SPURS-STARTUP.md) advances the original SPURS observer to 7,198 /36 and the next natural raw syscall48 boundary, not a title launch.
+
+The later same-version [128 MiB GCM IO](PSL1GHT-RSXTEST-128M-GCM-IO.md), [first original rsxtest PUT](PSL1GHT-RSXTEST-VIDEO-AVAILABILITY-FIRST-PUT.md) and [SPURS prefix](PSL1GHT-SPURS-PREFIX.md) checkpoints are separate bounded opt-ins; no instance execution or physical frame is claimed.
