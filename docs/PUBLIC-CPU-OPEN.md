@@ -1,6 +1,6 @@
 # Three original CPU ELF files: observed pre-VFS boundary
 
-For 0.22 see [the current verification procedure](BUILD-022.md). The RAMFS
+For 0.22 see [the current verification procedure](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-022.md). The RAMFS
 observations and command under 0.21 below describe that historical build only.
 
 This optional, finite check is for the --lv2-cell-page functional profile after LWZX and **before** any guest filesystem support. No ELF, expected trace, source from the external project, or downloaded firmware is bundled. Nothing is downloaded, generated in the guest, intercepted or resumed. A later real filesystem implementation will intentionally change these expectations.

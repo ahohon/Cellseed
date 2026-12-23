@@ -9,21 +9,21 @@
 - [Виртуальная конфигурация видео](docs/GCM-VIRTUAL-VIDEO.md), [буферы дисплея](docs/GCM-DISPLAY-SETUP.md) и [реестр callback](docs/SYSUTIL-REGISTRY.md): узкие opt-in профили с гостевой памятью и проверяемым состоянием, без выдуманных IRQ, кадров или событий. Старые профили сохраняются.
 - [PPU FPU](docs/PPU-027-FPU.md): FADD/FSUB/FMUL/FDIV, FRSP, FCFID/FCTI, 70 255 независимых проверок. Внешние Float Arithmetic/Conversion подтверждают только точные префиксы и определённые поля, а не полный результат.
 - [SPU conversions](docs/SPU-CONVERT-027.md): четыре инструкции CSFLT, CUFLT, CFLTS, CFLTU, все 128 допустимых масштабов, 111872 корректных теста и 1024 атомарных отказа.
-- [Сборка 0.29](docs/BUILD-029.md). Полноценный игровой кадр остаётся целью.
+- [Сборка 0.29](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-029.md). Полноценный игровой кадр остаётся целью.
 
 ## Что нового в 0.26
 
 - [GCM first segment](docs/GCM-FIRST-SEGMENT.md): строго opt-in `--lv2-cell-page-gcm-first-segment`, реальная гостевая видеопамять, отображение IO, ограниченный FIFO и синхронные GCM exports. Собственный ELF выполняет SET_REF и выход. Необработанные rollover, flip, IRQ остаются явной границей.
 - Неизменённый `primitives.ppu.elf` впервые проходит `_cellGcmInitBody` в этом узком профиле и достигает `cellVideoOutGetState` после 3955 инструкций и 24 импортов; обычный профиль по-прежнему останавливается после 3917. Кадр игры не получен.
 - [Реальные шейдеры primitives](docs/RSX-PRIMITIVES-DP4.md): найдено MOV+четыре DP4, реализована загрузка гостевой матрицы и компонентное преобразование. Исходные microcode из проверенного публичного ELF исполняются только в отдельном стенде с синтетическими вершинами, не как кадр оригинальной программы.
-- [Сборка 0.26](docs/BUILD-026.md) и QA из 49 фиксированных кейсов.
+- [Сборка 0.26](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-026.md) и QA из 49 фиксированных кейсов.
 
 ## Что нового в 0.25
 
 - [VMX](docs/PPU-025-VMX.md): умножения, суммы, сравнения, сдвиги, min/max/avg. Оригинальный VPU продвинулся до точного префикса 16 КиБ, остановка на лимите TTY.
 - [SPU fused](docs/SPU-FUSED-025.md): FA, FS, FMA, FMS, FNMS с точным целочисленным моделированием промежуточного результата и FPSCR.
 - [RSX mapped FIFO](docs/LV2-RSX-MAPPED-FIFO.md): отображение/снятие гостевых страниц, FIFO reset, подлинные NOP и SET_REF, пересечение несмежных страниц и транзакционные проверки. Не полный GCM init, не кадр игры.
-- [Сборка 0.25](docs/BUILD-025.md) и нативный QA runner с 32 фиксированными кейсами.
+- [Сборка 0.25](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-025.md) и нативный QA runner с 32 фиксированными кейсами.
 
 ## Что нового в 0.24
 
@@ -32,7 +32,7 @@
 - [SPU single precision](docs/SPU-SINGLE-024.md): сравнение и умножение extended-range с точными flags и проверкой 428175 четырёхполосных состояний, включая compile-generated guest ELF.
 - [RTX 4070 precision](docs/RSX-PRECISION-024.md): 48/48 FP32 и UINT, 128/128 допустимых UNORM, строгий nearest остаётся 116/128. Политика сравнения не принимает произвольную ошибку ±1.
 - [RSX ADD](fp-mov-reference/README.md): 4 новых сцены MOV+ADD/TEX+ADD, 64/64 точных пикселей на llvmpipe; с прежними диагностическими сценами 352/352. Не кадр игры.
-- [Сборка 0.24](docs/BUILD-024.md) и отдельный нативный QA runner.
+- [Сборка 0.24](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-024.md) и отдельный нативный QA runner.
 
 ## Что нового в 0.23
 
@@ -42,11 +42,11 @@
 - [LV2](docs/LV2-RSX-RESOURCES.md): opt-in гостевые ресурсы устройства и локальной видеопамяти, без создания полноценного GCM-контекста.
 - [RSX](fp-mov-reference/README.md): MOV+MUL, TEX+MUL, частичная запись R0.xy. В отдельном Vulkan-стенде 8 новых сцен и 128/128 точных пикселей (программный llvmpipe).
 - [Граница 988](docs/PUBLIC-EXIT-988.md): диагностировано начало реального `.exit`; не подменяем дальнейшее завершение гостя.
-- [Сборка и проверки 0.23](docs/BUILD-023.md).
+- [Сборка и проверки 0.23](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-023.md).
 
 ## Что нового в 0.22
 
-Сборка основана на архиве 0.21. Для повторной проверки доступны [инструкции и результаты](docs/BUILD-022.md).
+Сборка основана на архиве 0.21. Для повторной проверки доступны [инструкции и результаты](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-022.md).
 
 - [PPU](docs/PPU-022.md) выполняет DIVD, DIVDO, SLD, SRAW, SRAD и SRADI. Сдвиги проверяются с переносом, изменением CR0 и совпадающими регистрами.
 - [SPU](docs/SPU-022.md) поддерживает двухполосное вычитание DFS для нормальных чисел и знаковых нулей с округлением к ближайшему чётному.

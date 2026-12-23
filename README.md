@@ -223,11 +223,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_056.py --qa --run-qa -j 3
-python3 -B tools/build_056.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_058.py --qa --run-qa -j 3
+python3 -B tools/build_058.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-056](docs/BUILD-056.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-058](docs/BUILD-058.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 
@@ -236,3 +236,7 @@ This repository contains emulator source, project-authored fixtures, build scrip
 Cellseed is an early prototype, not a security sandbox. Run only trusted, legally obtained guest test programs, never with elevated host privileges. The project uses bounded-memory checks and sanitizers, but has not undergone a comprehensive security audit.
 
 A project-wide license has not yet been selected. Do not assume that public visibility grants a general reuse license.
+
+### Historical release tooling
+
+Only the active release build, package and QA entrypoints are maintained in this tree. Earlier standalone release wrappers and build pages remain available in [the archived 0.58 source revision](https://github.com/ahohon/Cellseed/tree/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb). Cumulative QA case headers, fixture generators and conformance tests are retained.
