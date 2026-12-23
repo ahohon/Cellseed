@@ -11,8 +11,8 @@ HIST={'alu':'cb283adb4fdf3f02bf397a661adb5ed82411a2586f4a308e663d3bad7b864d91','
 STOPS={'alu': 'completed=16521 retired=2535186 bytes=1048524 drained=917580 chunks=7 tail_bytes=130944 special=0 signaling=0 negative_quiet=0 negative_canonical=0 negative_signaling=0 addx=9261 reserved_addx=8379 sfh=441 sfx=5497 reserved_sfx=4973 pc=0x16d84 boundary=cumulative-capacity blocked_opcode=0x0 blocker_input=00000000,00000000,00000000,00000000 blocker_rhs=00000000,00000000,00000000,00000000 blocker_dest=00000000,00000000,00000000,00000000'}
 EXPECTED_GAPS={'alu':[], 'fpu':[8271,8740,9209,9678,12038,12507,14534]}
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+def main(*, capacity=1048576, call_limit=18000, stops=STOPS, description=__doc__, replay_count=None, extra_first_meta=""):
+    parser=argparse.ArgumentParser(description=description)
     parser.add_argument('observer',type=Path)
     parser.add_argument('mode',choices=('alu',));parser.add_argument('elf',type=Path);parser.add_argument('reference',type=Path);parser.add_argument('historical_reference',type=Path)
     args=parser.parse_args()
@@ -30,9 +30,9 @@ def main():
         return r
     print(f'{args.mode} SHA256={elf_sha}; current ref SHA256={ref_sha}; historical ref SHA256={HIST[args.mode]}')
     first=lines[0]
-    meta=f'completed=1 retired={first_count} bytes={len(first)} drained=0 chunks=0 tail_bytes={len(first)} special=0 signaling=0 negative_quiet=0 negative_canonical=0 negative_signaling=0 addx=0 reserved_addx=0 sfh=0 sfx=0 reserved_sfx=0 pc=0x{first_pc} boundary=call-limit blocked_opcode=0x0 blocker_input={ZERO} blocker_rhs={ZERO} blocker_dest={ZERO}'
+    meta=f'completed=1 retired={first_count} bytes={len(first)} drained=0 chunks=0 tail_bytes={len(first)} special=0 signaling=0 negative_quiet=0 negative_canonical=0 negative_signaling=0 addx=0 reserved_addx=0 sfh=0 sfx=0 reserved_sfx=0{extra_first_meta} pc=0x{first_pc} boundary=call-limit blocked_opcode=0x0 blocker_input={ZERO} blocker_rhs={ZERO} blocker_dest={ZERO}'
     if run(1).stdout!=f'{meta} output_hex={first.hex()}\n':raise ValueError('first call changed')
-    actual=run(18000).stdout.splitlines()
+    actual=run(call_limit if replay_count is None else replay_count).stdout.splitlines()
     if not actual:raise ValueError('no output')
     offset=0;aggregate=bytearray();record_count=0;missing=[];verified_bytes=0
     def compare_records(data, start):
@@ -75,7 +75,7 @@ def main():
     tail=bytes.fromhex(tail_hex);end=offset+len(tail)
     if fields['drained']!=str(offset) or fields['chunks']!=str(len(actual)-1) or fields['tail_bytes']!=str(len(tail)) or fields['bytes']!=str(end):
         raise ValueError('cumulative counters disagree with actual stream')
-    if len(tail)>=131072 or end>1048576 or (tail and tail[-1:]!=b'\n'):
+    if len(tail)>=131072 or end>capacity or (tail and tail[-1:]!=b'\n'):
         raise ValueError('actual retained tail or hard cumulative cap mismatch')
     previous_missing=len(missing)
     record_count+=compare_records(tail,record_count)
@@ -86,7 +86,7 @@ def main():
     completed=int(fields['completed'])
     if len(aggregate)!=end or record_count!=completed or missing!=EXPECTED_GAPS[args.mode]:
         raise ValueError('actual stream record accounting or reference-gap status differs')
-    if args.mode not in STOPS or meta!=STOPS[args.mode]:
+    if args.mode not in stops or meta!=stops[args.mode]:
         raise ValueError(f'natural metadata mismatch: {meta}')
     # Negative control changes one concrete first record, checked by the
     # same independent comparison; restore counters after expected refusal.
@@ -101,14 +101,17 @@ def main():
     contiguous=b''.join(lines[:first_missing-1])
     if aggregate[:len(contiguous)]!=contiguous or aggregate[:len(contiguous)]!=b''.join(old_lines[:first_missing-1]):
         raise ValueError('contiguous exact prefix differs')
-    for invalid in ('0','18001','-1','1x','99999999999',''):
+    for invalid in ('0',str(call_limit+1),'-1','1x','99999999999',''):
         bad=run(invalid,1)
-        if bad.stdout or bad.stderr.strip()!='call count outside 1..18000':raise ValueError('invalid bound accepted')
+        if bad.stdout or bad.stderr.strip()!=f'call count outside 1..{call_limit}':raise ValueError('invalid bound accepted')
     print(f'tail={len(tail)} bytes SHA256={hashlib.sha256(tail).hexdigest()} {tail_status}')
     print(f'{meta}; actual aggregate SHA256={hashlib.sha256(aggregate).hexdigest()}; no guest exit')
     if missing:
         print(f'exact contiguous prefix {first_missing-1} records/{len(contiguous)} bytes; all {completed-len(missing)} concrete records/{verified_bytes} bytes exact, {len(missing)} missing records not verified: {missing}')
     else:
         print(f'exact all {completed} records/{end} bytes against both references')
-    print('one-call unchanged; invalid bounds and negative oracle rejected; sources unchanged; experimental SFX carry compatibility; natural hard cumulative capacity refusal and bounded explicit drains only')
+    boundary = {'cumulative-capacity':'natural hard cumulative capacity refusal',
+                'unsupported-instruction':'natural unsupported instruction refusal',
+                'call-limit':'explicit historical caller bound'}[fields['boundary']]
+    print(f'one-call unchanged; invalid bounds and negative oracle rejected; sources unchanged; experimental SFX carry compatibility; {boundary} and bounded explicit drains only')
 if __name__=='__main__':main()

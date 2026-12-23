@@ -144,6 +144,72 @@ void Lv2Process::close_event_flags() noexcept {
     event_flags_.fill({});event_flag_count_=0;
 }
 
+Stop Lv2Process::mmapper_reserve_address(Ppu& p,Memory& m) noexcept {
+    // Primary PSL1GHT raw330 signature: size, flags, alignment, u32*.
+    // The pinned sample reserves VA space before allocating physical pages.
+    // Only its exact 256MiB/0x40f/default-alignment request is modeled.
+    constexpr std::uint32_t base=Memory::sparse_image_end, size=0x10000000;
+    static_assert(base==0x20000000u && base+size==0x30000000u);
+    const auto out=p.gpr[6];
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ ||
+       mmapper_address_reservation_ || !m.has_sparse_image() ||
+       m.size()>Memory::sparse_image_begin || p.gpr[3]!=size ||
+       p.gpr[4]!=0x40f || p.gpr[5] || (out&3) ||
+       !m.writable_sparse_range(out,4) || !m.valid_output(out,4))
+        return Stop::model_limit;
+    // The fixed chosen interval is disjoint from all existing static,
+    // stack and RSX ranges; the existing heap starts exactly at its end.
+    // Assert absence at each 64KiB page before reservation. Neither this
+    // operation nor the stored metadata grants access to the hole.
+    for(std::uint64_t a=base;a<base+size;a+=0x10000u)
+        if(m.covers(a,1) || m.data_prefix(a,1,false) || m.data_prefix(a,1,true))
+            return Stop::model_limit;
+    m.write(out,4,base);
+    mmapper_address_reservation_=MmapperAddressReservation{base,size,0x40f};
+    p.gpr[3]=0; // signed status CELL_OK
+    return Stop::running;
+}
+Stop Lv2Process::sparse_spinlock_initialize(Ppu& p,Memory& m) noexcept {
+    // Primary PSL1GHT ABI: void sysSpinlockInitialize(s32*).
+    // Only the explicit pre-start high-RW single-PPU profile is modeled.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || sparse_spinlock_initializations_>=64)
+        return Stop::model_limit;
+    const auto address=p.gpr[3];
+    if((address&3) || !m.writable_sparse_range(address,4) || !m.valid_output(address,4))
+        return Stop::model_limit;
+    if(sparse_spinlock_lock_enabled_){
+        // Record only this explicit lock profile's successful init words.
+        // Reinitializing a live owned lock is not modeled as an unlock.
+        std::size_t i=0;
+        for(;i<sparse_spinlock_count_;++i)if(sparse_spinlocks_[i].address==address)break;
+        if(i==sparse_spinlock_count_ && i==sparse_spinlocks_.size())return Stop::model_limit;
+        if(i<sparse_spinlock_count_ && sparse_spinlocks_[i].held)return Stop::model_limit;
+        m.write(address,4,0);
+        if(i==sparse_spinlock_count_)sparse_spinlocks_[sparse_spinlock_count_++]={address,false};
+    }else m.write(address,4,0);
+    ++sparse_spinlock_initializations_;
+    return Stop::running; // void: no synthesized r3 return status
+}
+Stop Lv2Process::sparse_spinlock_lock(Ppu& p,Memory& m) noexcept {
+    // Primary SDK declaration is void sysSpinlockLock(s32*).
+    // Reference HLE models the acquired word as 0xabadcafe; accept
+    // only a zero-valued word initialized in this explicit profile.
+    // No thread competition or wait, and an owned record cannot be
+    // unlocked by a guest raw write that happens to replace the marker.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || sparse_spinlock_locks_>=64)
+        return Stop::model_limit;
+    const auto address=p.gpr[3];
+    if((address&3) || !m.writable_sparse_range(address,4) || !m.valid_output(address,4))
+        return Stop::model_limit;
+    std::size_t i=0;
+    for(;i<sparse_spinlock_count_;++i)if(sparse_spinlocks_[i].address==address)break;
+    if(i==sparse_spinlock_count_ || sparse_spinlocks_[i].held || m.read(address,4)!=0)
+        return Stop::model_limit;
+    m.write(address,4,0xabadcafeu);
+    sparse_spinlocks_[i].held=true;
+    ++sparse_spinlock_locks_;
+    return Stop::running; // void: no synthesized return status
+}
 Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p && !(thread_pair_ && thread_pair_->sync_services && thread_pair_->admitted_child(p) && main_memory_==&m))
         return Stop::model_limit;
@@ -1952,6 +2018,8 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
         if(ram_output_)ram_output_->process_terminated();
         if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
+        mmapper_address_reservation_.reset();
+        sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
         if(rsx_resources_){m.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
         mutexes_.fill({});
         mutex_count_=0;
@@ -2645,6 +2713,50 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                     }else if(flags==0 && q.semaphore_detached_first && q.sequential_stats.joined==1 &&
                              !q.reuse_stats.creates && slot_reaped && old.tid==0x100000d && old.sequential_joinable){
                         target=1;reuse=true;
+                    }else if(flags==0 && q.semaphore_detached_pair && q.sequential_stats.joined==1 &&
+                             q.reuse_stats.creates==1 && q.reuse_stats.reaped==0 && pristine &&
+                             old.state==Child::runnable && old.detached && old.tid==0x100000e && old.parent==0 &&
+                             old.creator_id==q.id(0) && !old.tls_released && q.semaphore_waits[1] &&
+                             !q.joins[1] && !q.flag_waits[1] && !q.mutex_waits[1] && !q.sleep_waits[1] &&
+                             validate_pair_semaphore_wait(1,main) &&
+                             mem.covers(Memory::worker_stack_at(0),Memory::worker_stack_bytes) &&
+                             mem.covers(Memory::worker_tls_at(0),1) &&
+                             !mem.covers(Memory::worker_stack_at(6),1) && !mem.covers(Memory::worker_tls_at(6),1) &&
+                             !Memory::worker_address(out,0) && !Memory::worker_address(desc,0) && !Memory::worker_address(name,0)){
+                        // Second detached main creation admitted only while the first
+                        // actual worker is on its validated semaphore wait. Keep its
+                        // TLS, stack, wait and ID intact, use separate established
+                        // guarded second-detached slot, never recycle either generation.
+                        target=7;reuse=true;
+                    }else if(flags==0 && q.semaphore_detached_trio && q.sequential_stats.joined==1 &&
+                             q.reuse_stats.creates==2 && !q.reuse_stats.reaped && q.reuse_stats.last_id==0x100000f &&
+                             q.reuse_stats.last_slot==6){
+                        bool others_absent=true;
+                        for(std::size_t i=1;i<q.children.size();++i)
+                            if(i!=6 && q.children[i].state!=Child::absent)others_absent=false;
+                        const auto peer_wait=[&](std::size_t index,std::uint64_t id){
+                            const auto& c=q.children[index-1];
+                            const auto& w=q.semaphore_waits[index];
+                            return c.state==Child::runnable && c.detached && c.tid==id && c.parent==0 &&
+                                   c.creator_id==q.id(0) && !c.tls_released && w && !w->timeout && !w->deadline &&
+                                   !q.joins[index] && !q.flag_waits[index] && !q.mutex_waits[index] && !q.sleep_waits[index] &&
+                                   validate_pair_semaphore_wait(index,main) &&
+                                   mem.covers(Memory::worker_stack_at(index-1),Memory::worker_stack_bytes) &&
+                                   mem.covers(Memory::worker_tls_at(index-1),1) &&
+                                   !Memory::worker_address(out,index-1) && !Memory::worker_address(desc,index-1) &&
+                                   !Memory::worker_address(name,index-1);
+                        };
+                        // Only the actual topology of two simultaneous indefinite waits
+                        // on the same semaphore admits the third detached worker.
+                        // Preserve both peers, their order, and clock; a separate guarded
+                        // slot is mandatory, and neither earlier generation is recycled.
+                        if(others_absent && peer_wait(1,0x100000e) && peer_wait(7,0x100000f) &&
+                           q.semaphore_waits[1]->id==q.semaphore_waits[7]->id &&
+                           q.semaphore_waits[1]->sequence<q.semaphore_waits[7]->sequence &&
+                           !q.joins[8] && !q.flag_waits[8] && !q.mutex_waits[8] && !q.sleep_waits[8] && !q.semaphore_waits[8] &&
+                           !mem.covers(Memory::worker_stack_at(7),1) && !mem.covers(Memory::worker_tls_at(7),1)){
+                            target=8;reuse=true;
+                        }
                     }
                 }else if(!current && q.detached_reuse && q.master_reaped){
                     const bool allow_detached=flags==0 && q.reuse_stats.creates<PpuThreadPair::reuse_limit;
@@ -2675,7 +2787,7 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
                 child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
                 child.parent=current;child.creator_id=q.id(current);child.priority=static_cast<std::uint32_t>(prio);
-                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?0x100000eull:0x1000008ull+q.reuse_stats.creates):wave?0x100000cull:sequential?0x100000dull:PpuThreadPair::original_id(target);
+                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?0x100000eull+q.reuse_stats.creates:0x1000008ull+q.reuse_stats.creates):wave?0x100000cull:sequential?0x100000dull:PpuThreadPair::original_id(target);
                 if(reuse){++q.reuse_stats.creates;q.reuse_stats.last_id=child.tid;q.reuse_stats.last_slot=target-1;}
                 if(wave){++q.wave_stats.creates;q.wave_stats.id=child.tid;q.wave_stats.slot=target-1;}
                 if(sequential){++q.sequential_stats.creates;q.sequential_stats.id=child.tid;}
@@ -2831,7 +2943,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         main_cpu_=&ppu; main_memory_=&memory;
         if(gcm_flip_handler_)gcm_flip_handler_->initial_toc=ppu.gpr[2];
     }
-    if(budget && (ram_output_ || tty_large_capture_ || event_flags_enabled_ || rsx_resources_) && (main_cpu_!=&ppu || main_memory_!=&memory))
+    if(budget && (ram_output_ || tty_large_capture_ || event_flags_enabled_ || rsx_resources_ || sparse_spinlock_init_) && (main_cpu_!=&ppu || main_memory_!=&memory))
         return {{Stop::model_limit,0,ppu.pc,0}}; // cannot terminate or change another address space
     if (terminal_) {
         auto result = *terminal_;
@@ -2913,7 +3025,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=gcm_flip_handler_ && imp->gcm_flip_handler()
+            const auto outcome=sparse_spinlock_lock_enabled_ && imp->sparse_spinlock_lock()
+                ?sparse_spinlock_lock(ppu,memory)
+                :sparse_spinlock_init_ && imp->sparse_spinlock_initialize()
+                ?sparse_spinlock_initialize(ppu,memory)
+                :gcm_flip_handler_ && imp->gcm_flip_handler()
                 ?gcm_flip_handler_import(ppu,memory)
                 :gcm_bind_tile_enabled_ && imp->gcm_bind_tile()
                 ?gcm_bind_tile_import(ppu,memory)
@@ -3015,6 +3131,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             break;
         }
+        case 330: {
+            const auto outcome=mmapper_address_reservation_enabled_
+                ?mmapper_reserve_address(ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 348: case 352: { // process-private allocation and quota query
             if(const auto outcome=query_or_allocate_memory(number,ppu,memory);outcome!=Stop::running){
                 trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
@@ -3060,6 +3182,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             break;
         }
         case process_exit:
+            mmapper_address_reservation_.reset();
+            sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
             if(ram_output_)ram_output_->process_terminated();
             if(event_flags_enabled_)close_event_flags();
             if(rsx_resources_){memory.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}

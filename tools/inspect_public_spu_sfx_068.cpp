@@ -1,4 +1,5 @@
-// Explicit 1MiB cumulative ALU observer with strict SFX witness.
+// Explicit ALU observer with exact SFX witness. Default binary remains 1MiB.
+// The separate 069 diagnostic includes this implementation with a fixed 2MiB profile.
 #include "cellseed/spu_elf.hpp"
 #include "cellseed/spu_printf_event.hpp"
 #include <charconv>
@@ -12,12 +13,21 @@
 #include <source_location>
 #include <vector>
 using namespace cellseed;
+namespace {
+#if defined(CELLSEED_SPU_OBSERVER_069_2M)
+constexpr auto sink_profile=SpuPrintfSinkProfile::drainable_256k_2m;
+constexpr unsigned cumulative_cap=2097152,call_cap=36000;
+#else
+constexpr auto sink_profile=SpuPrintfSinkProfile::drainable_256k_1m;
+constexpr unsigned cumulative_cap=1048576,call_cap=18000;
+#endif
+}
 int main(int argc,char** argv)try{
     if(argc!=4)throw std::runtime_error("expected alu/fpu, pinned ELF and maximum call count");
     unsigned requested=0;const std::string_view limit=argv[3];
     const auto parsed=std::from_chars(limit.data(),limit.data()+limit.size(),requested);
-    if(parsed.ec!=std::errc{}||parsed.ptr!=limit.data()+limit.size()||requested<1||requested>18000)
-        throw std::runtime_error("call count outside 1..18000");
+    if(parsed.ec!=std::errc{}||parsed.ptr!=limit.data()+limit.size()||requested<1||requested>call_cap)
+        throw std::runtime_error("call count outside 1.."+std::to_string(call_cap));
     const bool alu=std::string_view(argv[1])=="alu";
     if(!alu)throw std::runtime_error("ALU mode required");
     const unsigned size=alu?122932:30260,entry=alu?0xd0:0xf0,pc=alu?0x16d84:0x41c4,
@@ -39,8 +49,8 @@ int main(int argc,char** argv)try{
     }
     Memory ram(64);
     MfcChannels channels(ram,spu,InboundMailboxProfile{4},OutboundMailboxProfile{1},InterruptMailboxProfile{1});
-    SpuPrintfEventHost host(spu,channels,{7,9,1},SpuPrintfSinkProfile::drainable_256k_1m);
-    require(host.attached()&&host.sink_capacity()==262144&&host.cumulative_capacity()==1048576);
+    SpuPrintfEventHost host(spu,channels,{7,9,1},sink_profile);
+    require(host.attached()&&host.sink_capacity()==262144&&host.cumulative_capacity()==cumulative_cap);
     spu.pc=entry;
     auto run=channels.run(prefix);
     require(run.reason==Stop::budget&&run.retired==prefix&&spu.pc==pc&&channels.host_peek_outbound()==arg);
@@ -48,6 +58,12 @@ int main(int argc,char** argv)try{
         std::uint32_t value=0;require(spu.local.fetch32(pos,value));return value;
     };
     unsigned retired=prefix,completed=0,special=0,signaling=0,negative_quiet=0,negative_canonical=0,negative_signaling=0,addx=0,reserved_addx=0,sfh=0,sfx=0,reserved_sfx=0,drained=0,chunk_count=0;
+#if defined(CELLSEED_SPU_OBSERVER_070_MPYS)
+    unsigned mpys=0;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_071_MPYHH)
+    unsigned mpyhh=0;
+#endif
     std::vector<std::uint8_t> chunk(262144,0xcc);
     std::string_view boundary="call-limit";
     std::uint32_t blocked_opcode=0;
@@ -225,6 +241,62 @@ int main(int argc,char** argv)try{
                 require(spu.local.flat_bytes_equal(before_memory));
                 for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
                 require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#if defined(CELLSEED_SPU_OBSERVER_070_MPYS)
+            }else if(alu&&(code>>21)==0x3c7){
+                const auto rb=(code>>14)&127u;
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                auto expected=before_regs;
+                // Independent signed 64-bit multiplication and mathematical
+                // floor division; production uses unsigned product bits.
+                const auto as_signed=[](std::uint32_t raw){
+                    const auto low=static_cast<std::int64_t>(raw%65536u);
+                    return low>=32768?low-65536:low;
+                };
+                for(unsigned lane=0;lane<4;++lane){
+                    const auto product=as_signed(before_regs[ra][lane])*as_signed(before_regs[rb][lane]);
+                    const auto high=product/65536-(product%65536<0?1:0);
+                    expected[rt][lane]=static_cast<std::uint32_t>(high);
+                }
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==Stop::budget&&run.retired==1&&spu.pc==before_pc+4&&spu.gpr==expected);
+                ++mpys;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_071_MPYHH)
+            }else if(alu&&(code>>21)==0x3c6){
+                const auto rb=(code>>14)&127u;
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                auto expected=before_regs;
+                // Independent signed 64-bit multiplication after selecting
+                // high halfwords via division; not production bit shifts.
+                const auto as_high=[](std::uint32_t raw){
+                    const auto high=static_cast<std::int64_t>(raw/65536u);
+                    return high>=32768?high-65536:high;
+                };
+                for(unsigned lane=0;lane<4;++lane)
+                    expected[rt][lane]=static_cast<std::uint32_t>(
+                        as_high(before_regs[ra][lane])*as_high(before_regs[rb][lane]));
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==Stop::budget&&run.retired==1&&spu.pc==before_pc+4&&spu.gpr==expected);
+                ++mpyhh;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
             }else if(!special_case){
                 run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
             }else{
@@ -304,7 +376,14 @@ int main(int argc,char** argv)try{
     require(host.produced_bytes()==drained+host.output().size()&&host.produced_bytes()<=host.cumulative_capacity());
     std::cout<<std::dec<<"completed="<<completed<<" retired="<<retired<<" bytes="<<host.produced_bytes()
              <<" drained="<<drained<<" chunks="<<chunk_count<<" tail_bytes="<<host.output().size()
-             <<" special="<<special<<" signaling="<<signaling<<" negative_quiet="<<negative_quiet<<" negative_canonical="<<negative_canonical<<" negative_signaling="<<negative_signaling<<" addx="<<addx<<" reserved_addx="<<reserved_addx<<" sfh="<<sfh<<" sfx="<<sfx<<" reserved_sfx="<<reserved_sfx<<" pc=0x"<<std::hex<<spu.pc<<" boundary="<<boundary<<" blocked_opcode=0x"<<blocked_opcode<<" blocker_input=";
+             <<" special="<<special<<" signaling="<<signaling<<" negative_quiet="<<negative_quiet<<" negative_canonical="<<negative_canonical<<" negative_signaling="<<negative_signaling<<" addx="<<addx<<" reserved_addx="<<reserved_addx<<" sfh="<<sfh<<" sfx="<<sfx<<" reserved_sfx="<<reserved_sfx;
+#if defined(CELLSEED_SPU_OBSERVER_070_MPYS)
+    std::cout<<" mpys="<<mpys;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_071_MPYHH)
+    std::cout<<" mpyhh="<<mpyhh;
+#endif
+    std::cout<<" pc=0x"<<std::hex<<spu.pc<<" boundary="<<boundary<<" blocked_opcode=0x"<<blocked_opcode<<" blocker_input=";
     auto print_quad=[&](const Spu::Quad& value){
         for(unsigned i=0;i<4;++i){if(i)std::cout<<",";std::cout<<std::setw(8)<<std::setfill('0')<<value[i];}
     };

@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.57 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.58 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,21 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
+## New in 0.58
+
+- Separate bounded 2 MiB cumulative SPU printf observer, strict MPYS and MPYHH integer operations. Original unmodified ALU produces 31,752 complete records /2,012,283 exact bytes against both modern and historic public references; 441 actual MPYHH and 441 MPYS witnesses. Natural next unsupported MPYHHA remains refused. Previous caps and historical prefix proofs preserved.
+- Explicit two- and three-detached semaphore profiles with independent live waits, genuine fresh IDs, finite virtual timeout and atomic lifetime/alias checks. Original semaphore still emits exact 1,841/2,072 bytes but advances to 178,641 retired with three actual detached waits (two indefinite and one 900s virtual deadline); next joinable poster refused.
+- New explicit sparse static-image loader for a modern, independently built official PSL1GHT rsxtimestamp plaintext ELF. High non-executable RO/RW segments and zero-file TLS template validation, separate bounded mapping, strict original loader preserved. Actual guest progresses through 376 retired/4 imports, two genuine spinlock initializations, a 256 MiB virtual address reservation without physical backing, and one explicitly modeled uncontended lock. Actual next unlock remains refused. No GCM context or rendered frame.
+- Reference shader MAX, FLR, adjacent FRC pair and MAD exact-domain support; independently isolated actual static3/static4 witnesses and full intermediate register-bank tests. Three MAD paths (production/fused/noncontracted) agree within proven exact domain. No live RSX or complete shader claim.
+- Integrated Linux Release and 687/687 portable Linux QA passed, 48 new standalone cases, package tests 5/5, merged original ALU/semaphore/rsxtimestamp and MAX/FLR/MAD/FRC-pair Vulkan proofs. Independently targeted ASan/UBSan passed. Native Windows and automated CI validation are tracked separately.
+
 ## New in 0.57
 
 - Bounded host-owned SPU printf draining with an explicit 1 MiB cumulative cap (prior 8/64/256 KiB sinks remain unchanged). Strict SFH and SFX and a separately opt-in observed SFX carry-LSB-only policy. Original untouched ALU advances to 16,521 output records, 1,048,524 exact bytes against both modern and historical references; strict SFX stops at 11,027 records/696,908 bytes on reserved carry bits. Actual SFX 5,497 instructions, 4,973 reserved-input witnesses. The FPU drain proof covers all 16,490 concrete reference records /1,048,100 bytes; seven missing reference records remain explicitly unverified. No universal reserved-input behaviour or guest exit claim.
 - Explicit bounded semaphore profiles implement validated object count, waiter ordering, post, timeout, real join and safe fresh-ID slot reuse, then first detached worker after two real joins. Original unchanged semaphore test now reproduces 1,841/2,072 reference TTY bytes at 178,454 retired, first actual detached worker pending semaphore wait, next creation refused. Old event-flag output remains exact but actual raw syscall 988 remains unsupported.
 - Static1 original first live FIFO capture independently validates all 45 packets and source VP/FP/vertices, without executing tiles. Separate explicitly enabled metadata prefix advances GET from 0x1000 to 0x1124, 23 state packets /50 writes /42 registers, preserving memory and REF, then refuses actual CLEAR_SURFACE method 0x1d94 while compressed depth remains unsupported. No renderer or publication claim.
 - Separate bounded offscreen reference for the original static1 capture: six VP results (72 words), 4096 exact-half pixels and 921600 logical D24 depth samples; not live RSX. Public expected PNG center comparison retains 32 mismatches of 512 eligible samples (maximum channel delta 1). New FRC and MIN reference instructions from original static4 shader: exact Vulkan probes and 20,520 raw binary32 words per operation, bounded domains only; no full shader or PS3 hardware fidelity claim.
-- Integrated Linux Release and 639/639 portable Linux QA passed; 43 new standalone cases, package tests 5/5, prior original event and experimental two-frame regressions, merged real semaphore/SPU/static1 and Vulkan FRC/MIN/capture proofs. Independently targeted ASan/UBSan passed. Native Windows and automated CI validation are tracked separately.
+- Integrated Linux Release and 639/639 portable Linux QA passed; 43 new standalone cases, package tests 5/5, prior original event and experimental two-frame regressions, merged real semaphore/SPU/static1 and Vulkan FRC/MIN/capture proofs. Independently targeted ASan/UBSan passed. Native Windows QA 639/639, all nine diagnostics and both GitHub Actions passed at `57c9e10`.
 
 ## New in 0.56
 

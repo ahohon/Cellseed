@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.58
+
+- Distinct 2MiB cumulative observer and MPYS/MPYHH. Actual ALU31,752/2,012,283 exact both references, prior cap/replay preserved; next MPYHHA refused.
+- Actual three bounded detached semaphore waiters (two indefinite, one 900s virtual deadline); original1,841/2,072 bytes exact, 178,641 retired.
+- Explicit modern PSL1GHT sparse ELF profile, high RO/RW static mappings, init/virtual-only mmapper reservation/uncontended lock, real original rsxtimestamp376 retired; next unlock refused, no GCM.
+- MAX/FLR, actual contiguous FRC pair and exact-domain MAD shader reference tests with full raw verification, no live renderer/FPS.
+- Integrated Linux Release, 687/687 portable Linux QA and 5/5 package tests passed, with merged actual and independent targeted ASan/UBSan proofs. Windows native and CI validation tracked separately.
+
 ## 0.57
 
 - SPU explicit 1MiB cumulative host drain; strict SFH/SFX and experimental carry-LSB SFX. Actual ALU16,521/1,048,524 bytes exact both references; strict11,027/696,908 exact. FPU16,490 concrete records, seven missing references unverified.
 - Explicit semaphore/reuse/first detached profile, actual 1,841/2,072 exact TTY bytes, 178,454 retired and real pending wait.
 - Actual static1 45-packet validation and metadata-only GET0x1124; 23 packets/50 writes/42 registers, CLEAR_SURFACE refused, compressed tile not executed.
 - Separate actual-capture reference and bounded FRC/MIN original shader arithmetic CPU/Vulkan proofs; no live renderer or FPS claim.
-- Integrated Linux Release, 639/639 portable Linux QA and 5/5 package tests passed, with merged actual and independent targeted ASan/UBSan proofs. Windows native and CI validation tracked separately.
+- Integrated Linux Release, 639/639 portable Linux QA and 5/5 package tests passed, with merged actual and independent targeted ASan/UBSan proofs. Native Windows QA 639/639, all nine diagnostics and both GitHub Actions passed at `57c9e10`.
 
 ## 0.56
 

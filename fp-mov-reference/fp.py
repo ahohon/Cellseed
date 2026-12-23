@@ -1,4 +1,4 @@
-"""Bounded full-float MOV, MUL, ADD, exact-grid DP3/FRC, multi-register MIN, exact-half literal MOV and texture-unit-zero TEX programs."""
+"""Bounded full-float MOV, MUL, ADD, exact-grid DP3/MAD/FRC/FLR and two-FRC windows, multi-register MIN/MAX, exact-half literal MOV and texture-unit-zero TEX programs."""
 from dataclasses import dataclass
 import math
 from struct import pack, unpack
@@ -142,21 +142,24 @@ class MinInstruction:
     rhs: tuple
     write_mask: int
 
+    comparison_name = "MIN"
+    def select(self,a,b):return a if a<=b else b
+
     def execute(self, bank):
         if len(bank)!=4 or any(len(r)!=4 for r in bank):
-            raise Unsupported("incomplete MIN register bank")
+            raise Unsupported(f"incomplete {self.comparison_name} register bank")
         def normal(reg,lane):
             value=bank[reg][lane]
             if value is None or not math.isfinite(value) or _float32(value)!=value or (value!=0 and abs(value)<2**-126):
-                raise Unsupported("MIN requires defined finite-normal binary32 or zero")
+                raise Unsupported(f"{self.comparison_name} requires defined finite-normal binary32 or zero")
             return value
         result=[]
         for i in range(4):
             if self.write_mask&(1<<i):
                 a,b=normal(self.lhs_reg,self.lhs[i]),normal(self.rhs_reg,self.rhs[i])
                 if a==b==0 and math.copysign(1,a)!=math.copysign(1,b):
-                    raise Unsupported("MIN mixed signed-zero tie outside reference domain")
-                result.append(a if a<=b else b)
+                    raise Unsupported(f"{self.comparison_name} mixed signed-zero tie outside reference domain")
+                result.append(self.select(a,b))
             else:result.append(bank[self.dst][i])
         # Snapshot all active operands before replacing the destination.
         return tuple(tuple(result) if j==self.dst else tuple(r) for j,r in enumerate(bank))
@@ -166,7 +169,7 @@ class MinInstruction:
         dst=_swizzle_glsl(active)
         lhs=_swizzle_glsl(tuple(self.lhs[i] for i in active))
         rhs=_swizzle_glsl(tuple(self.rhs[i] for i in active))
-        return f"r{self.dst}.{dst}=min(r{self.lhs_reg}.{lhs},r{self.rhs_reg}.{rhs});"
+        return f"r{self.dst}.{dst}={self.comparison_name.lower()}(r{self.lhs_reg}.{lhs},r{self.rhs_reg}.{rhs});"
 
 def decode_min_instruction(raw, *, end):
     """Canonical full-float unconditional MIN; bounded R0..R3 register bank."""
@@ -177,6 +180,136 @@ def decode_min_instruction(raw, *, end):
             y & ~((255<<9)|(3<<2)) != 0 or z!=0x0001c800):
         raise Unsupported("expected canonical full-float MIN R0..3, two R0..3 swizzled operands")
     return MinInstruction((w>>1)&3,(x>>2)&3,(y>>2)&3,_swizzle(x),_swizzle(y),mask)
+
+@dataclass(frozen=True)
+class MaxInstruction(MinInstruction):
+    comparison_name = "MAX"
+    def select(self,a,b):return a if a>=b else b
+
+def decode_max_instruction(raw, *, end):
+    """Canonical full-float unconditional MAX; bounded R0..R3 bank."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~((15<<9)|(3<<1)) != (0x09000000|int(end)) or not mask or
+            x & ~((255<<9)|(3<<2)) != 0x1c9c0000 or
+            y & ~((255<<9)|(3<<2)) != 0 or z!=0x0001c800):
+        raise Unsupported("expected canonical full-float MAX R0..3, two R0..3 swizzled operands")
+    return MaxInstruction((w>>1)&3,(x>>2)&3,(y>>2)&3,_swizzle(x),_swizzle(y),mask)
+
+@dataclass(frozen=True)
+class RegisterFractionInstruction:
+    dst: int
+    src_reg: int
+    lanes: tuple
+    write_mask: int
+
+    def execute(self, bank):
+        if len(bank)!=4 or any(len(r)!=4 for r in bank):
+            raise Unsupported("incomplete register FRC bank")
+        src=bank[self.src_reg]
+        result=FrcInstruction(self.lanes,self.write_mask).execute(src)
+        # FrcInstruction computes from a snapshot of source; untouched lanes
+        # of distinct destinations are preserved, not copied from source.
+        dst=tuple(result[i] if self.write_mask&(1<<i) else bank[self.dst][i] for i in range(4))
+        return tuple(dst if i==self.dst else tuple(r) for i,r in enumerate(bank))
+
+    def glsl_statement(self):
+        active=tuple(i for i in range(4) if self.write_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        src=_swizzle_glsl(tuple(self.lanes[i] for i in active))
+        return f"r{self.dst}.{dst}=fract(r{self.src_reg}.{src});"
+
+def decode_register_frc_instruction(raw, *, end):
+    """Canonical full-float unconditional FRC R0..3, one swizzled R0..3."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~((15<<9)|(3<<1)) != (0x10000000|int(end)) or not mask or
+            x & ~((255<<9)|(3<<2)) != 0x1c9c0000 or y!=0x0001c800 or z!=0x0001c800):
+        raise Unsupported("expected canonical full-float FRC R0..3, one R0..3 swizzled operand")
+    return RegisterFractionInstruction((w>>1)&3,(x>>2)&3,_swizzle(x),mask)
+
+@dataclass(frozen=True)
+class MadInstruction:
+    dst: int
+    a_reg: int
+    b_reg: int
+    c_reg: int
+    a: tuple
+    b: tuple
+    c: tuple
+    write_mask: int
+
+    def execute(self, bank):
+        if len(bank)!=4 or any(len(r)!=4 for r in bank):
+            raise Unsupported("incomplete MAD register bank")
+        def grid(reg,lane):
+            v=bank[reg][lane]
+            if (v is None or not math.isfinite(v) or abs(v)>2 or v*256!=int(v*256)
+                    or (v==0 and math.copysign(1,v)<0)):
+                raise Unsupported("MAD requires defined signed exact Q8 lanes in [-2,2], no -0")
+            return int(v*256)
+        result=list(bank[self.dst])
+        for j in range(4):
+            if self.write_mask&(1<<j):
+                x,y,z=grid(self.a_reg,self.a[j]),grid(self.b_reg,self.b[j]),grid(self.c_reg,self.c[j])
+                # Exact binary32 product and sum: numerator magnitude <=
+                # 512*512 + 256*512 = 393216 (<2^19), denominator 65536.
+                # Fused and unfused multiply/add coincide on this domain.
+                result[j]=(x*y+256*z)/65536
+        return tuple(tuple(result) if i==self.dst else tuple(r) for i,r in enumerate(bank))
+
+    def glsl_statement(self):
+        active=tuple(i for i in range(4) if self.write_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        a=_swizzle_glsl(tuple(self.a[i] for i in active))
+        b=_swizzle_glsl(tuple(self.b[i] for i in active))
+        c=_swizzle_glsl(tuple(self.c[i] for i in active))
+        return f"r{self.dst}.{dst}=r{self.a_reg}.{a}*r{self.b_reg}.{b}+r{self.c_reg}.{c};"
+
+def decode_mad_instruction(raw, *, end):
+    """Canonical full-float unconditional MAD R0..3, three swizzled R0..3."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~((15<<9)|(3<<1)) != (0x04000000|int(end)) or not mask or
+            x & ~((255<<9)|(3<<2)) != 0x1c9c0000 or
+            y & ~((255<<9)|(3<<2)) != 0 or z & ~((255<<9)|(3<<2)) != 0):
+        raise Unsupported("expected canonical full-float MAD R0..3, three R0..3 swizzled operands")
+    return MadInstruction((w>>1)&3,(x>>2)&3,(y>>2)&3,(z>>2)&3,_swizzle(x),_swizzle(y),_swizzle(z),mask)
+
+@dataclass(frozen=True)
+class FloorInstruction:
+    dst: int
+    src_reg: int
+    lanes: tuple
+    write_mask: int
+
+    def execute(self, bank):
+        if len(bank)!=4 or any(len(r)!=4 for r in bank):
+            raise Unsupported("incomplete FLR register bank")
+        out=list(bank[self.dst])
+        for i in range(4):
+            if not self.write_mask&(1<<i):continue
+            v=bank[self.src_reg][self.lanes[i]]
+            if (v is None or not math.isfinite(v) or abs(v)>2 or v*256!=int(v*256)
+                    or (v==0 and math.copysign(1,v)<0)):
+                raise Unsupported("FLR requires defined signed exact Q8 lanes in [-2,2], no -0")
+            out[i]=float(int(v*256)//256)
+        return tuple(tuple(out) if i==self.dst else tuple(r) for i,r in enumerate(bank))
+
+    def glsl_statement(self):
+        active=tuple(i for i in range(4) if self.write_mask&(1<<i))
+        dst=_swizzle_glsl(active)
+        src=_swizzle_glsl(tuple(self.lanes[i] for i in active))
+        return f"r{self.dst}.{dst}=floor(r{self.src_reg}.{src});"
+
+def decode_floor_instruction(raw, *, end):
+    """Canonical full-float unconditional FLR R0..3, one swizzled R0..3."""
+    w,x,y,z=_instruction(raw)
+    mask=(w>>9)&15
+    if (w & ~((15<<9)|(3<<1)) != (0x11000000|int(end)) or not mask or
+            x & ~((255<<9)|(3<<2)) != 0x1c9c0000 or y!=0x0001c800 or z!=0x0001c800):
+        raise Unsupported("expected canonical full-float FLR R0..3, one R0..3 swizzled operand")
+    return FloorInstruction((w>>1)&3,(x>>2)&3,_swizzle(x),mask)
 
 @dataclass(frozen=True)
 class RegisterInputMov:
@@ -339,6 +472,125 @@ class MultiMinProgram(Program):
                 "layout(location=0) out vec4 target;\n"
                 f"void main(){{{first}{self.operation.glsl_statement()}target=r0;}}\n")
 
+@dataclass(frozen=True)
+class MultiMaxProgram(MultiMinProgram):
+    operation: MaxInstruction
+
+    def evaluate(self,varying):
+        if len(varying)!=4:raise Unsupported("incomplete varying")
+        bank=[[None]*4 for _ in range(4)]
+        for m in self.initializers:
+            for i in range(4):
+                if m.write_mask&(1<<i):bank[m.dst][i]=varying[m.lanes[i]]
+        return self.operation.execute(bank)[self.operation.dst]
+
+    def glsl(self):
+        first="vec4 r0,r1,r2,r3;"
+        for m in self.initializers:
+            active=tuple(i for i in range(4) if m.write_mask&(1<<i))
+            dst=_swizzle_glsl(active);src=_swizzle_glsl(tuple(m.lanes[i] for i in active))
+            first+=f"r{m.dst}.{dst}={self.source}.{src};"
+        return ("#version 450\nlayout(location=0) in vec4 "+self.source+";\n"
+                "layout(location=0) out vec4 target;\n"
+                f"void main(){{{first}{self.operation.glsl_statement()}target=r{self.operation.dst};}}\n")
+
+@dataclass(frozen=True)
+class MultiFloorProgram(MultiMaxProgram):
+    operation: FloorInstruction
+
+@dataclass(frozen=True)
+class TwoFrcProgram(MultiMinProgram):
+    operation: tuple
+
+    def evaluate_intermediates(self,varying):
+        if len(varying)!=4:raise Unsupported("incomplete varying")
+        bank=tuple(tuple(None for _ in range(4)) for _ in range(4))
+        for m in self.initializers:
+            value=tuple(varying[m.lanes[i]] if m.write_mask&(1<<i) else None for i in range(4))
+            bank=tuple(value if j==m.dst else r for j,r in enumerate(bank))
+        first=self.operation[0].execute(bank)
+        second=self.operation[1].execute(first)
+        return first,second
+
+    def evaluate(self,varying):
+        return self.evaluate_intermediates(varying)[1][self.operation[1].dst]
+
+    def glsl(self):
+        first="vec4 r0,r1,r2,r3;"
+        for m in self.initializers:
+            active=tuple(i for i in range(4) if m.write_mask&(1<<i))
+            dst=_swizzle_glsl(active);src=_swizzle_glsl(tuple(m.lanes[i] for i in active))
+            first+=f"r{m.dst}.{dst}={self.source}.{src};"
+        stmt="".join(op.glsl_statement() for op in self.operation)
+        return ("#version 450\nlayout(location=0) in vec4 "+self.source+";\n"
+                "layout(location=0) out vec4 target;\n"
+                f"void main(){{{first}{stmt}target=r{self.operation[1].dst};}}\n")
+
+def _decode_two_frc(local,offset,moves,masks,index):
+    # Exactly two genuine nonterminal FRC rows, then canonical terminal
+    # identity MOV from the second destination. No arbitrary sequence.
+    if not moves:raise Unsupported("two-FRC window requires input MOV")
+    pos=offset+index*16
+    ops=tuple(decode_register_frc_instruction(local[pos+j*16:pos+(j+1)*16],end=False) for j in range(2))
+    live=masks.copy()
+    for op in ops:
+        if any(not live[op.src_reg]&(1<<op.lanes[j]) for j in range(4) if op.write_mask&(1<<j)):
+            raise Unsupported("two-FRC window reads undefined temporary lane")
+        live[op.dst]|=op.write_mask
+    if live[ops[1].dst]!=15:raise Unsupported("two-FRC window leaves undefined output lane")
+    if _instruction(local[pos+32:pos+48])!=(0x01001e01,0x1c9dc800|(ops[1].dst<<2),0x0001c800,0x0001c800):
+        raise Unsupported("two-FRC window requires canonical terminal identity MOV to R0")
+    selected=tuple(m.lanes[j] for m in moves for j in range(4) if m.write_mask&(1<<j))
+    return TwoFrcProgram(moves[0].source,(),tuple(moves),ops,selected)
+
+@dataclass(frozen=True)
+class MultiMadProgram(MultiMaxProgram):
+    operation: MadInstruction
+
+def _decode_multi_mad(local,offset,moves,masks,index):
+    # One actual nonterminal MAD with strict identity export from its dst.
+    pos=offset+index*16
+    op=decode_mad_instruction(local[pos:pos+16],end=False)
+    if not moves:raise Unsupported("MAD requires input MOV")
+    for j in range(4):
+        if op.write_mask&(1<<j) and any(not masks[r]&(1<<lanes[j]) for r,lanes in
+                                       ((op.a_reg,op.a),(op.b_reg,op.b),(op.c_reg,op.c))):
+            raise Unsupported("MAD reads undefined temporary lane")
+    if masks[op.dst]|op.write_mask!=15:raise Unsupported("MAD leaves undefined output lane")
+    if _instruction(local[pos+16:pos+32])!=(0x01001e01,0x1c9dc800|(op.dst<<2),0x0001c800,0x0001c800):
+        raise Unsupported("MAD requires canonical terminal identity MOV to R0")
+    selected=tuple(m.lanes[j] for m in moves for j in range(4) if m.write_mask&(1<<j))
+    return MultiMadProgram(moves[0].source,(),tuple(moves),op,selected)
+
+def _decode_multi_floor(local,offset,moves,masks,index):
+    # A real nonterminal FLR and strict identity export from its destination.
+    pos=offset+index*16
+    op=decode_floor_instruction(local[pos:pos+16],end=False)
+    if not moves:raise Unsupported("FLR requires input MOV")
+    for j in range(4):
+        if op.write_mask&(1<<j) and not masks[op.src_reg]&(1<<op.lanes[j]):
+            raise Unsupported("FLR reads undefined temporary lane")
+    if masks[op.dst]|op.write_mask!=15:raise Unsupported("FLR leaves undefined output lane")
+    if _instruction(local[pos+16:pos+32])!=(0x01001e01,0x1c9dc800|(op.dst<<2),0x0001c800,0x0001c800):
+        raise Unsupported("FLR requires canonical terminal identity MOV to R0")
+    selected=tuple(m.lanes[j] for m in moves for j in range(4) if m.write_mask&(1<<j))
+    return MultiFloorProgram(moves[0].source,(),tuple(moves),op,selected)
+
+def _decode_multi_max(local,offset,moves,masks,index):
+    # Genuine nonterminal MAX followed by one canonical full identity MOV
+    # from its destination into terminal R0. No other instruction admitted.
+    pos=offset+index*16
+    op=decode_max_instruction(local[pos:pos+16],end=False)
+    if not moves:raise Unsupported("MAX requires input MOV")
+    for j in range(4):
+        if op.write_mask&(1<<j) and (not masks[op.lhs_reg]&(1<<op.lhs[j]) or not masks[op.rhs_reg]&(1<<op.rhs[j])):
+            raise Unsupported("MAX reads undefined temporary lane")
+    if masks[op.dst]|op.write_mask!=15:raise Unsupported("MAX leaves undefined output lane")
+    if _instruction(local[pos+16:pos+32])!=(0x01001e01,0x1c9dc800|(op.dst<<2),0x0001c800,0x0001c800):
+        raise Unsupported("MAX requires canonical terminal identity MOV to R0")
+    selected=tuple(m.lanes[j] for m in moves for j in range(4) if m.write_mask&(1<<j))
+    return MultiMaxProgram(moves[0].source,(),tuple(moves),op,selected)
+
 def _decode_multi_min(local,offset):
     # At most three input MOVs with distinct destination registers and one
     # terminal MIN to R0. All MOVs read the same proven COL0 or TEX0 varying.
@@ -347,6 +599,10 @@ def _decode_multi_min(local,offset):
     for i in range(4):
         raw=local[offset+i*16:offset+(i+1)*16]
         w,_,_,_=_instruction(raw)
+        if (w>>24)&63==4:return _decode_multi_mad(local,offset,moves,masks,i)
+        if (w>>24)&63==0x10:return _decode_two_frc(local,offset,moves,masks,i)
+        if (w>>24)&63==0x11:return _decode_multi_floor(local,offset,moves,masks,i)
+        if (w>>24)&63==9:return _decode_multi_max(local,offset,moves,masks,i)
         if (w>>24)&63==8:
             if len(moves)<2:raise Unsupported("multi-register MIN requires at least two input MOVs")
             op=decode_min_instruction(raw,end=True)
@@ -443,7 +699,7 @@ def _decode_bound_input(local, offset):
     # never as a replacement for existing MOV/MUL/ADD/DP3/FRC paths.
     if len(local)>=offset+32:
         second_word,_,_,_=_instruction(local[offset+16:offset+32])
-        if (w>>24)&63==1 and (second_word>>24)&63==1:
+        if (w>>24)&63==1 and ((second_word>>24)&63 in (1,4,9,0x11) or ((second_word>>24)&63==0x10 and not second_word&1)):
             return _decode_multi_min(local,offset)
     initial, mask = _input_mov(first, False)
     second=local[offset+16:offset+32]

@@ -86,10 +86,10 @@ std::string_view name(SpuPrintfEventStatus status) noexcept {
 SpuPrintfEventHost::SpuPrintfEventHost(Spu& spu,MfcChannels& channels,OwnedSpuPrintfAttachment attachment,
                                        SpuPrintfSinkProfile sink) noexcept
     : spu_(spu),channels_(channels),attachment_(attachment),
-      sink_capacity_(sink==SpuPrintfSinkProfile::extended_256k||sink==SpuPrintfSinkProfile::drainable_256k_1m?max_sink_limit_:
+      sink_capacity_(sink==SpuPrintfSinkProfile::extended_256k||sink==SpuPrintfSinkProfile::drainable_256k_1m||sink==SpuPrintfSinkProfile::drainable_256k_2m?max_sink_limit_:
                      sink==SpuPrintfSinkProfile::extended_64k?medium_sink_limit_:default_sink_limit_),
-      drain_enabled_(sink==SpuPrintfSinkProfile::drainable_256k_1m),
-      cumulative_capacity_(drain_enabled_?max_cumulative_limit_:sink_capacity_),
+      drain_enabled_(sink==SpuPrintfSinkProfile::drainable_256k_1m||sink==SpuPrintfSinkProfile::drainable_256k_2m),
+      cumulative_capacity_(sink==SpuPrintfSinkProfile::drainable_256k_2m?larger_cumulative_limit_:drain_enabled_?max_cumulative_limit_:sink_capacity_),
       output_(new(std::nothrow) std::uint8_t[sink_capacity_]) {
     if(attachment_fields_valid()&&!channels_.printf_event_owner_)
         channels_.printf_event_owner_=this;

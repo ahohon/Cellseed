@@ -21,6 +21,15 @@ struct Result {
 
 struct GuestRange { std::uint64_t begin, length; };
 struct UserMemorySize { std::uint32_t total, available; };
+// Explicit high static image backing; never a heap or device mapping.
+// Enforce write permission for these new high regions, both CPU and HLE.
+// Existing flat image behavior is unchanged.
+struct SparseImageRegion {
+    std::uint32_t begin=0;
+    bool writable=false;
+    std::vector<std::uint8_t> bytes;
+};
+
 enum class RsxIoResult { ready, invalid, conflict };
 class Memory {
     std::vector<std::uint8_t> bytes_;
@@ -53,6 +62,9 @@ class Memory {
     std::uint32_t minimum_data_address_=0; // enable a null-page guard only on compact main startup
     [[nodiscard]] bool covers_stack(std::uint64_t a, std::uint64_t n) const noexcept;
     std::vector<GuestRange> image_writable_, image_readable_;
+    std::vector<SparseImageRegion> sparse_image_;
+    [[nodiscard]] const SparseImageRegion* sparse_region(std::uint64_t,std::uint64_t) const noexcept;
+
     [[nodiscard]] bool covers_heap(std::uint64_t a, std::uint64_t n) const noexcept;
     // Precondition: covers(a, positive count).
     [[nodiscard]] const std::uint8_t* data_at(std::uint64_t a) const noexcept;
@@ -121,6 +133,25 @@ public:
     [[nodiscard]] bool map_main_stack(std::uint32_t bytes=stack_bytes);
     [[nodiscard]] std::uint32_t main_stack_begin() const noexcept {return stack_end-static_cast<std::uint32_t>(main_stack_.size());}
     explicit Memory(std::size_t length) : bytes_(length) {}
+    // Explicit pre-start high image profile. Bounds exclude the low flat
+    // image, owned user arena, device mappings and stack. Each range is a
+    // separately backed, non-executable region, never a giant mapped hole.
+    static constexpr std::uint32_t sparse_image_begin=0x10000000u,sparse_image_end=0x20000000u;
+    static constexpr std::uint32_t sparse_image_bytes_limit=0x1000000u;
+    static constexpr std::size_t sparse_image_region_limit=8;
+    [[nodiscard]] bool install_sparse_image(std::vector<SparseImageRegion>&&) noexcept;
+    [[nodiscard]] bool has_sparse_image() const noexcept {return !sparse_image_.empty();}
+    [[nodiscard]] bool covers_sparse_image(std::uint64_t a,std::uint64_t n) const noexcept {
+        return sparse_region(a,n)!=nullptr;
+    }
+    [[nodiscard]] bool writable_sparse_range(std::uint64_t a,std::uint64_t n) const noexcept {
+        const auto* region=sparse_region(a,n);
+        return n && region && region->writable;
+    }
+    [[nodiscard]] bool matches_sparse_image(std::uint64_t a,std::uint64_t n,bool writable) const noexcept {
+        const auto* region=sparse_region(a,n);
+        return region && a==region->begin && n==region->bytes.size() && region->writable==writable;
+    }
     // Extent for loading the static image; excludes the separate data-only heap.
     void set_image_writable(std::vector<GuestRange> ranges) noexcept { image_writable_.swap(ranges); }
     void set_image_readable(std::vector<GuestRange> ranges) noexcept { image_readable_.swap(ranges); }

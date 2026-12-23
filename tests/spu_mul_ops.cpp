@@ -74,8 +74,9 @@ public:
         ++n;
     }
     void invalid() {
-        // Adjacent unimplemented instructions must not fall through to multiply.
-        for(U w:{0x78c10183u,0x78e10183u,0x79c10183u}) {
+        // Neighboring unsupported encodings still must not fall through to multiply.
+        // 0x3c7 MPYS and 0x3c6 MPYHH are verified separately.
+        for(U w:{0x79010183u,0x79210183u,0x79c10183u}) {
             const auto before=s.gpr;s.pc=0;s.local.write(0,4,w);
             const auto r=s.step();
             if(r.reason!=Stop::unsupported||r.retired||r.pc||r.opcode!=w||s.pc||

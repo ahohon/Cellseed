@@ -12,6 +12,24 @@ bool Memory::covers_region(const std::vector<std::uint8_t>& region,std::uint64_t
     const auto offset=a-base;
     return offset<=region.size() && n<=region.size()-offset;
 }
+const SparseImageRegion* Memory::sparse_region(std::uint64_t a,std::uint64_t n) const noexcept {
+    for(const auto& region:sparse_image_)
+        if(covers_region(region.bytes,region.begin,a,n))return &region;
+    return nullptr;
+}
+bool Memory::install_sparse_image(std::vector<SparseImageRegion>&& regions) noexcept {
+    if(!sparse_image_.empty() || regions.empty() || regions.size()>sparse_image_region_limit ||
+       bytes_.size()>sparse_image_begin || !heap_.empty() || !main_stack_.empty() ||
+       !rsx_device_.empty() || !rsx_local_.empty() || !rsx_context_.empty())return false;
+    std::uint64_t edge=sparse_image_begin,total=0;
+    for(const auto& r:regions){
+        if(r.begin<edge || r.begin%0x10000u || r.begin>=sparse_image_end ||
+           r.bytes.empty() || r.bytes.size()>sparse_image_end-r.begin ||
+           r.bytes.size()>sparse_image_bytes_limit-total)return false;
+        edge=std::uint64_t(r.begin)+r.bytes.size();total+=r.bytes.size();
+    }
+    sparse_image_.swap(regions);return true;
+}
 void Memory::clear_rsx_io() noexcept {
     rsx_ea_.fill(0);rsx_io_.fill(io_unmapped);
 }
@@ -226,6 +244,10 @@ std::uint64_t Memory::data_prefix(std::uint64_t a, std::uint64_t limit, bool wri
         return std::min<std::uint64_t>(limit,rsx_device_.size()-(a-rsx_device_base));
     if(covers_region(rsx_local_,rsx_local_base,a,1))
         return std::min<std::uint64_t>(limit,rsx_local_.size()-(a-rsx_local_base));
+    if(const auto* sparse=sparse_region(a,1)){
+        if(write && !sparse->writable)return 0;
+        return std::min<std::uint64_t>(limit,sparse->bytes.size()-(a-sparse->begin));
+    }
     limit=std::min<std::uint64_t>(limit, (std::uint64_t{1}<<32)-a);
     if (a < bytes_.size()) {
         limit=std::min<std::uint64_t>(limit, bytes_.size()-a);
@@ -257,6 +279,7 @@ bool Memory::valid_output(std::uint64_t a, unsigned width) const noexcept {
     if (a<minimum_data_address_) return false;
     if (covers_heap(a, width) || covers_stack(a,width) || covers_worker(a,width) ||
         covers_region(rsx_context_,rsx_context_base,a,width) || covers_region(rsx_device_,rsx_device_base,a,width) || covers_region(rsx_local_,rsx_local_base,a,width)) return true;
+    if(const auto* sparse=sparse_region(a,width))return sparse->writable;
     if (a >= bytes_.size() || width > bytes_.size() - a) return false;
     for (const auto& r : image_writable_) {
         if (a >= r.begin && a - r.begin < r.length && width <= r.length - (a - r.begin)) return true;
@@ -320,6 +343,7 @@ bool Memory::free_pages(std::uint64_t start) noexcept {
 }
 const std::uint8_t* Memory::data_at(std::uint64_t a) const noexcept {
     if(a<bytes_.size()) return bytes_.data()+static_cast<std::size_t>(a);
+    if(const auto* sparse=sparse_region(a,1))return sparse->bytes.data()+static_cast<std::size_t>(a-sparse->begin);
     for(std::size_t i=0;i<worker_slots;++i){
         if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))return worker_stack_[i].data()+static_cast<std::size_t>(a-worker_stack_at(i));
         if(covers_region(worker_tls_[i],worker_tls_at(i),a,1))return worker_tls_[i].data()+static_cast<std::size_t>(a-worker_tls_at(i));
@@ -335,6 +359,7 @@ std::uint8_t* Memory::data_at(std::uint64_t a) noexcept {
 }
 bool Memory::covers(std::uint64_t address, std::uint64_t count) const {
     return (address>=minimum_data_address_ && address<=bytes_.size() && count<=bytes_.size()-address) ||
+           (address>=minimum_data_address_ && sparse_region(address,count)) ||
            covers_heap(address,count) || covers_stack(address,count) || covers_worker(address,count) ||
            covers_region(rsx_context_,rsx_context_base,address,count) ||
            covers_region(rsx_device_,rsx_device_base,address,count) ||
@@ -358,6 +383,8 @@ std::uint64_t Memory::read(std::uint64_t address, unsigned width) const {
 void Memory::write(std::uint64_t address, unsigned width, std::uint64_t value) {
     require_width(width);
     if (!covers(address, width)) throw std::out_of_range("guest write");
+    if(const auto* sparse=sparse_region(address,width);sparse && !sparse->writable)
+        throw std::out_of_range("guest write to read-only sparse image");
     auto* p = data_at(address);
     for (auto i = width; i != 0; --i) {
         p[i - 1] = static_cast<std::uint8_t>(value);
@@ -367,12 +394,21 @@ void Memory::write(std::uint64_t address, unsigned width, std::uint64_t value) {
 void Memory::copy(std::uint64_t address, std::span<const std::uint8_t> data) {
     if (!covers(address, data.size())) throw std::out_of_range("guest copy");
     if (data.empty()) return;
+    if(const auto* sparse=sparse_region(address,data.size());sparse && !sparse->writable)
+        throw std::out_of_range("guest copy to read-only sparse image");
     std::copy(data.begin(), data.end(), data_at(address));
 }
 bool Memory::copy_from(std::uint64_t dst, const Memory& source,
                        std::uint64_t src, std::uint64_t count) noexcept {
     if (!covers(dst, count) || !source.covers(src, count)) return false;
     if (count != 0) {
+        const auto* destination_sparse=sparse_region(dst,count);
+        const auto* source_sparse=source.sparse_region(src,count);
+        // New mapped high segments are PPU/host-HLE data only. Do not
+        // accidentally admit an inter-Memory transfer (e.g. SPU DMA)
+        // merely because the guest address is now backed.
+        if((destination_sparse && !destination_sparse->writable) ||
+           (&source!=this && (destination_sparse || source_sparse)))return false;
         std::memmove(data_at(dst),
                      source.data_at(src),
                      static_cast<std::size_t>(count));
@@ -382,6 +418,8 @@ bool Memory::copy_from(std::uint64_t dst, const Memory& source,
 void Memory::clear(std::uint64_t address, std::uint64_t count) {
     if (!covers(address, count)) throw std::out_of_range("guest clear");
     if (count == 0) return;
+    if(const auto* sparse=sparse_region(address,count);sparse && !sparse->writable)
+        throw std::out_of_range("guest clear of read-only sparse image");
     std::fill_n(data_at(address), static_cast<std::size_t>(count), 0);
 }
 std::string_view name(Stop reason) {

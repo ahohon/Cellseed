@@ -57,7 +57,10 @@ std::string PrxImports::bind(std::span<const std::uint8_t> elf,Memory& mem, bool
         const auto h=phoff+56*i, ty=rd(h,4);
         if(ty!=1 && ty!=0x60000002) continue;
         Load p{rd(h+16,8),rd(h+8,8),rd(h+32,8),rd(h+40,8),rd(h+4,4)};
-        if(p.filesz>p.memsz || !fits(p.off,p.filesz,elf.size()) || !fits(p.va,p.memsz,mem.size()))
+        const bool static_backing=fits(p.va,p.memsz,mem.size()) ||
+            (compact_main && ty==1 && p.memsz && (p.flags==0x00400004u || p.flags==0x00600006u) &&
+             mem.matches_sparse_image(p.va,p.memsz,bool(p.flags&2u)));
+        if(p.filesz>p.memsz || !fits(p.off,p.filesz,elf.size()) || !static_backing)
             return "invalid PRX segment";
         if(ty==0x60000002) {
             if(param) return "ambiguous PRX parameter segment";

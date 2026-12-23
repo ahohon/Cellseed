@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,9 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
     }
     if (opts.cell_thread && (opts.elf_v1_descriptor || data[7]!=0x66 || data[8]!=0))
         return fail("expected compact CELL_LV2 entry profile");
+    if(memory.has_sparse_image())return fail("static sparse image already installed");
+    if(opts.cell_sparse_image && !opts.cell_thread)return fail("sparse image requires explicit compact CELL_LV2 profile");
+
     std::optional<CellTls> tls;
     std::uint64_t tls_offset=0;
     bool process_params_seen=false;
@@ -58,7 +62,7 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
             process_params_seen=true;
             const auto flags=read(p+4,4),off=read(p+8,8),va=read(p+16,8),pa=read(p+24,8),
                 filesz=read(p+32,8),memsz=read(p+40,8),align=read(p+48,8);
-            if(!flags&&!off&&!va&&!pa&&!filesz&&!memsz&&align==1)continue;
+            if(!flags&&!off&&!va&&!pa&&!filesz&&!memsz&&(align==1 || (opts.cell_sparse_image&&align==8)))continue;
             if(!opts.cell_explicit_process_parameters || flags || filesz!=40 || memsz!=40 ||
                 align!=8 || va!=pa || off%8 || va%8 || !fits(off,filesz,data.size()) ||
                 !fits(va,memsz,memory.size()))
@@ -93,10 +97,20 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
         const auto align = read(p + 48, 8);
         const Segment seg{read(p + 16, 8), read(p + 8, 8), read(p + 32, 8), read(p + 40, 8),
                           static_cast<std::uint32_t>(read(p + 4, 4))};
+        const bool flat_range=fits(seg.addr,seg.mem_n,memory.size());
+        const bool sparse_range=opts.cell_sparse_image && seg.mem_n &&
+            seg.addr>=Memory::sparse_image_begin && seg.addr<Memory::sparse_image_end &&
+            fits(seg.addr,seg.mem_n,Memory::sparse_image_end) &&
+            (seg.flags==0x00400004u || seg.flags==0x00600006u) &&
+            seg.addr==read(p+24,8) && align==0x10000u && seg.addr%align==0;
         if (seg.file_n > seg.mem_n || !fits(seg.offset, seg.file_n, data.size()) ||
-            !fits(seg.addr, seg.mem_n, memory.size())) {
+            (!flat_range && !sparse_range)) {
             return fail("invalid PT_LOAD file or guest memory range");
         }
+        // Never allow a larger flat vector to implicitly bypass high
+        // image attribute constraints for this explicit sparse profile.
+        if(opts.cell_sparse_image && seg.addr>=Memory::sparse_image_begin && !sparse_range)
+            return fail("unsupported sparse image load attributes");
         // A published CELL_LV2 linker output carries empty data/rodata records
         // at VA=PA=0 with a real, non-congruent file cursor. No byte exists to
         // map or clear. Keep the exception to the observed profile, *after*
@@ -111,6 +125,15 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
         if (seg.mem_n != 0) segs.push_back(seg);
     }
     std::sort(segs.begin(), segs.end(), [](const Segment& a, const Segment& b) { return a.addr < b.addr; });
+    std::uint64_t sparse_total=0;std::size_t sparse_count=0;
+    for(const auto& seg:segs)if(opts.cell_sparse_image && seg.addr>=Memory::sparse_image_begin){
+        if(++sparse_count>Memory::sparse_image_region_limit ||
+           seg.mem_n>Memory::sparse_image_bytes_limit-sparse_total)
+            return fail("sparse image backing exceeds bounded profile");
+        sparse_total+=seg.mem_n;
+    }
+    if(opts.cell_sparse_image && !sparse_count)return fail("sparse image profile requires high data");
+
     for (std::size_t i = 1; i < segs.size(); ++i) {
         if (segs[i].addr < segs[i - 1].addr + segs[i - 1].mem_n) return fail("overlapping PT_LOAD ranges");
     }
@@ -139,6 +162,13 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
                 const auto d=tls->va-seg.addr;
                 if (fits(d,tls->memsz,seg.mem_n) && fits(d,tls->filesz,seg.file_n) &&
                     tls_offset>=seg.offset && tls_offset-seg.offset==d) mapped=true;
+                // gABI zero-sized TLS initialization image: the actual
+                // current PSL1GHT PT_TLS is pure .tbss at the exact end
+                // of a low RW load. No template byte is read/mapped.
+                if(opts.cell_sparse_image && !tls->filesz && (seg.flags&3u)==2u &&
+                   seg.addr<Memory::sparse_image_begin && d==seg.mem_n &&
+                   tls_offset==seg.offset+seg.file_n && seg.mem_n==seg.file_n)
+                    mapped=true;
             }
         }
         if (!mapped) return fail("TLS template not inside one readable PT_LOAD");
@@ -166,8 +196,27 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
         if (seg.flags & 2u) writable.push_back({seg.addr, seg.mem_n});
         if (seg.flags & 4u) readable.push_back({seg.addr, seg.mem_n});
     }
-    // Do not touch guest memory until all segments and the entry point validate.
+    // Allocate and initialize the entire sparse part privately, before
+    // either low or high guest image is modified. No mapped hole or
+    // allocation after the image transaction has committed.
+    if(opts.cell_sparse_image){
+        std::vector<SparseImageRegion> sparse;
+        try{
+            sparse.reserve(sparse_count);
+            for(const auto& seg:segs)if(seg.addr>=Memory::sparse_image_begin){
+                SparseImageRegion image{static_cast<std::uint32_t>(seg.addr),bool(seg.flags&2u),
+                                         std::vector<std::uint8_t>(static_cast<std::size_t>(seg.mem_n))};
+                const auto initial=data.subspan(static_cast<std::size_t>(seg.offset),static_cast<std::size_t>(seg.file_n));
+                std::copy(initial.begin(),initial.end(),image.bytes.begin());
+                sparse.push_back(std::move(image));
+            }
+        }catch(const std::bad_alloc&){return fail("unable to allocate bounded sparse image");}
+        if(!memory.install_sparse_image(std::move(sparse)))return fail("unable to install bounded sparse image");
+    }
+    // Do not touch low guest memory until all segments and the entry
+    // point validate and every sparse allocation is staged successfully.
     for (const auto& seg : segs) {
+        if(opts.cell_sparse_image && seg.addr>=Memory::sparse_image_begin)continue;
         memory.copy(seg.addr, data.subspan(static_cast<std::size_t>(seg.offset), static_cast<std::size_t>(seg.file_n)));
         memory.clear(seg.addr + seg.file_n, seg.mem_n - seg.file_n);
     }

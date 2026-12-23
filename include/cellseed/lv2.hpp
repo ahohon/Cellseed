@@ -53,6 +53,14 @@ struct GcmFlipHandlerState {
     bool operator==(const GcmFlipHandlerState&) const = default;
 };
 
+// A single explicit virtual-only 256 MiB reservation. No physical
+// allocation, mapping, access rights, or guest pointer exposure beyond the
+// returned address; the entire interval remains inaccessible.
+struct MmapperAddressReservation {
+    std::uint32_t base=0,size=0;
+    std::uint64_t flags=0;
+};
+
 // Capture-only semantics for one pinned public static1 first publication.
 // The caller supplies independent expected source bytes (not bundled ELF).
 // Validated never means executable: compression/tiling metadata gate remains.
@@ -267,6 +275,12 @@ struct EventFlagStats {
 };
 struct SemaphoreState {std::uint32_t id,protocol;std::int32_t value,maximum;std::uint64_t name_be;};
 struct PpuSemaphoreStats {std::uint64_t creates=0,destroys=0,gets=0,acquired=0,try_busy=0,posts=0,enqueued=0,woken=0,timeouts=0,deadlocks=0,reaped=0,peak_waiters=0;};
+// Read-only bounded scheduler observation; never creates or wakes a waiter.
+struct PpuSemaphoreWaitProbe {
+    std::uint64_t thread_id,semaphore_id,timeout,sequence;
+    std::optional<std::uint64_t> deadline;
+    bool operator==(const PpuSemaphoreWaitProbe&) const = default;
+};
 struct PpuMutexMultiStats {
     std::uint64_t peak_waiters=0,partial_transfers=0,last_owner=0,last_woken=0,last_remaining=0;
 };
@@ -336,6 +350,18 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
+    bool mmapper_address_reservation_enabled_=false;
+    std::optional<MmapperAddressReservation> mmapper_address_reservation_;
+    [[nodiscard]] Stop mmapper_reserve_address(Ppu&,Memory&) noexcept;
+    bool sparse_spinlock_lock_enabled_=false;
+    struct SparseSpinlockRecord {std::uint64_t address=0;bool held=false;};
+    std::array<SparseSpinlockRecord,64> sparse_spinlocks_{};
+    std::size_t sparse_spinlock_count_=0;
+    std::uint32_t sparse_spinlock_locks_=0;
+    [[nodiscard]] Stop sparse_spinlock_lock(Ppu&,Memory&) noexcept;
+    bool sparse_spinlock_init_=false;
+    std::uint32_t sparse_spinlock_initializations_=0;
+    [[nodiscard]] Stop sparse_spinlock_initialize(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept;
     [[nodiscard]] Stop create_lwmutex(Ppu& p,Memory& m) noexcept;
     // Guest addresses (never native functions); two independent first-registration slots.
@@ -430,7 +456,7 @@ private:
         std::array<std::optional<JoinWait>,11> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
-        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false;
+        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false,semaphore_detached_pair=false,semaphore_detached_trio=false;
         [[nodiscard]] static constexpr std::uint64_t original_id(std::size_t i) noexcept {
             return i?0x1000001ull+i:main_thread_id;
         }
@@ -510,8 +536,37 @@ private:
 public:
     explicit Lv2Process(std::optional<CellTls> tls={}) : tls_(tls) {}
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
+    // Explicit pre-start, single-PPU high sparse data profile only.
+    bool enable_sparse_spinlock_initialize() noexcept {
+        if(main_cpu_ || thread_pair_ || sparse_spinlock_init_ || !tls_)return false;
+        sparse_spinlock_init_=true;return true;
+    }
+    [[nodiscard]] std::uint32_t sparse_spinlock_initializations() const noexcept {
+        return sparse_spinlock_initializations_;
+    }
+    // Distinct experimental profile: existing high-RW init prerequisite,
+    // a single actual raw330 VA reservation, no backing or map/free path.
+    [[nodiscard]] bool enable_mmapper_address_reservation() noexcept {
+        if(main_cpu_ || thread_pair_ || !sparse_spinlock_init_ || mmapper_address_reservation_enabled_)return false;
+        mmapper_address_reservation_enabled_=true;return true;
+    }
+    [[nodiscard]] const std::optional<MmapperAddressReservation>& mmapper_address_reservation() const noexcept {
+        return mmapper_address_reservation_;
+    }
+    // Explicit uncontended initialized high-word HLE model. No wait,
+    // try-lock or unlock behavior is admitted by this profile.
+    [[nodiscard]] bool enable_sparse_spinlock_lock() noexcept {
+        if(main_cpu_ || thread_pair_ || !mmapper_address_reservation_enabled_ || sparse_spinlock_lock_enabled_)return false;
+        sparse_spinlock_lock_enabled_=true;return true;
+    }
+    [[nodiscard]] std::uint32_t sparse_spinlock_locks() const noexcept {return sparse_spinlock_locks_;}
+    [[nodiscard]] bool sparse_spinlock_owned(std::uint64_t address) const noexcept {
+        for(std::size_t i=0;i<sparse_spinlock_count_;++i)
+            if(sparse_spinlocks_[i].address==address)return sparse_spinlocks_[i].held;
+        return false;
+    }
     [[nodiscard]] bool enable_thread_pair() noexcept {
-        if(main_cpu_ || thread_pair_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
+        if(main_cpu_ || thread_pair_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
            tls_->filesz>tls_->memsz || event_flags_enabled_ || ram_output_ || tty_large_capture_ || rsx_resources_)return false;
         thread_pair_.emplace();return true;
     }
@@ -593,6 +648,14 @@ public:
         if(!enable_thread_semaphore_reuse())return false;
         thread_pair_->semaphore_detached_first=true;return true;
     }
+    [[nodiscard]] bool enable_thread_semaphore_detached_pair() noexcept {
+        if(!enable_thread_semaphore_detached())return false;
+        thread_pair_->semaphore_detached_pair=true;return true;
+    }
+    [[nodiscard]] bool enable_thread_semaphore_detached_trio() noexcept {
+        if(!enable_thread_semaphore_detached_pair())return false;
+        thread_pair_->semaphore_detached_trio=true;return true;
+    }
     [[nodiscard]] const PpuSequentialJoinStats* sequential_join_stats() const noexcept {
         return thread_pair_&&thread_pair_->sequential_reuse?&thread_pair_->sequential_stats:nullptr;
     }
@@ -608,6 +671,11 @@ public:
     }
     [[nodiscard]] std::size_t semaphore_waiters() const noexcept {
         std::size_t count=0;if(thread_pair_)for(const auto& w:thread_pair_->semaphore_waits)if(w)++count;return count;
+    }
+    [[nodiscard]] std::optional<PpuSemaphoreWaitProbe> semaphore_wait_probe(std::size_t context) const noexcept {
+        if(!thread_pair_ || context>=thread_pair_->context_limit || !thread_pair_->semaphore_waits[context])return {};
+        const auto& q=*thread_pair_;const auto& w=*q.semaphore_waits[context];
+        return PpuSemaphoreWaitProbe{q.id(context),w.id,w.timeout,w.sequence,w.deadline};
     }
     [[nodiscard]] const PpuMutexMultiStats* thread_pair_multi_mutex_stats() const noexcept {
         return thread_pair_&&thread_pair_->multi_mutex?&thread_pair_->multi_mutex_stats:nullptr;

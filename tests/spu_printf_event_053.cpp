@@ -221,7 +221,9 @@ void bounded_sink_capacity(SpuPrintfSinkProfile profile,unsigned capacity){
     }
     Fixture standard;REQUIRE(standard.host.sink_capacity()==8192);
 }
-void drainable_sink(){
+void drainable_sink(SpuPrintfSinkProfile profile,unsigned cap){
+    const unsigned near_cap=(cap/255u)*255u,remaining=cap-near_cap;
+    REQUIRE(remaining>0);
     using D=SpuPrintfDrainStatus;
     const auto checked_refusal=[](Fixture& f,std::span<std::uint8_t> dest,D status){
         auto before=Snapshot(f);
@@ -237,11 +239,11 @@ void drainable_sink(){
         REQUIRE(standard.host.cumulative_capacity()==8192&&standard.host.produced_bytes()==0);
     }
     {
-        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        Fixture f(4,{0xabc,0x765,1},profile);
         std::vector<std::uint8_t> dest(262144,0xcc);
-        REQUIRE(f.host.attached()&&f.host.sink_capacity()==262144&&f.host.cumulative_capacity()==1048576);
+        REQUIRE(f.host.attached()&&f.host.sink_capacity()==262144&&f.host.cumulative_capacity()==cap);
         checked_refusal(f,dest,D::empty);
-        SpuPrintfEventHost duplicate(f.spu,f.channels,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        SpuPrintfEventHost duplicate(f.spu,f.channels,{0xabc,0x765,1},profile);
         REQUIRE(!duplicate.attached());
         auto prior=Snapshot(f);
         auto r=duplicate.drain_committed(dest);
@@ -257,7 +259,7 @@ void drainable_sink(){
         checked_refusal(f,std::span(dest).first(want.size()-1),D::no_capacity);
         auto before=Snapshot(f);r=f.host.drain_committed(dest);
         REQUIRE(r.status==D::drained&&r.count==want.size()&&f.host.output().empty()&&
-                f.host.produced_bytes()==want.size()&&f.host.cumulative_capacity()==1048576);
+                f.host.produced_bytes()==want.size()&&f.host.cumulative_capacity()==cap);
         REQUIRE(std::equal(want.begin(),want.end(),dest.begin())&&std::all_of(dest.begin()+static_cast<std::ptrdiff_t>(want.size()),dest.end(),[](auto b){return b==0xcc;}));
         // Only committed local sink changed; adjust expected output for
         // full-state snapshot. Produced cumulative count remains unchanged.
@@ -265,7 +267,7 @@ void drainable_sink(){
         checked_refusal(f,dest,D::empty);
     }
     for(bool full:{false,true}){
-        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        Fixture f(4,{0xabc,0x765,1},profile);
         std::vector<std::uint8_t> dest(262144,0xcc);
         unsigned consumed=0;
         auto drain=[&](){
@@ -276,7 +278,7 @@ void drainable_sink(){
             REQUIRE(r.status==D::drained&&r.count==want.size()&&f.host.output().empty()&&
                     std::equal(want.begin(),want.end(),dest.begin()));
             REQUIRE(std::all_of(dest.begin()+r.count,dest.end(),[](auto b){return b==0xcc;}));
-            for(unsigned i=0;i<r.count;++i)REQUIRE(dest[i]==(consumed+i<1048560?'z':'x'));
+            for(unsigned i=0;i<r.count;++i)REQUIRE(dest[i]==(consumed+i<near_cap?'z':'x'));
             consumed+=r.count;before.output.clear();before.same(f);
             std::fill(dest.begin(),dest.end(),0xcc);
         };
@@ -290,12 +292,12 @@ void drainable_sink(){
             if(f.host.output().size()>=200000)drain();
         };
         const std::string line(255,'z');
-        for(unsigned n=0;n<4112;++n)emit(line);
-        REQUIRE(f.host.produced_bytes()==1048560);
-        if(full){emit(std::string(16,'x'));REQUIRE(f.host.produced_bytes()==1048576);}
+        for(unsigned n=0;n<cap/255u;++n)emit(line);
+        REQUIRE(f.host.produced_bytes()==near_cap);
+        if(full){emit(std::string(remaining,'x'));REQUIRE(f.host.produced_bytes()==cap);}
         if(!f.host.output().empty())drain();
-        REQUIRE(consumed==(full?1048576u:1048560u)&&f.host.output().empty());
-        f.prepare(std::string(full?1u:17u,'x'));f.at_capture();auto before=Snapshot(f);
+        REQUIRE(consumed==(full?cap:near_cap)&&f.host.output().empty());
+        f.prepare(std::string(full?1u:remaining+1u,'x'));f.at_capture();auto before=Snapshot(f);
         REQUIRE(f.host.capture_arguments()==S::no_cumulative_capacity);before.same(f);
         REQUIRE(f.channels.run(1).reason==Stop::channel_wait&&f.host.capture_arguments()==S::no_cumulative_capacity);before.same(f);
         checked_refusal(f,dest,D::mailbox_state);
@@ -303,7 +305,7 @@ void drainable_sink(){
     // A drainable profile still cannot silently consume output or drain
     // while the next ordinary word is outstanding at DSYNC.
     {
-        Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::drainable_256k_1m);
+        Fixture f(4,{0xabc,0x765,1},profile);
         const std::string line(255,'q');std::vector<std::uint8_t> dest(262144,0xcc);
         for(unsigned n=0;n<1028;++n){
             f.prepare(line);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
@@ -332,8 +334,13 @@ int main(int argc,char** argv)try{
         return 0;
     }
     if(argc==2&&std::string_view(argv[1])=="--drainable-sink"){
-        drainable_sink();
+        drainable_sink(SpuPrintfSinkProfile::drainable_256k_1m,1048576);
         std::cout<<"SPU owned drain: exact 1048576/1048576 cumulative, full/settled/ownership controls, atomic span/capacity refusals, default caps unchanged\n";
+        return 0;
+    }
+    if(argc==2&&std::string_view(argv[1])=="--drainable-sink-2m"){
+        drainable_sink(SpuPrintfSinkProfile::drainable_256k_2m,2097152);
+        std::cout<<"SPU owned drain: exact 2097152/2097152 cumulative, fixed 262144 sink, full/settled/ownership controls, atomic span/capacity refusals\n";
         return 0;
     }
     REQUIRE(argc==1);

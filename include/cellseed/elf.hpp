@@ -17,6 +17,7 @@ struct ElfOptions {
     bool elf_v1_descriptor = false;
     bool cell_thread = false;
     bool cell_explicit_process_parameters = false; // opt-in bounded 64 KiB primary-stack profile
+    bool cell_sparse_image = false; // opt-in bounded non-executable PSL1GHT high static data
 };
 struct CellProcessParameters {
     std::uint32_t version=0, sdk_version=0, primary_prio=0, primary_stacksize=0, malloc_pagesize=0;

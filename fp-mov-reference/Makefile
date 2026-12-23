@@ -61,3 +61,35 @@ test-min-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
 	python3 -B test_min.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
 test: test-min
 test-vulkan: test-min-vulkan
+
+.PHONY: test-max test-max-vulkan
+test-max:
+	python3 -B test_max.py $(if $(STATIC3_ELF),--elf "$(STATIC3_ELF)")
+test-max-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_max.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC3_ELF),--elf "$(STATIC3_ELF)")
+test: test-max
+test-vulkan: test-max-vulkan
+
+.PHONY: test-flr test-flr-vulkan
+test-flr:
+	python3 -B test_flr.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-flr-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_flr.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-flr
+test-vulkan: test-flr-vulkan
+
+.PHONY: test-frc-pair test-frc-pair-vulkan
+test-frc-pair:
+	python3 -B test_frc_pair.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-frc-pair-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_frc_pair.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-frc-pair
+test-vulkan: test-frc-pair-vulkan
+
+.PHONY: test-mad test-mad-vulkan
+test-mad:
+	python3 -B test_mad.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-mad-vulkan: $(BUILD)/worker $(BUILD)/frc-raw-vulkan
+	python3 -B test_mad.py --vulkan "$(abspath $(BUILD)/worker)" "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-mad
+test-vulkan: test-mad-vulkan
