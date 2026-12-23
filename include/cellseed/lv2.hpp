@@ -333,6 +333,13 @@ public:
     static constexpr std::size_t event_flag_limit=32;
     static constexpr std::uint64_t event_timeout_limit_us=1'000'000'000;
     static constexpr std::uint32_t main_thread_id=1; // matches CellTls::thread in the integrated profile
+    struct DisconnectedPadIo {
+        std::uint32_t max_connect=0;
+        // Seven physical controller ports, distinct from the 127-entry old
+        // pad-info ABI. No host-device association or pending connect events.
+        std::array<std::uint32_t,7> port_settings{};
+        std::array<bool,7> connected{};
+    };
     static constexpr std::size_t tty_capture_limit=16*1024;
     static constexpr std::size_t tty_large_capture_limit=16*1024*1024;
 private:
@@ -358,9 +365,14 @@ private:
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
     bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false,mapped_lwmutex_final_unlock_enabled_=false,tls_second_lwmutex_lock_enabled_=false,stdout_fstat_error_enabled_=false,tls_owned_lwmutex_operations_enabled_=false,mapped_tty_capture_enabled_=false,mapped_ramfs_append_enabled_=false;
+    bool disconnected_pad_io_enabled_=false;
+    std::optional<DisconnectedPadIo> disconnected_pad_io_;
+    [[nodiscard]] Stop disconnected_pad_init(Ppu&,Memory&) noexcept;
     std::uint64_t stdout_fstat_errors_=0;
     [[nodiscard]] Stop mmapper_search_map(Ppu&,Memory&) noexcept;
     std::optional<MmapperMemoryObject> mmapper_memory_object_;
+    bool extended_mmapper_allocation_enabled_=false,second_mmapper_search_map_enabled_=false,second_mmapper_gcm_io_enabled_=false;
+    std::optional<MmapperMemoryObject> second_mmapper_object_;
     [[nodiscard]] Stop mmapper_allocate_memory(Ppu&,Memory&) noexcept;
     bool mmapper_address_reservation_enabled_=false;
     std::optional<MmapperAddressReservation> mmapper_address_reservation_;
@@ -648,6 +660,29 @@ public:
     [[nodiscard]] bool enable_rsxtimestamp_mapped_ramfs_append() noexcept {
         if(main_cpu_ || thread_pair_ || !mapped_tty_capture_enabled_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_ || mapped_ramfs_append_enabled_)return false;
         mapped_ramfs_append_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_rsxtimestamp_disconnected_pad_io() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_ramfs_append_enabled_ || disconnected_pad_io_enabled_)return false;
+        disconnected_pad_io_enabled_=true;return true;
+    }
+    [[nodiscard]] const std::optional<DisconnectedPadIo>& disconnected_pad_io() const noexcept {
+        return disconnected_pad_io_;
+    }
+    [[nodiscard]] bool enable_extended_mmapper_allocation() noexcept {
+        if(main_cpu_ || thread_pair_ || !disconnected_pad_io_enabled_ || extended_mmapper_allocation_enabled_)return false;
+        extended_mmapper_allocation_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_second_mmapper_search_map() noexcept {
+        if(main_cpu_ || thread_pair_ || !extended_mmapper_allocation_enabled_ || second_mmapper_search_map_enabled_)return false;
+        second_mmapper_search_map_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_second_mmapper_gcm_io() noexcept {
+        if(main_cpu_ || thread_pair_ || !second_mmapper_search_map_enabled_ || !gcm_first_segment_enabled_ ||
+           second_mmapper_gcm_io_enabled_)return false;
+        second_mmapper_gcm_io_enabled_=true;return true;
+    }
+    [[nodiscard]] const std::optional<MmapperMemoryObject>& second_mmapper_object() const noexcept {
+        return second_mmapper_object_;
     }
     [[nodiscard]] const std::optional<MmapperMemoryObject>& mmapper_memory_object() const noexcept {
         return mmapper_memory_object_;

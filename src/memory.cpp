@@ -59,7 +59,7 @@ bool Memory::prepare_sparse_initial_tls(std::uint32_t va,std::uint32_t filesz,st
     return true;
 }
 void Memory::clear_rsx_io() noexcept {
-    rsx_ea_.fill(0);rsx_io_.fill(io_unmapped);
+    rsx_ea_.fill(0);rsx_io_.fill(io_unmapped);second_rsx_io_.fill(io_unmapped);
 }
 bool Memory::covers_1m_heap(std::uint64_t ea,std::uint64_t size) const noexcept {
     if(!size || ea<arena_base || ea-arena_base>=page*heap_pages_ ||
@@ -69,23 +69,40 @@ bool Memory::covers_1m_heap(std::uint64_t ea,std::uint64_t size) const noexcept 
     return std::all_of(ownership_1m_.begin()+static_cast<std::ptrdiff_t>(first),
                        ownership_1m_.begin()+static_cast<std::ptrdiff_t>(first+count),[](bool x){return x;});
 }
+const std::uint16_t* Memory::rsx_reverse_slot(std::uint64_t ea) const noexcept {
+    if(ea&(io_page-1))return nullptr;
+    if(covers_1m_heap(ea,io_page)){
+        const auto i=(ea-arena_base)/io_page;
+        return i<rsx_io_.size()?&rsx_io_[static_cast<std::size_t>(i)]:nullptr;
+    }
+    if(second_mmapper_rsx_io_backing(ea,io_page)){
+        const auto i=(ea-*second_mmapper_map_base_)/io_page;
+        return i<second_rsx_io_.size()?&second_rsx_io_[static_cast<std::size_t>(i)]:nullptr;
+    }
+    return nullptr;
+}
+std::uint16_t* Memory::rsx_reverse_slot(std::uint64_t ea) noexcept {
+    return const_cast<std::uint16_t*>(std::as_const(*this).rsx_reverse_slot(ea));
+}
 RsxIoResult Memory::map_rsx_io(std::uint64_t io,std::uint64_t ea,std::uint64_t size) noexcept {
     if(!has_rsx_context() || !size || (io|ea|size)&(io_page-1) ||
-       io>=rsx_io_limit || size>rsx_io_limit-io || !covers_1m_heap(ea,size))
+       io>=rsx_io_limit || size>rsx_io_limit-io || !rsx_io_backing(ea,size))
         return RsxIoResult::invalid;
-    const auto io_first=static_cast<std::size_t>(io/io_page),ea_first=static_cast<std::size_t>((ea-arena_base)/io_page);
-    const auto count=static_cast<std::size_t>(size/io_page);
+    const auto io_first=static_cast<std::size_t>(io/io_page),count=static_cast<std::size_t>(size/io_page);
     // Validate all associations before either direction changes. The model
     // accepts new, disjoint pages and identical idempotent mappings only.
     for(std::size_t i=0;i<count;++i) {
         const auto addr=static_cast<std::uint32_t>(ea+i*io_page);
+        const auto* reverse=rsx_reverse_slot(addr);
+        if(!reverse)return RsxIoResult::invalid;
         if((rsx_ea_[io_first+i] && rsx_ea_[io_first+i]!=addr) ||
-           (rsx_io_[ea_first+i]!=io_unmapped && rsx_io_[ea_first+i]!=io_first+i))
+           (*reverse!=io_unmapped && *reverse!=io_first+i))
             return RsxIoResult::conflict;
     }
     for(std::size_t i=0;i<count;++i) {
-        rsx_ea_[io_first+i]=static_cast<std::uint32_t>(ea+i*io_page);
-        rsx_io_[ea_first+i]=static_cast<std::uint16_t>(io_first+i);
+        const auto addr=static_cast<std::uint32_t>(ea+i*io_page);
+        rsx_ea_[io_first+i]=addr;
+        *rsx_reverse_slot(addr)=static_cast<std::uint16_t>(io_first+i);
     }
     return RsxIoResult::ready;
 }
@@ -93,9 +110,18 @@ RsxIoResult Memory::unmap_rsx_io(std::uint64_t io,std::uint64_t size) noexcept {
     if(!has_rsx_context() || !size || (io|size)&(io_page-1) ||
        io>=rsx_io_limit || size>rsx_io_limit-io) return RsxIoResult::invalid;
     const auto first=static_cast<std::size_t>(io/io_page),count=static_cast<std::size_t>(size/io_page);
+    // Validate both directions before any mutation, including mixed
+    // disjoint ranges backed by the heap and the second mapper.
     for(std::size_t i=0;i<count;++i) {
         const auto ea=rsx_ea_[first+i];
-        if(ea)rsx_io_[(ea-arena_base)/io_page]=io_unmapped;
+        if(ea){
+            const auto* reverse=rsx_reverse_slot(ea);
+            if(!reverse||*reverse!=first+i)return RsxIoResult::invalid;
+        }
+    }
+    for(std::size_t i=0;i<count;++i) {
+        const auto ea=rsx_ea_[first+i];
+        if(ea)*rsx_reverse_slot(ea)=io_unmapped;
         rsx_ea_[first+i]=0;
     }
     return RsxIoResult::ready;
@@ -104,17 +130,18 @@ std::optional<std::uint32_t> Memory::read_rsx_io_word(std::uint64_t io) const no
     if(!has_rsx_context() || io>=rsx_io_limit || (io&3))return {};
     const auto slot=static_cast<std::size_t>(io/io_page);
     const auto ea=rsx_ea_[slot];
-    if(!ea || ea<arena_base || ea-arena_base>=page*heap_pages_ || rsx_io_[(ea-arena_base)/io_page]!=slot)return {};
+    const auto* reverse=rsx_reverse_slot(ea);
+    if(!ea || !reverse || *reverse!=slot)return {};
     const auto address=std::uint64_t{ea}+(io&(io_page-1));
-    if(!covers_heap(address,4))return {};
+    if(!covers(address,4))return {};
     return static_cast<std::uint32_t>(read(address,4)); // live guest backing, no snapshot
 }
 std::optional<std::uint32_t> Memory::rsx_io_offset(std::uint64_t ea) const noexcept {
-    if(!has_rsx_context() || ea<arena_base || ea-arena_base>=page*heap_pages_ || !covers_heap(ea,1))return {};
-    const auto slot=static_cast<std::size_t>((ea-arena_base)/io_page);
-    const auto io=rsx_io_[slot];
-    if(io==io_unmapped || rsx_ea_[io]!=arena_base+slot*io_page)return {};
-    return static_cast<std::uint32_t>(io*io_page+(ea&(io_page-1)));
+    if(!has_rsx_context())return {};
+    const auto page_ea=ea&~std::uint64_t{io_page-1};
+    const auto* reverse=rsx_reverse_slot(page_ea);
+    if(!reverse || *reverse==io_unmapped || *reverse>=rsx_ea_.size() || rsx_ea_[*reverse]!=page_ea)return {};
+    return static_cast<std::uint32_t>(*reverse*io_page+(ea&(io_page-1)));
 }
 bool Memory::rsx_io_pins_allocation(std::uint64_t start) const noexcept {
     if(start<arena_base || start>=arena_base+page*heap_pages_ || start%page)return false;
@@ -323,6 +350,18 @@ bool Memory::enable_large_user_arena() noexcept {
     clear_rsx_io();
     return true;
 }
+bool Memory::enable_extended_mmapper_quota() noexcept {
+    if(extended_mmapper_quota_ || heap_pages_!=large_pages || !heap_.empty() ||
+       !main_stack_.empty() || sparse_initial_tls_active_ || !mmapper_object_backing_.empty() ||
+       !second_mmapper_backing_.empty() || !rsx_device_.empty() || !rsx_local_.empty() || !rsx_context_.empty())return false;
+    extended_mmapper_quota_=true;return true;
+}
+bool Memory::enable_second_mmapper_rsx_io() noexcept {
+    if(second_mmapper_rsx_io_enabled_ || !extended_mmapper_quota_ || !main_stack_.empty() ||
+       sparse_initial_tls_active_ || !mmapper_object_backing_.empty() || !second_mmapper_backing_.empty() ||
+       !rsx_context_.empty() || !rsx_device_.empty() || !rsx_local_.empty())return false;
+    second_mmapper_rsx_io_enabled_=true;return true;
+}
 bool Memory::allocate_mmapper_object(std::uint64_t size) noexcept {
     // Exact one bounded physical object. Private eager host backing
     // and quota are committed together; no guest EA is installed.
@@ -341,9 +380,59 @@ bool Memory::map_mmapper_object(std::uint64_t base) noexcept {
     mmapper_mapped_=true; // no allocation, same physically charged backing
     return true;
 }
+bool Memory::allocate_second_mmapper_object(std::uint64_t size) noexcept {
+    if(!extended_mmapper_quota_ || !sparse_initial_tls_active_ || !mmapper_mapped_ ||
+       mmapper_object_backing_.size()!=mmapper_object_bytes || !second_mmapper_backing_.empty() ||
+       !size || size%mmapper_object_bytes || size>user_memory_size().available)return false;
+    try {
+        std::vector<std::uint8_t> staged(static_cast<std::size_t>(size),0);
+        staged.swap(second_mmapper_backing_);
+    }catch(const std::bad_alloc&){return false;}
+    return true;
+}
+std::optional<std::uint32_t> Memory::map_second_mmapper_object(std::uint64_t reservation_base,std::uint64_t reservation_size) noexcept {
+    const auto extent=second_mmapper_backing_.size();
+    constexpr auto align=mmapper_object_bytes;
+    if(!extended_mmapper_quota_ || !sparse_initial_tls_active_ || !mmapper_mapped_ ||
+       second_mmapper_map_base_ || !extent || extent%align ||
+       reservation_base!=mmapper_map_base || reservation_size%align ||
+       reservation_size>arena_base-reservation_base ||
+       reservation_size<mmapper_object_backing_.size() || extent>reservation_size)return {};
+    const auto limit=reservation_base+reservation_size;
+    // Search the admitted private reservation in ascending alignment order.
+    // All reservation pages were previously validated inaccessible; the
+    // first object's extent is pinned and any unexpectedly accessible
+    // candidate page is rejected. No allocation or quota charge here.
+    for(auto candidate=reservation_base;candidate<=limit-extent;candidate+=align){
+        if(candidate<reservation_base+mmapper_object_backing_.size())continue;
+        bool free=true;
+        for(auto offset=std::uint64_t{0};offset<extent;offset+=page)
+            if(covers(candidate+offset,1)||covers(candidate+offset+page-1,1)){free=false;break;}
+        if(!free)continue;
+        second_mmapper_map_base_=static_cast<std::uint32_t>(candidate);
+        return second_mmapper_map_base_;
+    }
+    return {};
+}
+bool Memory::second_mmapper_backing_zeroed() const noexcept {
+    return !second_mmapper_backing_.empty() &&
+        std::all_of(second_mmapper_backing_.begin(),second_mmapper_backing_.end(),[](auto b){return b==0;});
+}
 void Memory::close_mmapper_object() noexcept {
     mmapper_mapped_=false;
+    // Invalidate only the second object's IO associations before releasing
+    // its backing. An unrelated heap route retains its original lifetime.
+    if(second_mmapper_map_base_){
+        for(std::size_t i=0;i<second_rsx_io_.size();++i){
+            const auto io=second_rsx_io_[i];
+            if(io!=io_unmapped && io<rsx_ea_.size() && rsx_ea_[io]==*second_mmapper_map_base_+i*io_page)
+                rsx_ea_[io]=0;
+        }
+    }
+    second_rsx_io_.fill(io_unmapped);
+    second_mmapper_map_base_.reset();
     std::vector<std::uint8_t>().swap(mmapper_object_backing_);
+    std::vector<std::uint8_t>().swap(second_mmapper_backing_);
 }
 bool Memory::mmapper_backing_zeroed() const noexcept {
     return mmapper_object_backing_.size()==mmapper_object_bytes &&
@@ -386,8 +475,11 @@ UserMemorySize Memory::user_memory_size() const noexcept {
     if (bytes_.size()>arena_base) return {};
     const auto free=std::count(ownership_.begin(),ownership_.begin()+heap_pages_,std::uint16_t{0});
     const auto free_bytes=static_cast<std::uint32_t>(free)*page;
-    const auto held=static_cast<std::uint32_t>(mmapper_object_backing_.size());
-    return {heap_pages_*page,held<=free_bytes?free_bytes-held:0u};
+    const auto held=static_cast<std::uint32_t>(mmapper_object_backing_.size()+second_mmapper_backing_.size());
+    const auto total=extended_mmapper_quota_?extended_mmapper_quota_bytes:heap_pages_*page;
+    const auto allocated_heap=heap_pages_*page-free_bytes;
+    const auto available=total-allocated_heap;
+    return {total,held<=available?available-held:0u};
 }
 bool Memory::free_pages(std::uint64_t start) noexcept {
     if (start < arena_base || start >= arena_base + page * heap_pages_ || start % page) return false;
@@ -400,7 +492,8 @@ bool Memory::free_pages(std::uint64_t start) noexcept {
 }
 const std::uint8_t* Memory::data_at(std::uint64_t a) const noexcept {
     if(a<bytes_.size()) return bytes_.data()+static_cast<std::size_t>(a);
-    if(covers_mmapper(a,1))return mmapper_object_backing_.data()+static_cast<std::size_t>(a-mmapper_map_base);
+    if(covers_first_mmapper(a,1))return mmapper_object_backing_.data()+static_cast<std::size_t>(a-mmapper_map_base);
+    if(covers_second_mmapper(a,1))return second_mmapper_backing_.data()+static_cast<std::size_t>(a-*second_mmapper_map_base_);
     if(const auto* sparse=sparse_region(a,1))return sparse->bytes.data()+static_cast<std::size_t>(a-sparse->begin);
     for(std::size_t i=0;i<worker_slots;++i){
         if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))return worker_stack_[i].data()+static_cast<std::size_t>(a-worker_stack_at(i));

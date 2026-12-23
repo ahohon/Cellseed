@@ -30,7 +30,7 @@ U find_trap(Lv2Process& p,std::uint32_t nid){
 }
 struct Harness {
     Memory m{1u<<25};ElfResult e;Lv2Process proc;Ppu p;U trap;
-    explicit Harness(std::span<const std::uint8_t> b,bool enable=true,bool tls=true,bool reserve=true,bool map=true,bool mutex=true,bool lock=true,bool tls_mutex=true,bool second=false,bool third=false,bool recursive=false,bool release=false,bool final_unlock=false,bool tls_lock=false,bool stdio_probe=false,bool stdout_error=false,bool tls_recursive=false,bool mapped_tty=false,bool mapped_ramfs=false)
+    explicit Harness(std::span<const std::uint8_t> b,bool enable=true,bool tls=true,bool reserve=true,bool map=true,bool mutex=true,bool lock=true,bool tls_mutex=true,bool second=false,bool third=false,bool recursive=false,bool release=false,bool final_unlock=false,bool tls_lock=false,bool stdio_probe=false,bool stdout_error=false,bool tls_recursive=false,bool mapped_tty=false,bool mapped_ramfs=false,bool pad_init=false,bool extra_object=false,bool second_map=false,bool gcm_mmapper=false)
       :e(load_elf(b,m,options)),proc(e.tls){
         CHECK(e && e.tls && proc.imports().bind(b,m,true).empty());
         CHECK(proc.enable_sparse_spinlock_initialize() && proc.enable_mmapper_address_reservation() &&
@@ -47,6 +47,10 @@ struct Harness {
         if(tls_recursive)CHECK(proc.enable_initial_tls_owned_lwmutex_operations());
         if(mapped_tty)CHECK(proc.enable_rsxtimestamp_mapped_tty_capture());
         if(mapped_ramfs)CHECK(proc.enable_rsxtimestamp_mapped_ramfs_append());
+        if(pad_init)CHECK(proc.enable_rsxtimestamp_disconnected_pad_io());
+        if(extra_object)CHECK(proc.enable_extended_mmapper_allocation()&&m.enable_large_user_arena()&&m.enable_extended_mmapper_quota());
+        if(second_map)CHECK(proc.enable_second_mmapper_search_map());
+        if(gcm_mmapper)CHECK(proc.enable_rsx_clear_state()&&proc.enable_second_mmapper_gcm_io()&&m.enable_second_mmapper_rsx_io());
         CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;p.pc=e.entry;p.gpr[2]=e.toc;
         if(tls)CHECK(proc.prepare_sparse_main_tls(p,m,e));
         m.write(0x1000,4,0x44000002);trap=find_trap(proc,allocation_nid);
@@ -737,11 +741,254 @@ void mapped_ramfs_direct(const std::vector<std::uint8_t>& b){
       check(h,3,base,cap,out,true);check(h,3,src,1,out,false);CHECK(h.proc.ram_output()->bytes().size()==cap);}
     std::cout<<"bounded owned mapped RAMFS append cumulative direct checks="<<checks<<"\n";
 }
-void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs){
+void disconnected_pad_direct(const std::vector<std::uint8_t>& b){
+    auto pad_trap=[](Lv2Process& p)->U{
+        for(U i=0;i<p.imports().count();++i){
+            const auto pc=PrxImports::arena+i*PrxImports::stride+8;
+            const auto* imp=p.imports().at_trap(pc);
+            if(imp&&imp->pad_init())return pc;
+        }
+        std::abort();
+    };
+    auto make=[&](bool enabled=true){
+        return std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+    };
+    auto verify_state=[](const Harness& h,U max){
+        CHECK(h.proc.disconnected_pad_io()&&h.proc.disconnected_pad_io()->max_connect==max);
+        for(unsigned i=0;i<7;++i)CHECK(!h.proc.disconnected_pad_io()->connected[i]&&!h.proc.disconnected_pad_io()->port_settings[i]);
+    };
+    auto call=[&](Harness& h,U max,Stop reason,U result){
+        h.p.pc=pad_trap(h.proc);h.p.gpr[3]=max;
+        auto regs=h.p.gpr;
+        const auto r=h.call();
+        regs[3]=result;
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs);
+    };
+    {Lv2Process proc;CHECK(!proc.enable_rsxtimestamp_disconnected_pad_io());}
+    for(U max=1;max<=7;++max){
+        auto h=make();CHECK(!h->proc.disconnected_pad_io());
+        for(U invalid:{0ull,128ull,0xffffffffull}){
+            call(*h,invalid,Stop::budget,0xffffffff80121102ull);
+            CHECK(!h->proc.disconnected_pad_io());
+        }
+        call(*h,max,Stop::budget,0);verify_state(*h,max);
+        for(U repeat:{0ull,1ull,7ull,8ull,128ull}){
+            call(*h,repeat,Stop::budget,0xffffffff80121103ull);verify_state(*h,max);
+        }
+        CHECK(!h->proc.enable_rsxtimestamp_disconnected_pad_io());
+    }
+    for(U valid_but_outside:{8ull,127ull}){
+        auto h=make();call(*h,valid_but_outside,Stop::model_limit,valid_but_outside);CHECK(!h->proc.disconnected_pad_io());
+    }
+    {auto h=make(false);call(*h,7,Stop::unhandled_import,7);CHECK(!h->proc.disconnected_pad_io());}
+    {auto h=make();h->p.gpr[13]=0;call(*h,7,Stop::model_limit,7);CHECK(!h->proc.disconnected_pad_io());}
+    {auto h=make();Ppu foreign=h->p;foreign.pc=pad_trap(h->proc);foreign.gpr[3]=7;
+      CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&!h->proc.disconnected_pad_io());}
+    {auto h=make();call(*h,0x100000007ull,Stop::budget,0);verify_state(*h,7);
+      h->p.pc=0x1000;h->p.gpr[11]=3;h->p.gpr[3]=0;CHECK(h->call().cpu.reason==Stop::guest_exit&&!h->proc.disconnected_pad_io());}
+    std::cout<<"bounded private disconnected pad initialization cumulative direct checks="<<checks<<"\n";
+}
+void extended_mmapper_direct(const std::vector<std::uint8_t>& b){
+    auto make=[&](bool enabled=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+        prepare(*h);return h;
+    };
+    auto call=[](Harness& h,U requested,U flags,U out,Stop reason,U result,bool success=false){
+        h.p.pc=h.trap;h.p.gpr[3]=requested;h.p.gpr[4]=flags;h.p.gpr[5]=out;
+        auto regs=h.p.gpr;
+        const auto old_available=h.m.user_memory_size().available;
+        const bool accessible=h.m.valid_output(out,4);U before=0;
+        if(accessible)before=h.m.read(out,4);
+        const auto old_size=h.m.second_mmapper_backing_size();
+        const auto r=h.call();regs[3]=result;
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs);
+        CHECK(h.proc.mmapper_memory_object()&&h.proc.mmapper_memory_object()->id==id&&h.m.mmapper_mapped()&&h.m.mmapper_backing_size()==size);
+        if(success){
+            CHECK(h.proc.second_mmapper_object()&&h.proc.second_mmapper_object()->id==0x08000002u&&
+              h.proc.second_mmapper_object()->size==requested&&h.proc.second_mmapper_object()->alignment==size&&
+              h.proc.second_mmapper_object()->flags==flags&&h.m.second_mmapper_backing_size()==requested&&
+              h.m.second_mmapper_backing_zeroed()&&h.m.read(out,4)==0x08000002u&&
+              h.m.user_memory_size().available==old_available-requested&&!h.m.covers(base+size,1)&&!h.m.covers(0x08000002u,1));
+        }else{
+            CHECK(h.m.second_mmapper_backing_size()==old_size&&h.m.user_memory_size().available==old_available);
+            if(accessible)CHECK(h.m.read(out,4)==before);
+        }
+    };
+    {Memory m(1u<<25);CHECK(!m.enable_extended_mmapper_quota()&&m.enable_large_user_arena()&&m.enable_extended_mmapper_quota()&&!m.enable_extended_mmapper_quota());
+      CHECK(m.user_memory_size().total==64*size&&m.user_memory_size().available==64*size&&!m.allocate_second_mmapper_object(size));}
+    {Lv2Process p;CHECK(!p.enable_extended_mmapper_allocation());}
+    for(U amount:{size,2*size,33*size,63*size}){
+        auto h=make();CHECK(h->m.user_memory_size().total==64*size&&h->m.user_memory_size().available==63*size);
+        for(U invalid:{0ull,1ull,0x100001ull}){
+            call(*h,invalid,0x400,output+8,Stop::budget,0xffffffff80010010ull);CHECK(!h->proc.second_mmapper_object());
+        }
+        call(*h,64*size,0x400,output+8,Stop::budget,0xffffffff80010004ull);CHECK(!h->proc.second_mmapper_object());
+        call(*h,amount,0x400,output+8,Stop::budget,0,true);
+        call(*h,size,0x400,output+8,Stop::model_limit,size);CHECK(h->proc.second_mmapper_object()->size==amount);
+    }
+    {auto h=make();const auto heap=h->m.allocate_pages(32*size,size);CHECK(heap&&h->m.user_memory_size().available==31*size);
+      call(*h,32*size,0x400,output+8,Stop::budget,0xffffffff80010004ull);CHECK(!h->proc.second_mmapper_object());
+      call(*h,31*size,0x400,output+8,Stop::budget,0,true);CHECK(!h->m.user_memory_size().available&&!h->m.allocate_pages(size,size));
+      h->p.pc=0x1000;h->p.gpr[11]=3;h->p.gpr[3]=0;CHECK(h->call().cpu.reason==Stop::guest_exit&&!h->proc.mmapper_memory_object()&&!h->proc.second_mmapper_object()&&
+         !h->m.mmapper_backing_size()&&!h->m.second_mmapper_backing_size()&&h->m.user_memory_size().available==64*size&&!h->m.covers(heap,1));}
+    for(const auto bad_out:std::array<U,4>{output+1,base,Memory::stack_end,UINT64_MAX}){
+        auto h=make();call(*h,33*size,0x400,bad_out,Stop::model_limit,33*size);CHECK(!h->proc.second_mmapper_object());
+    }
+    {auto h=make();call(*h,33*size,0x200,output,Stop::model_limit,33*size);CHECK(!h->proc.second_mmapper_object());}
+    {auto h=make();call(*h,0x100000000ull,0x400,output,Stop::model_limit,0x100000000ull);CHECK(!h->proc.second_mmapper_object());}
+    {auto h=make();h->p.gpr[13]=0;call(*h,33*size,0x400,output,Stop::model_limit,33*size);CHECK(!h->proc.second_mmapper_object());}
+    {auto h=make(false);call(*h,33*size,0x400,output,Stop::model_limit,33*size);CHECK(!h->proc.second_mmapper_object());}
+    {auto h=make();Ppu foreign=h->p;foreign.pc=h->trap;foreign.gpr[3]=33*size;foreign.gpr[4]=0x400;foreign.gpr[5]=output;
+       CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&!h->proc.second_mmapper_object()&&h->m.user_memory_size().available==63*size);}
+    std::cout<<"bounded extended mmapper allocation cumulative direct checks="<<checks<<"\n";
+}
+void second_mmapper_map_direct(const std::vector<std::uint8_t>& b){
+    auto make=[&](U amount,bool enabled=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+        prepare(*h);h->reset();h->p.gpr[3]=amount;h->p.gpr[5]=output+8;
+        CHECK(h->call().cpu.reason==Stop::budget&&h->proc.second_mmapper_object()&&h->m.second_mmapper_backing_zeroed());
+        CHECK(!h->m.second_mmapper_map_base()&&!h->m.covers(base+size,1));
+        h->m.write(base+size-8,8,0x76543210fedcba98ull);
+        return h;
+    };
+    auto call=[](Harness& h,U reservation,U obj,U flags,U out,Stop reason,U result){
+        h.p.pc=0x1000;h.p.gpr[11]=337;h.p.gpr[3]=reservation;h.p.gpr[4]=obj;h.p.gpr[5]=flags;h.p.gpr[6]=out;
+        auto regs=h.p.gpr;const auto available=h.m.user_memory_size().available;
+        auto before=h.m.second_mmapper_map_base();
+        const bool accessible=h.m.valid_output(out,4);U old=0;if(accessible)old=h.m.read(out,4);
+        const auto r=h.call();regs[3]=result;
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs&&h.m.user_memory_size().available==available&&
+          h.m.read(base+size-8,8)==0x76543210fedcba98ull);
+        if(reason==Stop::budget){
+            CHECK(h.m.second_mmapper_map_base()&&*h.m.second_mmapper_map_base()==base+size&&h.m.read(out,4)==base+size);
+        }else{
+            CHECK(h.m.second_mmapper_map_base()==before);
+            if(accessible)CHECK(h.m.read(out,4)==old);
+        }
+    };
+    {Lv2Process p;CHECK(!p.enable_second_mmapper_search_map());}
+    for(U amount:{size,2*size,33*size,63*size}){
+        auto h=make(amount);const U mapped=base+size;
+        CHECK(!h->m.map_second_mmapper_object(base,amount)&&!h->m.second_mmapper_map_base());
+        CHECK(!h->m.map_second_mmapper_object(base+size,0x10000000)&&!h->m.second_mmapper_map_base());
+        CHECK(!h->m.map_second_mmapper_object(base,0x10000001)&&!h->m.second_mmapper_map_base());
+        call(*h,base,0x08000002u,0x40000,output+16,Stop::budget,0);
+        CHECK(h->m.covers(mapped,amount)&&!h->m.covers(mapped+amount,1)&&!h->m.covers(mapped-1,2)&&
+          !h->m.covers(mapped+amount-1,2)&&!h->m.data_prefix(mapped,amount,false)&&!h->m.data_prefix(mapped,amount,true)&&
+          !h->m.valid_output(mapped,4));
+        std::uint32_t instruction=0x12345678;CHECK(!h->m.fetch32(mapped,instruction)&&instruction==0x12345678u);
+        for(U off=0;off<amount;off+=0x10000){
+            CHECK(!h->m.read(mapped+off,8)&&!h->m.read(mapped+off+0xfff8,8));
+            h->m.write(mapped+off,8,0x1234567800000000ull|off);
+            h->m.write(mapped+off+0xfff8,8,0x8765432100000000ull|off);
+            CHECK(h->m.read(mapped+off,8)==(0x1234567800000000ull|off)&&h->m.read(mapped+off+0xfff8,8)==(0x8765432100000000ull|off));
+        }
+        Memory other(64);other.write(0,8,0xfeedfaceull);
+        CHECK(!other.copy_from(0,h->m,mapped,8)&&other.read(0,8)==0xfeedfaceull&&
+          !h->m.copy_from(mapped,other,0,8)&&h->m.read(mapped,8)==0x1234567800000000ull);
+        call(*h,base,0x08000002u,0x40000,output+16,Stop::model_limit,base);
+        CHECK(h->m.read(mapped,8)==0x1234567800000000ull);
+    }
+    for(U wrong_out:std::array<U,4>{output+1,base,Memory::stack_end,UINT64_MAX}){
+        auto h=make(size);call(*h,base,0x08000002u,0x40000,wrong_out,Stop::model_limit,base);
+        CHECK(!h->m.second_mmapper_map_base()&&h->m.second_mmapper_backing_zeroed());
+    }
+    {auto h=make(size);call(*h,base+size,0x08000002u,0x40000,output,Stop::model_limit,base+size);CHECK(!h->m.second_mmapper_map_base());}
+    {auto h=make(size);call(*h,base,0x08000003u,0x40000,output,Stop::model_limit,base);CHECK(!h->m.second_mmapper_map_base());}
+    {auto h=make(size);call(*h,base,0x08000002u,0x20000,output,Stop::model_limit,base);CHECK(!h->m.second_mmapper_map_base());}
+    {auto h=make(size);h->p.gpr[13]=0;call(*h,base,0x08000002u,0x40000,output,Stop::model_limit,base);CHECK(!h->m.second_mmapper_map_base());}
+    {auto h=make(size,false);call(*h,base,0x08000002u,0x40000,output,Stop::model_limit,base);CHECK(!h->m.second_mmapper_map_base());}
+    {auto h=make(size);Ppu foreign=h->p;foreign.pc=0x1000;foreign.gpr[11]=337;foreign.gpr[3]=base;foreign.gpr[4]=0x08000002u;foreign.gpr[5]=0x40000;foreign.gpr[6]=output;
+       CHECK(h->proc.run(foreign,h->m,1).cpu.reason==Stop::model_limit&&!h->m.second_mmapper_map_base());}
+    {auto h=make(33*size);call(*h,base,0x08000002u,0x40000,output+16,Stop::budget,0);
+      h->p.pc=0x1000;h->p.gpr[11]=3;h->p.gpr[3]=0;CHECK(h->call().cpu.reason==Stop::guest_exit&&
+       !h->m.second_mmapper_map_base()&&!h->m.covers(base+size,1)&&!h->m.second_mmapper_backing_size()&&
+       !h->proc.second_mmapper_object()&&h->m.user_memory_size().available==64*size);}
+    std::cout<<"bounded private second search-and-map cumulative direct checks="<<checks<<"\n";
+}
+void verify_mmapper_gcm(Lv2Process& proc,const Memory& m,U out,U io,U io_size,U cmd){
+    CHECK(proc.gcm_first_segment()&&m.has_rsx_device()&&m.has_rsx_context()&&m.rsx_local_size()==GcmFirstSegment::modern_local_bytes);
+    const auto& g=*proc.gcm_first_segment();
+    constexpr U context=Memory::rsx_device_base,control=Memory::rsx_context_base+0x40;
+    CHECK(g.io==io&&g.io_bytes==io_size&&g.command_bytes==cmd&&g.local_bytes==GcmFirstSegment::modern_local_bytes&&
+      g.context==context&&g.offset_table==context+0x1000&&proc.imports().spare_slot()&&g.callback==*proc.imports().spare_slot()&&m.read(out,4)==context);
+    CHECK(m.read(context,4)==io+0x1000&&m.read(context+4,4)==io+0x7ffc&&m.read(context+8,4)==io+0x1000&&m.read(context+12,4)==g.callback);
+    CHECK(m.read(g.callback,4)==g.callback+8&&!m.read(g.callback+4,4)&&m.read(g.callback+8,4)==0x44000002&&m.read(g.callback+12,4)==0x4e800020);
+    CHECK(m.read(control,4)==0x1000&&m.read(control+4,4)==0x1000&&m.read(control+8,4)==0xffffffffu);
+    CHECK(proc.rsx_fifo_stats().maps==1&&proc.rsx_fifo_stats().resets==1&&!proc.rsx_fifo_stats().publishes&&!proc.rsx_fifo_stats().unmaps);
+    const auto first=io/size,count=io_size/size;
+    for(U i=0;i<3072;++i)CHECK(m.read(g.offset_table+2*i,2)==(i>=first&&i-first<count?i-first:0xffff));
+    for(U i=0;i<512;++i)CHECK(m.read(g.offset_table+2*(3072+i),2)==(i<count?first+i:0xffff));
+    for(U off=0;off<io_size;off+=size){
+        CHECK(m.rsx_io_offset(io+off)==off&&m.rsx_io_offset(io+off+size-4)==off+size-4&&
+          m.read_rsx_io_word(off)==m.read(io+off,4)&&m.read_rsx_io_word(off+size-4)==m.read(io+off+size-4,4));
+    }
+    CHECK(!m.rsx_io_offset(io+io_size)&&!m.read_rsx_io_word(io_size)&&!m.rsx_io_offset(base));
+}
+void second_mmapper_gcm_direct(const std::vector<std::uint8_t>& b){
+    auto make=[&](U amount,bool enabled=true){
+        auto h=std::make_unique<Harness>(b,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,enabled);
+        prepare(*h);h->reset();h->p.gpr[3]=amount;h->p.gpr[5]=output+8;
+        CHECK(h->call().cpu.reason==Stop::budget);
+        h->p.pc=0x1000;h->p.gpr[11]=337;h->p.gpr[3]=base;h->p.gpr[4]=0x08000002u;h->p.gpr[5]=0x40000;h->p.gpr[6]=output+16;
+        CHECK(h->call().cpu.reason==Stop::budget&&h->m.second_mmapper_map_base()==base+size);
+        return h;
+    };
+    auto gcm_trap=[](Lv2Process& p)->U{
+        for(U i=0;i<p.imports().count();++i){
+            const auto pc=PrxImports::arena+i*PrxImports::stride+8;
+            const auto* imp=p.imports().at_trap(pc);
+            if(imp&&imp->library=="cellGcmSys"&&imp->nid==0x15bae46b)return pc;
+        }
+        std::abort();
+    };
+    auto init=[&](Harness& h,U out,U cmd,U io_size,U io,Stop reason){
+        h.p.pc=gcm_trap(h.proc);h.p.gpr[3]=out;h.p.gpr[4]=cmd;h.p.gpr[5]=io_size;h.p.gpr[6]=io;
+        auto regs=h.p.gpr;const auto avail=h.m.user_memory_size().available;
+        auto slot=h.proc.imports().spare_slot();CHECK(slot&&!h.m.read(*slot,8)&&!h.m.read(*slot+8,8));
+        bool writable=h.m.valid_output(out,4);U old=0;if(writable)old=h.m.read(out,4);
+        const auto r=h.call();if(reason==Stop::budget)regs[3]=0;
+        CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&h.p.gpr==regs&&h.m.user_memory_size().available==avail);
+        if(reason==Stop::budget)verify_mmapper_gcm(h.proc,h.m,out,io,io_size,cmd);
+        else {
+            CHECK(!h.proc.gcm_first_segment()&&!h.m.has_rsx_context()&&!h.m.has_rsx_device()&&!h.m.rsx_local_size()&&
+              !h.m.read(*slot,8)&&!h.m.read(*slot+8,8)&&!h.proc.rsx_fifo_stats().maps&&!h.proc.rsx_fifo_stats().publishes);
+            if(writable)CHECK(h.m.read(out,4)==old);
+        }
+    };
+    {Lv2Process p;CHECK(!p.enable_second_mmapper_gcm_io());}
+    {auto h=make(33*size);const U mapped=base+size;const auto heap=h->m.allocate_pages(2*size,size);
+      CHECK(heap&&h->m.map_rsx_device()&&h->m.allocate_rsx_local(size)&&h->m.map_rsx_context());
+      CHECK(h->m.rsx_io_backing(mapped,33*size)&&!h->m.rsx_io_backing(base,size)&&!h->m.rsx_io_backing(mapped,34*size)&&!h->m.rsx_io_backing(mapped+1,size));
+      CHECK(h->m.map_rsx_io(0,mapped,32*size)==RsxIoResult::ready&&h->m.map_rsx_io(32*size,heap,2*size)==RsxIoResult::ready);
+      CHECK(h->m.map_rsx_io(0,mapped,32*size)==RsxIoResult::ready&&h->m.map_rsx_io(size,mapped,2*size)==RsxIoResult::conflict&&
+        h->m.map_rsx_io(31*size,heap,2*size)==RsxIoResult::conflict&&h->m.map_rsx_io(34*size,mapped,34*size)==RsxIoResult::invalid);
+      for(U i=0;i<32;++i){h->m.write(mapped+i*size,4,0xabcd0000u+i);h->m.write(mapped+(i+1)*size-4,4,0xface0000+i);
+        CHECK(h->m.read_rsx_io_word(i*size)==0xabcd0000u+i&&h->m.read_rsx_io_word((i+1)*size-4)==0xface0000+i&&
+          h->m.rsx_io_offset(mapped+i*size)==i*size&&h->m.rsx_io_offset(mapped+(i+1)*size-4)==(i+1)*size-4);}
+      h->m.write(heap,4,0x11223344);CHECK(h->m.read_rsx_io_word(32*size)==0x11223344u&&h->m.rsx_io_offset(heap)==32*size&&!h->m.free_pages(heap));
+      CHECK(!h->m.rsx_io_offset(mapped+32*size)&&!h->m.read_rsx_io_word(34*size)&&!h->m.data_prefix(mapped,size,true));
+      CHECK(h->m.unmap_rsx_io(31*size,2*size)==RsxIoResult::ready&&!h->m.read_rsx_io_word(31*size)&&
+        !h->m.rsx_io_offset(heap)&&h->m.read_rsx_io_word(0)==0xabcd0000u&&h->m.rsx_io_offset(heap+size)==33*size);
+      h->m.close_mmapper_object();CHECK(!h->m.rsx_io_offset(mapped)&&!h->m.read_rsx_io_word(0)&&h->m.rsx_io_offset(heap+size)==33*size);
+      CHECK(h->m.unmap_rsx_io(33*size,size)==RsxIoResult::ready&&h->m.free_pages(heap));}
+    {auto h=make(size,false);CHECK(h->m.map_rsx_device()&&h->m.allocate_rsx_local(size)&&h->m.map_rsx_context()&&
+      !h->m.rsx_io_backing(base+size,size)&&h->m.map_rsx_io(0,base+size,size)==RsxIoResult::invalid);}
+    {auto h=make(2*size);init(*h,output+24,0x8000,size,base+size,Stop::budget);
+      h->p.pc=0x1000;h->p.gpr[11]=3;h->p.gpr[3]=0;CHECK(h->call().cpu.reason==Stop::guest_exit&&
+       !h->m.second_mmapper_map_base()&&!h->m.read_rsx_io_word(0)&&!h->m.has_rsx_context()&&!h->m.rsx_local_size());}
+    {auto h=make(size);init(*h,output+24,0x8000,2*size,base+size,Stop::model_limit);}
+    {auto h=make(size);init(*h,output+24,0x8000,size,base,Stop::model_limit);}
+    {auto h=make(size);init(*h,output+24,0x8001,size,base+size,Stop::model_limit);}
+    {auto h=make(size);init(*h,base+size,0x8000,size,base+size,Stop::memory);}
+    {auto h=make(size);h->p.gpr[13]=0;init(*h,output+24,0x8000,size,base+size,Stop::model_limit);}
+    std::cout<<"bounded private second-mapper RSX IO and GCM cumulative direct checks="<<checks<<"\n";
+}
+void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper){
     constexpr bool advance_chmod=true;
     constexpr bool advance=true;
     Memory m(1u<<25);auto e=load_elf(b,m,options);CHECK(e && e.tls);
-    CHECK(m.enable_large_user_arena());Lv2Process proc(e.tls);
+    CHECK(m.enable_large_user_arena());if(extra_object)CHECK(m.enable_extended_mmapper_quota());if(gcm_mmapper)CHECK(m.enable_second_mmapper_rsx_io());Lv2Process proc(e.tls);
     CHECK(proc.enable_rsx_clear_state());CHECK(proc.enable_sparse_spinlock_initialize());
     CHECK(proc.enable_mmapper_address_reservation());CHECK(proc.enable_sparse_spinlock_lock());
     CHECK(proc.enable_sparse_spinlock_unlock());CHECK(proc.enable_mmapper_memory_object());CHECK(proc.enable_mmapper_search_map());CHECK(proc.enable_mapped_lwmutex_create());CHECK(proc.enable_mapped_lwmutex_lock());CHECK(proc.enable_initial_tls_lwmutex_create());CHECK(proc.enable_rsxtimestamp_ram_output());CHECK(proc.enable_rsxtimestamp_virtual_chmod());
@@ -757,13 +1004,17 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     if(tls_recursive)CHECK(proc.enable_initial_tls_owned_lwmutex_operations());
     if(mapped_tty)CHECK(proc.enable_rsxtimestamp_mapped_tty_capture());
     if(mapped_ramfs)CHECK(proc.enable_rsxtimestamp_mapped_ramfs_append());
+    if(pad_init)CHECK(proc.enable_rsxtimestamp_disconnected_pad_io());
+    if(extra_object)CHECK(proc.enable_extended_mmapper_allocation());
+    if(second_map)CHECK(proc.enable_second_mmapper_search_map());
+    if(gcm_mmapper)CHECK(proc.enable_second_mmapper_gcm_io());
     CHECK(proc.imports().bind(b,m,true).empty());
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
     p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
     CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;
     const std::array<std::string_view,1> args{"rsxtimestamp.elf"};CHECK(install_entry_arguments(p,m,args,{}));
     CHECK(proc.prepare_sparse_main_tls(p,m,e) && proc.tls_ready() && m.sparse_initial_tls_active() && p.gpr[13]==CellTls::tp);
-    U retired=0,reacquisitions=0,recursive_releases=0,final_releases=0,mapped_acquisitions=0,lwax_count=0,tls_reacquisitions=0,tty_writes=0,tls_releases=0,tls_acquisitions=0,tls_final_releases=0,file_writes=0;Lv2Result r{};bool prior_lwax_checkpoint=false;
+    U retired=0,reacquisitions=0,recursive_releases=0,final_releases=0,mapped_acquisitions=0,lwax_count=0,tls_reacquisitions=0,tty_writes=0,tls_releases=0,tls_acquisitions=0,tls_final_releases=0,file_writes=0,pad_inits=0;Lv2Result r{};bool prior_lwax_checkpoint=false;
     while(retired<100000){
         if(!advance_chmod && retired==4165){CHECK(p.pc==0x21474);break;}
         if(!advance && retired==4130){CHECK(p.pc==0x21348);break;}
@@ -887,7 +1138,83 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         const auto arg=p.gpr[3];
         const bool mcrf_actual=p.pc==0x21348;
         const auto cr_before=p.cr,xer_before=p.xer;
+        const bool observed_pad_init=imp&&imp->pad_init();
+        const bool observed_second_object=pad_init&&imp&&imp->mmapper_allocate_memory()&&proc.mmapper_memory_object();
+        const bool observed_second_map=extra_object&&syscall&&p.gpr[11]==337&&proc.second_mmapper_object();
+        const bool observed_gcm_init=second_map&&imp&&imp->library=="cellGcmSys"&&imp->nid==0x15bae46b;
+        const bool observed_label=gcm_mmapper&&imp&&imp->library=="cellGcmSys"&&imp->nid==0xf80196c1;
+        if(observed_label)CHECK(retired==13730&&p.gpr[3]==0xff&&proc.gcm_first_segment());
+        U gcm_out=0,gcm_out_before=0;
+        if(observed_gcm_init){
+            CHECK(retired==12246&&p.gpr[3]==0x10011190&&p.gpr[4]==size&&p.gpr[5]==32*size&&p.gpr[6]==base+size&&
+              m.covers(p.gpr[6],p.gpr[5])&&!m.data_prefix(p.gpr[6],p.gpr[5],true)&&m.valid_output(p.gpr[3],4)&&
+              !proc.gcm_first_segment()&&!m.has_rsx_context()&&!m.has_rsx_device()&&!m.rsx_local_size());
+            gcm_out=p.gpr[3];gcm_out_before=m.read(gcm_out,4);
+        }
+        U second_map_out=0,second_map_before=0;
+        if(observed_second_map){
+            CHECK(retired==11108&&p.gpr[3]==base&&p.gpr[4]==0x08000002u&&p.gpr[5]==0x40000&&p.gpr[6]==0xd0100720&&
+                m.second_mmapper_backing_zeroed()&&!m.covers(base+size,1));
+            second_map_out=p.gpr[6];second_map_before=m.read(second_map_out,4);
+        }
+        U second_object_out=0,second_object_before=0;
+        if(observed_second_object){
+            CHECK(retired==11092&&p.gpr[3]==0x02100000&&p.gpr[4]==0x400&&p.gpr[5]==0xd0100724&&
+                proc.mmapper_memory_object()->id==0x08000001&&m.user_memory_size().available==(extra_object?63:31)*size);
+            second_object_out=p.gpr[5];second_object_before=m.read(second_object_out,4);
+        }
+        auto pad_regs=p.gpr;
+        if(observed_pad_init)CHECK(mapped_ramfs&&!proc.disconnected_pad_io()&&retired==10741&&p.gpr[3]==7);
         r=proc.run(p,m,1);retired+=r.cpu.retired;
+        if(observed_label)CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.retired==1&&p.gpr==pad_regs);
+        if(observed_gcm_init){
+            if(gcm_mmapper){
+                pad_regs[3]=0;
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&proc.gcm_init_probe());
+                verify_mmapper_gcm(proc,m,gcm_out,base+size,32*size,size);
+                const auto& g=*proc.gcm_first_segment();
+                std::cout<<"NATURAL initialized real model GCM first segment context=0x"<<std::hex<<g.context<<" begin=0x"<<m.read(g.context,4)
+                  <<" end=0x"<<m.read(g.context+4,4)<<" callback=0x"<<g.callback<<" control PUT=0x"<<m.read(Memory::rsx_context_base+0x40,4)
+                  <<" GET=0x"<<m.read(Memory::rsx_context_base+0x44,4)<<" REF=0x"<<m.read(Memory::rsx_context_base+0x48,4)<<std::dec
+                  <<" IO bytes="<<g.io_bytes<<" local model bytes="<<g.local_bytes<<" accepted publications=0\n";
+            }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==pad_regs&&m.read(gcm_out,4)==gcm_out_before&&
+                !proc.gcm_first_segment()&&!m.has_rsx_context()&&!m.has_rsx_device()&&!m.rsx_local_size()&&proc.gcm_init_probe());
+            const auto& v=*proc.gcm_init_probe();
+            CHECK(v.output==gcm_out&&v.command_bytes==size&&v.io_bytes==32*size&&v.io_address==base+size&&
+                v.output32_writable&&v.window32&&v.io_address_1m&&v.io_size_1m&&v.command_within_io&&!v.io_readable&&!v.io_writable);
+            if(!gcm_mmapper)std::cout<<"NATURAL actual GCM init arguments validated; CPU-backed IO=32MiB, HLE/RSX admission not yet supported; no context committed\n";
+        }
+        if(observed_second_map){
+            if(second_map){
+                pad_regs[3]=0;
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&m.read(second_map_out,4)==base+size&&
+                    m.second_mmapper_map_base()&&*m.second_mmapper_map_base()==base+size&&m.second_mmapper_backing_zeroed()&&
+                    m.covers(base+size,33*size)&&!m.covers(base+34*size,1)&&!m.covers(base+size-1,2)&&m.user_memory_size().available==30*size);
+                std::cout<<"NATURAL second mapped object base=0x"<<std::hex<<*m.second_mmapper_map_base()<<std::dec<<" bytes="<<m.second_mmapper_backing_size()<<"\n";
+            }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==pad_regs&&
+                m.read(second_map_out,4)==second_map_before&&m.second_mmapper_backing_zeroed()&&!m.covers(base+size,1)&&m.user_memory_size().available==30*size);
+        }
+        if(observed_second_object){
+            if(extra_object){
+                pad_regs[3]=0;
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&
+                    m.read(second_object_out,4)==0x08000002u&&proc.second_mmapper_object()&&proc.second_mmapper_object()->id==0x08000002u&&
+                    proc.second_mmapper_object()->size==33*size&&proc.second_mmapper_object()->alignment==size&&proc.second_mmapper_object()->flags==0x400&&
+                    m.second_mmapper_backing_size()==33*size&&m.second_mmapper_backing_zeroed()&&
+                    m.user_memory_size().available==30*size&&!m.covers(base+size,1));
+                std::cout<<"NATURAL second physical object=0x08000002 bytes="<<m.second_mmapper_backing_size()<<" shared quota available="<<m.user_memory_size().available<<"\n";
+            }else CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==1&&p.gpr==pad_regs&&
+                m.read(second_object_out,4)==second_object_before&&proc.mmapper_memory_object()->id==0x08000001&&m.user_memory_size().available==31*size);
+        }
+        if(observed_pad_init){
+            if(pad_init){
+                pad_regs[3]=0;
+                CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==pad_regs&&proc.disconnected_pad_io()&&proc.disconnected_pad_io()->max_connect==7);
+                for(unsigned i=0;i<7;++i)CHECK(!proc.disconnected_pad_io()->connected[i]&&!proc.disconnected_pad_io()->port_settings[i]);
+                ++pad_inits;
+                std::cout<<"NATURAL initialized disconnected virtual pad ports=7 connected=0 after="<<retired<<"\n";
+            }else CHECK(r.cpu.reason==Stop::unhandled_import&&p.gpr==pad_regs&&!proc.disconnected_pad_io());
+        }
         if(observed_lwax){
             CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==lwax_regs&&m.read(lwax_ea,4)==lwax_word&&
                 p.pc==lwax_old.pc+4&&p.cr==lwax_old.cr&&p.xer==lwax_old.xer&&p.lr==lwax_old.lr&&p.ctr==lwax_old.ctr&&p.fpr==lwax_old.fpr&&p.vr==lwax_old.vr&&p.vscr==lwax_old.vscr&&p.fpscr==lwax_old.fpscr);
@@ -916,12 +1243,12 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
                 obj.flags==0x400 && obj.alignment==0x100000 && p.gpr[3]==0 && m.read(out,4)==obj.id &&
                 m.mmapper_backing_size()==obj.size && m.mmapper_backing_zeroed() &&
                 !m.covers(obj.id,1) && !m.covers(0x20000000,1));
-            CHECK(m.user_memory_size().total==32u*1024*1024 && m.user_memory_size().available==31u*1024*1024);
+            CHECK(m.user_memory_size().total==(extra_object?64:32)*size && m.user_memory_size().available==(extra_object?63:31)*size);
         }
         if(!has_map && m.mmapper_mapped()){
             CHECK(syscall && number==337 && map_out==0xd0100a40 && p.gpr[3]==0 &&
                 m.read(map_out,4)==base && m.mmapper_backing_zeroed() &&
-                m.user_memory_size().available==31*size && m.covers(base,size) &&
+                m.user_memory_size().available==(extra_object?63:31)*size && m.covers(base,size) &&
                 !m.covers(base+size,1) && !m.valid_output(base,4));
         }
         if(target_before==target && imp && imp->nid==create_nid && r.cpu.reason==Stop::budget){
@@ -1127,8 +1454,38 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
         for(const auto& byte:proc.tty()){CHECK(byte.channel==1);std::cout<<hex[byte.value>>4]<<hex[byte.value&15];}std::cout<<"\n";
     }
     if(mapped_ramfs){
-        CHECK(retired==10742&&proc.import_calls()==61&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0758&&r.cpu.opcode==0x44000002&&
+        if(!pad_init)CHECK(retired==10742&&proc.import_calls()==61&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0758&&r.cpu.opcode==0x44000002&&
             r.cpu.detail==0x1cf98800&&p.gpr[3]==7&&tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+        if(pad_init&&!extra_object)CHECK(pad_inits==1&&proc.disconnected_pad_io()&&proc.disconnected_pad_io()->max_connect==7&&
+            retired==11093&&proc.import_calls()==65&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1ff0ed8&&
+            r.cpu.opcode==0x44000002&&r.cpu.detail==allocation_nid&&p.gpr[3]==0x02100000&&p.gpr[4]==0x400&&p.gpr[5]==0xd0100724&&
+            tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+        if(extra_object&&!second_map)CHECK(pad_inits==1&&proc.disconnected_pad_io()&&proc.second_mmapper_object()&&
+            retired==11109&&proc.import_calls()==65&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x20e2c&&r.cpu.opcode==0x44000002&&
+            p.gpr[11]==337&&p.gpr[3]==base&&p.gpr[4]==0x08000002u&&p.gpr[5]==0x40000&&p.gpr[6]==0xd0100720&&
+            tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+        if(second_map&&!gcm_mmapper)CHECK(pad_inits==1&&proc.disconnected_pad_io()&&proc.second_mmapper_object()&&m.second_mmapper_map_base()&&
+            *m.second_mmapper_map_base()==base+size&&retired==12247&&proc.import_calls()==76&&r.cpu.reason==Stop::model_limit&&
+            r.cpu.pc==0x1ff0258&&r.cpu.opcode==0x44000002&&r.cpu.detail==0x15bae46b&&p.gpr[3]==0x10011190&&p.gpr[4]==size&&p.gpr[5]==32*size&&p.gpr[6]==base+size&&
+            tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+        if(gcm_mmapper){
+            CHECK(retired==13731&&proc.import_calls()==94&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0158&&
+                r.cpu.opcode==0x44000002&&r.cpu.detail==0xf80196c1&&p.gpr[3]==0xff&&proc.gcm_first_segment()&&
+                tty_writes==1&&file_writes==1&&proc.tty().size()==59&&proc.ram_output()->bytes().size()==59&&proc.ram_output()->position()==59);
+            CHECK(m.read(0x10011190,4)==Memory::rsx_device_base&&m.read(0x100111f0,4)==Memory::rsx_local_base&&
+                m.read(0x100111f4,4)==base+size&&m.read(0x100111f8,4)==GcmFirstSegment::modern_local_bytes&&
+                m.read(0x100111fc,4)==32*size&&m.read(0x10011200,4)==650000000&&m.read(0x10011204,4)==500000000);
+            const auto& d=proc.display_setup();
+            const DisplayBufferDescriptor first{0x0f57afc0,0x1400,1280,720},second_buffer{0x0f1f6f80,0x1400,1280,720};
+            CHECK(d&&d->requested_flip_mode==2&&d->mode_requests==1&&d->buffer_updates==2&&d->buffers[0]==first&&d->buffers[1]==second_buffer);
+            for(unsigned i=2;i<d->buffers.size();++i)CHECK(!d->buffers[i]);
+            constexpr U ctx=Memory::rsx_device_base,ctrl=Memory::rsx_context_base+0x40;
+            const auto current=m.read(ctx+8,4);
+            CHECK(current>=base+size+0x1000&&current<=base+size+0x7ffc&&!(current&3)&&
+                m.read(ctrl,4)==0x1000&&m.read(ctrl+4,4)==0x1000&&m.read(ctrl+8,4)==0xffffffffu&&!proc.rsx_fifo_stats().publishes);
+            std::cout<<"NATURAL actual display descriptors 2 x 1280x720 pitch=5120; context current=0x"<<std::hex<<current
+             <<" PUT=0x"<<m.read(ctrl,4)<<" GET=0x"<<m.read(ctrl+4,4)<<std::dec<<" accepted publications=0\n";
+        }
         for(unsigned i=0;i<59;++i)CHECK(proc.tty()[i].channel==1&&proc.tty()[i].value==proc.ram_output()->bytes()[i]);
         constexpr char hex[]="0123456789abcdef";std::cout<<"NATURAL private stdout and RAMFS log identical hex=";
         for(const auto byte:proc.ram_output()->bytes())std::cout<<hex[byte>>4]<<hex[byte&15];
@@ -1150,16 +1507,16 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     CHECK(std::count_if(queues.begin(),queues.end(),[](const auto& q){return q.control==tls_second;})==(second?1:0));
     CHECK(std::count_if(queues.begin(),queues.end(),[](const auto& q){return q.control==tls_third;})==(third?1:0));
     CHECK(!m.data_prefix(target,24,false)&&!m.data_prefix(target,24,true));
-    CHECK(!m.mmapper_backing_zeroed() && m.user_memory_size().available==31*size);
-    CHECK(proc.mmapper_memory_object() && m.mmapper_mapped() && !proc.gcm_first_segment() && !proc.rsx_fifo_stats().publishes);
+    CHECK(!m.mmapper_backing_zeroed() && m.user_memory_size().available==(extra_object?30:31)*size);
+    CHECK(proc.mmapper_memory_object() && m.mmapper_mapped() && bool(proc.gcm_first_segment())==gcm_mmapper && !proc.rsx_fifo_stats().publishes);
     std::cout<<(prior_lwax_checkpoint?"PRIOR checkpoint-before-LWAX=":advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
         <<" retired="<<retired<<" imports="<<proc.import_calls()<<" initialized="<<proc.sparse_spinlock_initializations()
         <<" acquired="<<proc.sparse_spinlock_locks()<<" released="<<proc.sparse_spinlock_unlocks()<<" GCMcontext="<<bool(proc.gcm_first_segment())<<" accepted_publications="<<proc.rsx_fifo_stats().publishes<<"\n";
     std::cout<<"public mmapper mapping checks="<<checks<<" no game or physical render claim\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc==2 || (argc==3 && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs")));
-    auto b=file(argv[1]);direct(b);const bool second=argc==3,mapped_ramfs=second&&std::string_view(argv[2])=="--mapped-ramfs",mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
+    CHECK(argc==2 || (argc==3 && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper")));
+    auto b=file(argv[1]);direct(b);const bool second=argc==3,gcm_mmapper=second&&std::string_view(argv[2])=="--gcm-mmapper",second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
     if(second)second_direct(b);
     if(third)third_direct(b);
     if(recursive)recursive_direct(b,release,final_unlock);
@@ -1170,5 +1527,9 @@ int main(int argc,char** argv){
     if(tls_recursive)tls_owned_operations_direct(b);
     if(mapped_tty)mapped_tty_direct(b);
     if(mapped_ramfs)mapped_ramfs_direct(b);
-    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs);
+    if(pad_init)disconnected_pad_direct(b);
+    if(extra_object)extended_mmapper_direct(b);
+    if(second_map)second_mmapper_map_direct(b);
+    if(gcm_mmapper)second_mmapper_gcm_direct(b);
+    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper);
 }

@@ -2,6 +2,13 @@
 
 ## 0.61
 
+### Initial GCM boot checkpoint (0.103–0.106, unchanged project version)
+
+- Add a bounded disconnected-pad state, distinct private physical allocation/search-and-map, and explicit owned second-mapper RSX IO backed by real guest memory. Separate checked reverse indices keep the previous heap mapper semantics and avoid aliasing.
+- The original pinned public rsxtimestamp naturally creates its bounded initial GCM context, obtains configuration, initializes its local heap and registers two 1280×720 display descriptors; it stops at label 255 after 13,731 retired instructions / 94 imports. 32 MiB IO is mapped, GET=PUT=0x1000, REF=0xffffffff, no publications, frame, physical PS3 fidelity or game claim. All 18 mode boundaries remain explicit.
+- Add fixed 32-byte, metadata-only outer SCE-header diagnostic; all SCE-family inputs remain unexecutable and no payload/protection data is interpreted.
+- Preserve the existing 0.61 wrappers and 776 registered portable QA cases. No new Windows build or release. See [boot checkpoint validation](docs/BOOT-CHECKPOINT-061.md).
+
 ### Boot checkpoint (0.95–0.102, unchanged project version)
 
 - Add bounded private virtual seek, mapped final unlock, second initial TLS mutex lock, explicit stdout fstat error, architectural LWAX, bounded owned TLS/mapped mutex operations, mapped TTY and private mapped RAMFS append.

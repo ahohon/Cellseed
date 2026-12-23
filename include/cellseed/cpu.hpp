@@ -53,6 +53,14 @@ class Memory {
     std::array<std::uint16_t,large_pages*page/io_page> rsx_io_=[]{
         std::array<std::uint16_t,large_pages*page/io_page> slots{};slots.fill(io_unmapped);return slots;
     }();
+    // Distinct reverse namespace for explicitly admitted second owned
+    // mapper pages. Never derive a heap index from a mapper EA.
+    bool second_mmapper_rsx_io_enabled_=false;
+    std::array<std::uint16_t,64> second_rsx_io_=[]{
+        std::array<std::uint16_t,64> slots{};slots.fill(io_unmapped);return slots;
+    }();
+    [[nodiscard]] const std::uint16_t* rsx_reverse_slot(std::uint64_t ea) const noexcept;
+    [[nodiscard]] std::uint16_t* rsx_reverse_slot(std::uint64_t ea) noexcept;
     void clear_rsx_io() noexcept;
     [[nodiscard]] bool covers_1m_heap(std::uint64_t,std::uint64_t) const noexcept;
     std::vector<std::uint8_t> heap_, main_stack_;
@@ -60,8 +68,19 @@ class Memory {
     // quota but deliberately without any guest virtual mapping.
     std::vector<std::uint8_t> mmapper_object_backing_;
     bool mmapper_mapped_=false;
-    [[nodiscard]] bool covers_mmapper(std::uint64_t a,std::uint64_t n) const noexcept {
+    // Explicit experimental physical budget separate from the unchanged
+    // 32MiB heap VA capacity. The second object has no guest mapping yet.
+    bool extended_mmapper_quota_=false;
+    std::vector<std::uint8_t> second_mmapper_backing_;
+    std::optional<std::uint32_t> second_mmapper_map_base_;
+    [[nodiscard]] bool covers_first_mmapper(std::uint64_t a,std::uint64_t n) const noexcept {
         return mmapper_mapped_ && covers_region(mmapper_object_backing_,mmapper_map_base,a,n);
+    }
+    [[nodiscard]] bool covers_second_mmapper(std::uint64_t a,std::uint64_t n) const noexcept {
+        return second_mmapper_map_base_ && covers_region(second_mmapper_backing_,*second_mmapper_map_base_,a,n);
+    }
+    [[nodiscard]] bool covers_mmapper(std::uint64_t a,std::uint64_t n) const noexcept {
+        return covers_first_mmapper(a,n)||covers_second_mmapper(a,n);
     }
     std::array<std::vector<std::uint8_t>,10> worker_stack_,worker_tls_;
     std::size_t worker_slot_limit_=2;
@@ -138,7 +157,12 @@ public:
     [[nodiscard]] RsxIoResult unmap_rsx_io(std::uint64_t io,std::uint64_t size) noexcept;
     [[nodiscard]] std::optional<std::uint32_t> read_rsx_io_word(std::uint64_t io) const noexcept;
     [[nodiscard]] std::optional<std::uint32_t> rsx_io_offset(std::uint64_t ea) const noexcept;
-    [[nodiscard]] bool rsx_io_backing(std::uint64_t ea,std::uint64_t size) const noexcept {return covers_1m_heap(ea,size);}
+    [[nodiscard]] bool second_mmapper_rsx_io_backing(std::uint64_t ea,std::uint64_t size) const noexcept {
+        return second_mmapper_rsx_io_enabled_ && size && !((ea|size)&(io_page-1)) && covers_second_mmapper(ea,size);
+    }
+    [[nodiscard]] bool rsx_io_backing(std::uint64_t ea,std::uint64_t size) const noexcept {
+        return covers_1m_heap(ea,size)||second_mmapper_rsx_io_backing(ea,size);
+    }
     [[nodiscard]] bool rsx_io_pins_allocation(std::uint64_t address) const noexcept;
     [[nodiscard]] bool map_rsx_context();
     [[nodiscard]] bool free_rsx_context() noexcept;
@@ -197,6 +221,10 @@ public:
     [[nodiscard]] bool valid_output(std::uint64_t a, unsigned width) const noexcept;
     // Explicit single startup selection; ordinary processes retain 4 MiB.
     [[nodiscard]] bool enable_large_user_arena() noexcept;
+    static constexpr std::uint32_t extended_mmapper_quota_bytes=64u*1024u*1024u;
+    [[nodiscard]] bool enable_extended_mmapper_quota() noexcept;
+    [[nodiscard]] bool enable_second_mmapper_rsx_io() noexcept;
+    [[nodiscard]] bool extended_mmapper_quota_enabled() const noexcept {return extended_mmapper_quota_;}
     // Returns a nonzero guest address; never a host pointer or exceeds the selected cap.
     [[nodiscard]] std::uint32_t allocate_pages(std::uint64_t length, std::uint32_t alignment);
     // Terminate this process' virtual allocations; the static image is kept for diagnostics.
@@ -206,6 +234,11 @@ public:
     [[nodiscard]] bool map_mmapper_object(std::uint64_t base) noexcept;
     [[nodiscard]] bool mmapper_mapped() const noexcept {return mmapper_mapped_;}
     [[nodiscard]] bool allocate_mmapper_object(std::uint64_t size) noexcept;
+    [[nodiscard]] bool allocate_second_mmapper_object(std::uint64_t size) noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> map_second_mmapper_object(std::uint64_t reservation_base,std::uint64_t reservation_size) noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> second_mmapper_map_base() const noexcept {return second_mmapper_map_base_;}
+    [[nodiscard]] std::size_t second_mmapper_backing_size() const noexcept {return second_mmapper_backing_.size();}
+    [[nodiscard]] bool second_mmapper_backing_zeroed() const noexcept;
     void close_mmapper_object() noexcept;
     [[nodiscard]] std::size_t mmapper_backing_size() const noexcept {return mmapper_object_backing_.size();}
     [[nodiscard]] bool mmapper_backing_zeroed() const noexcept;

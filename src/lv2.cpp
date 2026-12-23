@@ -149,6 +149,19 @@ Stop Lv2Process::mmapper_search_map(Ppu& p,Memory& m) noexcept {
     // Model only the first RW 1MiB backing in the observed 256MiB VA reservation.
     constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
     const auto out=p.gpr[6];
+    if(second_mmapper_search_map_enabled_ && second_mmapper_object_ && p.gpr[4]==second_mmapper_object_->id){
+        const auto& obj=*second_mmapper_object_;
+        if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+           p.gpr[13]!=Memory::initial_tls_tp || !m.sparse_initial_tls_active() ||
+           !mmapper_address_reservation_ || !mmapper_memory_object_ || !m.mmapper_mapped() ||
+           m.second_mmapper_map_base() || m.second_mmapper_backing_size()!=obj.size ||
+           obj.alignment!=size || obj.flags!=0x400 || p.gpr[3]!=mmapper_address_reservation_->base ||
+           p.gpr[5]!=0x40000 || (out&3) || out<m.main_stack_begin() || out>Memory::stack_end-4 ||
+           !m.valid_output(out,4))return Stop::model_limit;
+        const auto mapped=m.map_second_mmapper_object(mmapper_address_reservation_->base,mmapper_address_reservation_->size);
+        if(!mapped)return Stop::model_limit;
+        m.write(out,4,*mapped);p.gpr[3]=0;return Stop::running;
+    }
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
        !m.sparse_initial_tls_active() || !mmapper_address_reservation_ || !mmapper_memory_object_ ||
        mmapper_address_reservation_->base!=base || mmapper_address_reservation_->size!=0x10000000 ||
@@ -167,6 +180,23 @@ Stop Lv2Process::mmapper_allocate_memory(Ppu& p,Memory& m) noexcept {
     // in the actual single-CPU sparse startup profile are admitted.
     constexpr std::uint32_t size=Memory::mmapper_object_bytes,id=0x08000001u;
     const auto out=p.gpr[5];
+    if(extended_mmapper_allocation_enabled_ && mmapper_memory_object_){
+        // General size/alignment within a bounded private two-object model.
+        // No VA mapping is implied by allocating a physical object.
+        if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+           p.gpr[13]!=Memory::initial_tls_tp || !m.sparse_initial_tls_active() ||
+           !mmapper_address_reservation_ || !m.extended_mmapper_quota_enabled() || !m.mmapper_mapped() ||
+           second_mmapper_object_ || m.second_mmapper_backing_size() ||
+           p.gpr[4]!=0x400 || (out&3) || out<m.main_stack_begin() || out>Memory::stack_end-4 ||
+           !m.valid_output(out,4) || p.gpr[3]>UINT32_MAX)
+            return Stop::model_limit;
+        const auto requested=static_cast<std::uint32_t>(p.gpr[3]);
+        if(!requested || requested%size){p.gpr[3]=signed_result(0x80010010u);return Stop::running;}
+        if(!m.allocate_second_mmapper_object(requested)){p.gpr[3]=signed_result(no_mem);return Stop::running;}
+        constexpr std::uint32_t second_id=0x08000002u;
+        second_mmapper_object_=MmapperMemoryObject{second_id,requested,size,0x400};
+        m.write(out,4,second_id);p.gpr[3]=0;return Stop::running;
+    }
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
        !m.sparse_initial_tls_active() || !mmapper_address_reservation_ || mmapper_memory_object_ ||
        p.gpr[3]!=size || p.gpr[4]!=0x400 || (out&3) ||
@@ -1904,14 +1934,21 @@ Stop Lv2Process::gcm_first_segment_import(std::uint32_t nid,Ppu& p,Memory& m) no
     if(nid==0x15bae46b) {
         const auto v=inspect_gcm_init(p,m);
         const auto slot=imports_.spare_slot();
+        // This explicitly selected model uses the same bounded modern local
+        // capacity independently of the guest PRX producer SDK hint. It owns
+        // the complete aligned IO span in its second private mapper object.
+        const bool owned_mmapper=second_mmapper_gcm_io_enabled_ && second_mmapper_object_ && tls_ready_ &&
+            p.gpr[13]==Memory::initial_tls_tp && second_mmapper_object_->alignment==Memory::mmapper_object_bytes &&
+            second_mmapper_object_->flags==0x400 && second_mmapper_object_->size==m.second_mmapper_backing_size() &&
+            m.second_mmapper_map_base() && m.second_mmapper_rsx_io_backing(v.io_address,v.io_bytes);
         // Modern first-segment profile only. The PRX producer SDK is an
         // admission hint, not proof of actual firmware SDK version.
         if(gcm_first_segment_ || rsx_context_ || m.has_rsx_device() || m.has_rsx_context() ||
-           m.rsx_local_size() || imports_.producer_sdk()<0x250000 || !slot ||
+           m.rsx_local_size() || (!owned_mmapper && imports_.producer_sdk()<0x250000) || !slot ||
            !m.covers(*slot,16) || m.read(*slot,8) || m.read(*slot+8,8))return Stop::model_limit;
         if(!v.output32_writable)return Stop::memory;
         if(!v.window32 || !v.io_address_1m || !v.io_size_1m || !v.command_within_io ||
-           !v.io_readable || !v.io_writable || v.command_bytes<GcmFirstSegment::segment_bytes ||
+           ((!v.io_readable || !v.io_writable) && !owned_mmapper) || v.command_bytes<GcmFirstSegment::segment_bytes ||
            v.command_bytes%GcmFirstSegment::segment_bytes ||
            !m.rsx_io_backing(v.io_address,v.io_bytes) ||
            (v.output<v.io_address+v.io_bytes && v.io_address<v.output+4))return Stop::model_limit;
@@ -2122,6 +2159,21 @@ Stop Lv2Process::rsx_resource_syscall(std::uint64_t number,Ppu& p,Memory& m) noe
     return Stop::running;
 }
 
+Stop Lv2Process::disconnected_pad_init(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       p.gpr[13]!=Memory::initial_tls_tp)return Stop::model_limit;
+    // PSL1GHT ioPadInit(u32) and reference cellPadInit: existing
+    // configuration takes precedence over parameter validation.
+    if(disconnected_pad_io_){p.gpr[3]=signed_result(0x80121103u);return Stop::running;}
+    const auto max_connect=static_cast<std::uint32_t>(p.gpr[3]);
+    if(!max_connect || max_connect>127){p.gpr[3]=signed_result(0x80121102u);return Stop::running;}
+    // This scope owns only physical ports 1..7. ABI-valid larger requests
+    // stay explicit model limits, not invalid parameters.
+    if(max_connect>7)return Stop::model_limit;
+    disconnected_pad_io_.emplace();
+    disconnected_pad_io_->max_connect=max_connect;
+    p.gpr[3]=0;return Stop::running;
+}
 Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
     if (kind==PrxKind::video_resolution) {
         const auto id=static_cast<std::uint32_t>(p.gpr[3]); // guest int parameter
@@ -2153,9 +2205,11 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
         if (main_cpu_!=&p || main_memory_!=&m || exitspawn_descriptors_[0] ||
             exitspawn_descriptors_[1]) return Stop::model_limit;
         if(ram_output_)ram_output_->process_terminated();
+        disconnected_pad_io_.reset();
         if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
         mmapper_memory_object_.reset();
+        second_mmapper_object_.reset();
         mmapper_address_reservation_.reset();
         sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
         if(rsx_resources_){m.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
@@ -3344,6 +3398,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 gcm_probe_=inspect_gcm_init(ppu,memory);
             const auto outcome=mmapper_memory_object_enabled_ && imp->mmapper_allocate_memory()
                 ?mmapper_allocate_memory(ppu,memory)
+                :disconnected_pad_io_enabled_ && imp->pad_init()
+                ?disconnected_pad_init(ppu,memory)
                 :sparse_spinlock_unlock_enabled_ && imp->sparse_spinlock_unlock()
                 ?sparse_spinlock_unlock(ppu,memory)
                 :sparse_spinlock_lock_enabled_ && imp->sparse_spinlock_lock()
@@ -3558,10 +3614,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                     }else ++i;
                 }
             }
-            if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();}
+            if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();second_mmapper_object_.reset();}
+            if(extended_mmapper_allocation_enabled_)memory.close_user_pages();
             mmapper_address_reservation_.reset();
             sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
             if(ram_output_)ram_output_->process_terminated();
+            disconnected_pad_io_.reset();
             if(event_flags_enabled_)close_event_flags();
             if(rsx_resources_){memory.close_rsx_resources();rsx_handle_=0;rsx_context_.reset();}
             trap.reason = Stop::guest_exit;

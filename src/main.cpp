@@ -9,6 +9,7 @@
 #include "cellseed/mfc.hpp"
 #include "cellseed/spu_elf.hpp"
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -108,6 +109,57 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path, std::size
     return data;
 }
 
+// Metadata-only SCE diagnostic. Never follows any offset, reads body data,
+// interprets protection-related fields, or admits this input to a guest.
+int preflight_sce_header(const char* name_arg) {
+    const auto report=[](std::string_view status) {
+        std::cout << "preflight.profile=sce-header stage=outer-header status=" << status
+                  << " guest_started=0 retired=0\n";
+    };
+    const auto reject=[&](std::string_view reason) {
+        report("rejected");std::cerr << reason << '\n';return 1;
+    };
+    try {
+        const auto path=input_path(name_arg);
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(path,ec) || ec)return reject("cannot open regular input");
+        std::ifstream in;
+        // Request unbuffered I/O before open; read only the fixed outer
+        // header, regardless of the file's length or contents beyond it.
+        in.rdbuf()->pubsetbuf(nullptr,0);
+        in.open(path,std::ios::binary|std::ios::ate);
+        if(!in)return reject("cannot open regular input");
+        const auto end=in.tellg();
+        if(end<0)return reject("cannot determine input length");
+        const auto size=static_cast<std::uint64_t>(end);
+        if(size<4)return reject("truncated SCE signature");
+        std::array<std::uint8_t,32> outer{};
+        const auto n=static_cast<std::streamsize>(size<outer.size()?size:outer.size());
+        in.seekg(0);
+        if(!in.read(reinterpret_cast<char*>(outer.data()),n))return reject("incomplete outer header read");
+        if(outer[0]!='S' || outer[1]!='C' || outer[2]!='E' || outer[3]!=0)
+            return reject("not an SCE-family signature");
+        if(size<outer.size())return reject("truncated SCE outer header");
+        const auto be=[&](std::size_t offset,unsigned width) {
+            std::uint64_t value=0;
+            for(unsigned i=0;i<width;++i)value=(value<<8)|outer[offset+i];
+            return value;
+        };
+        // Only outer format version/type and the claimed header length
+        // are inspected. No protection flags, body lengths or pointers.
+        const auto version=be(4,4),type=be(10,2),header_bytes=be(16,8);
+        const bool bounds=header_bytes>=outer.size() && header_bytes<=size;
+        const bool recognized=version==2 && type==1;
+        report(!recognized?"unsupported-layout":!bounds?"invalid-header-bounds":"outer-header-observed");
+        std::cout << "sce.header_version=" << version << " type=" << type << " file_bytes=" << size
+                  << " header_bounds=" << (bounds?"within-file":"invalid") << '\n';
+        std::cerr << "SCE/SELF-family container remains unverified and unsupported for execution\n";
+        return 1;
+    } catch (const std::exception&) {
+        return reject("cannot inspect regular input");
+    }
+}
+
 // Image-only diagnostic. The same loader runs in a private bounded Memory;
 // no CPU, process, PRX binding, stack, startup TLS, imports or work queue.
 int preflight_cell_elf(const char* path, bool sparse) {
@@ -205,6 +257,7 @@ int usage() {
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
               << "       cellseed --elf-preflight-cell FILE | --elf-preflight-cell-sparse FILE (validate image only; no guest execution)\n"
+              << "       cellseed --sce-header-preflight FILE (outer metadata only; execution unsupported)\n"
               << "       cellseed --lv2-cell-sparse-startup-082 FILE [budget] (pinned plaintext diagnostic only; max 100000)\n"
               << "       cellseed --lv2-cell-page-thread-multi-mutex FILE [budget] (opt-in ordered multiple lightweight mutex waiters)\n"
               << "       cellseed --lv2-cell-page-thread-joinable-wave FILE [budget] (opt-in final joinable guest worker)\n"
@@ -374,6 +427,10 @@ int main(int argc, char** argv) {
             std::uint64_t iterations = 5'000'000;
             if ((argc == 3 && !parse(argv[2], iterations)) || iterations > 1'000'000'000) return usage();
             return demo_ppu(true, iterations);
+        }
+        if(command=="--sce-header-preflight") {
+            if(argc!=3)return usage();
+            return preflight_sce_header(argv[2]);
         }
         if (command=="--elf-preflight-cell" || command=="--elf-preflight-cell-sparse") {
             if(argc!=3) return usage();

@@ -2385,3 +2385,23 @@ test-public-psl1ght-rsxtimestamp-mapped-tty: $(BUILD)/psl1ght_initial_tls_lwmute
 test-public-psl1ght-rsxtimestamp-mapped-ramfs: $(BUILD)/psl1ght_initial_tls_lwmutex
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
 	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --mapped-ramfs
+
+.PHONY: test-public-psl1ght-rsxtimestamp-disconnected-pad
+test-public-psl1ght-rsxtimestamp-disconnected-pad: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --pad-init
+
+.PHONY: test-public-psl1ght-rsxtimestamp-extended-mmapper
+test-public-psl1ght-rsxtimestamp-extended-mmapper: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --extended-mmapper
+
+.PHONY: test-public-psl1ght-rsxtimestamp-second-map
+test-public-psl1ght-rsxtimestamp-second-map: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --second-map
+
+.PHONY: test-public-psl1ght-rsxtimestamp-gcm-mmapper
+test-public-psl1ght-rsxtimestamp-gcm-mmapper: $(BUILD)/psl1ght_initial_tls_lwmutex
+	@test -n "$(PSL1GHT_ELF)" || (echo "set PSL1GHT_ELF to the separately supplied pinned open rsxtimestamp ELF" >&2; exit 1)
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --gcm-mmapper

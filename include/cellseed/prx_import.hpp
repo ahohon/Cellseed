@@ -7,6 +7,9 @@ enum class PrxKind { unsupported, clock, copy, move, length, lwmutex_create, lwm
 struct PrxImport {
     std::string library;
     std::uint32_t nid, slot;
+    [[nodiscard]] bool pad_init() const noexcept {
+        return library=="sys_io" && nid==0x1cf98800;
+    }
     [[nodiscard]] bool mmapper_allocate_memory() const noexcept {
         return library=="sysPrxForUser" && nid==0xb257540b;
     }

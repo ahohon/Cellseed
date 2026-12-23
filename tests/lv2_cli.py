@@ -90,6 +90,84 @@ class Lv2CliTests(unittest.TestCase):
                 "lv2.exit_status=0",
             ])
 
+    def test_sce_outer_metadata_only(self):
+        # Owned inert synthetic header and opaque trailing bytes. This is
+        # not a signed executable, and no payload is generated/interpreted.
+        def specimen(version=2, kind=1, header_extent=48, tail=bytes(32)):
+            outer=bytearray(32)
+            outer[:4]=b"SCE\0"
+            struct.pack_into(">I",outer,4,version)
+            struct.pack_into(">H",outer,10,kind)
+            struct.pack_into(">Q",outer,16,header_extent)
+            return bytes(outer)+tail
+        def expected(status,version,kind,size,bounds):
+            return (f"preflight.profile=sce-header stage=outer-header status={status} guest_started=0 retired=0\n"
+                    f"sce.header_version={version} type={kind} file_bytes={size} header_bounds={bounds}\n")
+        unsupported="SCE/SELF-family container remains unverified and unsupported for execution\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            file=Path(tmp,"owned metadata.bin")
+            def run(blob):
+                file.write_bytes(blob)
+                r=subprocess.run([BIN,"--sce-header-preflight",file],text=True,capture_output=True,timeout=10,check=False)
+                self.assertEqual(file.read_bytes(),blob)
+                return r.returncode,r.stdout,r.stderr
+            def reject(blob,reason):
+                self.assertEqual(run(blob),(1,
+                    "preflight.profile=sce-header stage=outer-header status=rejected guest_started=0 retired=0\n",reason+"\n"))
+            full=specimen()
+            self.assertEqual(run(full),(1,expected("outer-header-observed",2,1,64,"within-file"),unsupported))
+            # Arbitrary opaque bytes after the outer header, and bytes of
+            # fields intentionally not interpreted, cannot alter the result.
+            changed=bytearray(specimen(tail=bytes(range(32))))
+            for begin,end in ((8,10),(12,16),(24,32)):
+                changed[begin:end]=b"\xff"*(end-begin)
+            self.assertEqual(run(changed),run(full))
+            for n in range(32):
+                reject(full[:n],"truncated SCE signature" if n<4 else "truncated SCE outer header")
+            reject(b"SCE!"+full[4:],"not an SCE-family signature")
+            reject(cell_thread_image(),"not an SCE-family signature")
+            for version,kind in ((0,1),(1,1),(3,1),(0xffffffff,1),(2,0),(2,2),(2,0xffff)):
+                self.assertEqual(run(specimen(version,kind)),(1,
+                    expected("unsupported-layout",version,kind,64,"within-file"),unsupported))
+            for extent in (0,1,31,65,0xffffffffffffffff):
+                self.assertEqual(run(specimen(header_extent=extent)),(1,
+                    expected("invalid-header-bounds",2,1,64,"invalid"),unsupported))
+            for extent in (32,64):
+                self.assertEqual(run(specimen(header_extent=extent)),(1,
+                    expected("outer-header-observed",2,1,64,"within-file"),unsupported))
+            # Large sparse metadata-only specimen: no guest image allocation
+            # or ordinary ELF input-size allowance is involved in this route.
+            file.write_bytes(full)
+            with file.open("r+b") as f:f.truncate(64*1024*1024+1)
+            r=subprocess.run([BIN,"--sce-header-preflight",file],text=True,capture_output=True,timeout=10,check=False)
+            self.assertEqual((r.returncode,r.stdout,r.stderr),(1,
+                expected("outer-header-observed",2,1,64*1024*1024+1,"within-file"),unsupported))
+            self.assertEqual(file.stat().st_size,64*1024*1024+1)
+            with file.open("rb") as f:self.assertEqual(f.read(64),full)
+            # The same bounded synthetic header never starts a guest under
+            # either existing ELF launch route or either preflight route.
+            file.write_bytes(full)
+            launch_error="SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started\n"
+            for mode in ("--elf","--lv2-cell-page-ramfs-summary"):
+                r=subprocess.run([BIN,mode,file,"100000"],text=True,capture_output=True,timeout=10,check=False)
+                self.assertEqual((r.returncode,r.stdout,r.stderr),(1,"",launch_error))
+            for mode,profile in (("--elf-preflight-cell","cell"),("--elf-preflight-cell-sparse","cell-sparse")):
+                r=subprocess.run([BIN,mode,file],text=True,capture_output=True,timeout=10,check=False)
+                self.assertEqual((r.returncode,r.stdout,r.stderr),(1,
+                    f"preflight.profile={profile} stage=elf-image status=rejected guest_started=0 retired=0\n",launch_error))
+            r=subprocess.run([BIN,"--lv2-cell-sparse-startup-082",file],text=True,capture_output=True,timeout=10,check=False)
+            self.assertEqual((r.returncode,r.stdout,r.stderr),(1,
+                "startup.profile=cell-sparse-082 status=rejected guest_started=0 retired=0\n",
+                "not a pinned plaintext sparse startup fixture\n"))
+            for path in (Path(tmp,"missing"),Path(tmp)):
+                r=subprocess.run([BIN,"--sce-header-preflight",path],text=True,capture_output=True,timeout=10,check=False)
+                self.assertEqual((r.returncode,r.stdout,r.stderr),(1,
+                    "preflight.profile=sce-header stage=outer-header status=rejected guest_started=0 retired=0\n",
+                    "cannot open regular input\n"))
+            r=subprocess.run([BIN,"--sce-header-preflight",file,"1000"],text=True,capture_output=True,timeout=10,check=False)
+            self.assertEqual((r.returncode,r.stdout),(2,""))
+            self.assertIn("outer metadata only; execution unsupported",r.stderr)
+
     def test_explicit_cell_image_preflight(self):
         # Owned compact ELF with low code/data, high static RO/RW loads,
         # a compact high RO entry descriptor and pure-NOBITS TLS extent.
