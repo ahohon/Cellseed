@@ -2,6 +2,13 @@
 
 ## 0.61
 
+### Same-version actual CROR/pad-info/analytical VREFP and dormant SPU notification wiring
+
+- Architectural CROR exact truth/alias and reserved encoding checks: 262,145 vectors, 32,768 reserved, 1,179,652 full-state/memory checks. Eight actual original CRORs, next old sys_io PadInfo NID `0x3aaad464` at 5,171,339 /143. Earlier masked MFOCRF taints/undefined-mask guards remain.
+- Exact observer-only replay enables existing disconnected old-pad profile; actual guest 648 bytes at `0xd0100b40`, max7, connected0, remaining 644 bytes zero and 16 guard bytes unchanged. Natural strict VREFP model-limit at 5,181,821 /143, PC `0x1aa18`, opcode `0x1000110a`. No fabricated input or RSX frame.
+- Explicit analytical VREFP positive-normal model, 14,572 vector cases, 13,970 admissions (13,958 tainted), 602 refusals, 201,004 state/memory/taint checks. Actual original one estimate, then retrospective pre-LBZX budget at 5,185,598 /146, fetched opcode `0x7d3fd8ae`, EA `0x1000038b`, byte `0x5b`, already-supported LBZX not executed in this checkpoint. Reciprocal/reciprocal-square-root/undefined representative diagnostics sticky, no physical calibration.
+- Explicit dormant SPU notification config/getter 24 cases/11,614,697 checks, original raw187 config0 (both overwrite), actual no LS/PC/GPR change, reaches raw191 at 2,166/18. Separate USER event attachment/detach reference 33 cases/3,247,306 checks; original attaches port10 to real queue `0x8d010000`, no delivery/waiters, exact 30 stdout bytes, natural unsupported raw173 at 4,470/30. No SPU program execution, group start, scene, game or FPS.
+
 ### Same-version actual empty event queue and dormant SPU thread references
 
 - Separate bounded raw128 reference creates an empty owned queue, with actual reserved capacity, protocol/type and raw name/key metadata, duplicate/cap/alias/ownership refusal and no events, waiters or ports. Original guest creates `myEvQ` key `0x4242`, ID `0x8d010000`, FIFO PPU capacity16 at raw128, then naturally stops at raw172, 2,156 instructions /18 imports. Independent owned tests 547 cases /1,330,870 checks, Release+ASan/UBSan.

@@ -3007,11 +3007,27 @@ Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
         if(!spu_thread_reference_enabled_ || t->group_id!=spu_group_reference_->id || !t->context)return Stop::model_limit;
         ++dormant;
     }
-    if(dormant!=spu_group_reference_->initialized_threads)return Stop::model_limit;
+    if(dormant!=spu_group_reference_->initialized_threads || !valid_spu_user_event_connections())return Stop::model_limit;
     close_spu_thread_references();m.close_spu_group_context();spu_group_reference_.reset();p.gpr[3]=0;return Stop::running;
 }
+bool Lv2Process::valid_spu_user_event_connections() const noexcept {
+    std::array<std::uint32_t,owned_event_queue_limit_> connections{};
+    for(const auto& t:spu_thread_references_)if(t)for(auto id:t->user_event_connections)if(id){
+        bool found=false;
+        for(std::size_t i=0;i<owned_event_queues_.size();++i)if(owned_event_queues_[i]&&owned_event_queues_[i]->id==id){++connections[i];found=true;break;}
+        if(!found)return false;
+    }
+    for(std::size_t i=0;i<owned_event_queues_.size();++i)if(owned_event_queues_[i]&&owned_event_queues_[i]->ports!=connections[i])return false;
+    return true;
+}
 void Lv2Process::close_spu_thread_references() noexcept {
-    for(auto& thread:spu_thread_references_)thread.reset();
+    // The group destroy path preflights all references. Process exit always
+    // releases the entire queue registry after these thread records.
+    for(auto& thread:spu_thread_references_)if(thread){
+        for(auto id:thread->user_event_connections)if(id)for(auto& queue:owned_event_queues_)
+            if(queue&&queue->id==id&&queue->ports){--queue->ports;break;}
+        thread.reset();
+    }
 }
 Stop Lv2Process::initialize_spu_thread(Ppu& p,Memory& m) noexcept {
     const auto out=p.gpr[3],gid=p.gpr[4],slot=p.gpr[5],image=p.gpr[6],attr=p.gpr[7],args=p.gpr[8],sp=p.gpr[1];
@@ -3066,6 +3082,52 @@ Stop Lv2Process::initialize_spu_thread(Ppu& p,Memory& m) noexcept {
     } catch(const std::bad_alloc&) {return Stop::model_limit;}
     spu_thread_references_[slot].emplace(std::move(staged));++spu_group_reference_->initialized_threads;
     m.write(out,4,tid);p.gpr[3]=0;return Stop::running;
+}
+Lv2DormantSpuThreadReference* Lv2Process::find_owned_dormant_spu_thread(std::uint64_t id,Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_image_reference_)return nullptr;
+    for(auto& thread:spu_thread_references_)if(thread&&thread->id==id){
+        if(thread->group_id!=spu_group_reference_->id || thread->image_id!=spu_image_reference_->id || !thread->context)return nullptr;
+        return &*thread;
+    }
+    return nullptr;
+}
+Stop Lv2Process::configure_spu_thread_signal(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    auto* thread=find_owned_dormant_spu_thread(p.gpr[3],p,m);
+    if(!thread)return Stop::model_limit;
+    const auto value=p.gpr[4];
+    // Two documented OR/overwrite mode bits. This config changes metadata
+    // only: no signal register write, delivery, wake or SPU execution.
+    if(number==187){if(value>3)return Stop::model_limit;thread->signal_config=static_cast<std::uint32_t>(value);}
+    else if(number==188){
+        const auto sp=p.gpr[1];
+        if((value&7) || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 || value<sp+0x30 ||
+           value>Memory::stack_end-8 || m.data_prefix(value,8,true)!=8)return Stop::model_limit;
+        m.write(value,8,thread->signal_config);
+    }else return Stop::model_limit;
+    p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::connect_spu_user_event(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    auto* thread=find_owned_dormant_spu_thread(p.gpr[3],p,m);
+    if(!thread || !valid_spu_user_event_connections())return Stop::model_limit;
+    const auto type=number==191?p.gpr[5]:p.gpr[4],port=number==191?p.gpr[6]:p.gpr[5];
+    if(type!=1 || port>=thread->user_event_connections.size())return Stop::model_limit;
+    auto& connection=thread->user_event_connections[port];
+    // Bounded owned PPU-queue user port attachment only. Neither creation
+    // nor disconnection emits an event, touches SPU state or wakes a CPU.
+    if(number==191){
+        if(connection)return Stop::model_limit;
+        for(auto& queue:owned_event_queues_)if(queue&&queue->id==p.gpr[4]){
+            if(queue->type!=1 || queue->ports>=spu_thread_references_.size()*thread->user_event_connections.size())return Stop::model_limit;
+            connection=queue->id;++queue->ports;p.gpr[3]=0;return Stop::running;
+        }
+    }else if(number==192){
+        if(!connection)return Stop::model_limit;
+        for(auto& queue:owned_event_queues_)if(queue&&queue->id==connection){
+            if(!queue->ports)return Stop::model_limit;
+            --queue->ports;connection=0;p.gpr[3]=0;return Stop::running;
+        }
+    }
+    return Stop::model_limit;
 }
 bool Lv2Process::has_owned_event_queue_id(std::uint64_t id) const noexcept {
     for(const auto& q:owned_event_queues_)if(q && q->id==id)return true;
@@ -4521,6 +4583,20 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         case 172: { // sys_spu_thread_initialize
             if(!spu_thread_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
             const auto outcome=initialize_spu_thread(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
+        case 187: // sys_spu_thread_set_spu_cfg
+        case 188: { // sys_spu_thread_get_spu_cfg
+            if(!spu_signal_config_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=configure_spu_thread_signal(number,ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
+        case 191: // sys_spu_thread_connect_event
+        case 192: { // sys_spu_thread_disconnect_event
+            if(!spu_user_event_connection_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=connect_spu_user_event(number,ppu,memory);
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

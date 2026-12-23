@@ -10,7 +10,7 @@ unsigned checks=0;
 #define CHECK(b) do{++checks;if(!(b)){std::cerr<<__LINE__<<": " #b "\n";std::abort();}}while(false)
 struct Harness{
     Memory m{1u<<25};ElfResult e;Lv2Process proc;Ppu p;
-    Harness(const std::vector<std::uint8_t>& b,bool enable,bool actual,bool stack_stat,bool availability,bool barrier,std::uint32_t index=255)
+    Harness(const std::vector<std::uint8_t>& b,bool enable,bool actual,bool stack_stat,bool availability,bool barrier,std::uint32_t index=255,bool pad_info=false)
       :e(load_elf(b,m,{false,true,false,true,true})),proc(e.tls){
         CHECK(e&&e.tls&&e.process_parameters);
         CHECK(m.enable_large_user_arena());if(actual)CHECK(m.enable_large_mmapper_quota() && m.enable_second_mmapper_rsx_io());
@@ -32,6 +32,7 @@ struct Harness{
           proc.enable_second_mmapper_search_map() && proc.enable_second_mmapper_gcm_io() && proc.enable_gcm_label_address());
         }
         if(barrier)CHECK(proc.enable_rsx_idle_barrier_model(index));
+        if(pad_info)CHECK(proc.enable_rsxtimestamp_disconnected_pad_info());
         if(availability)CHECK(proc.enable_virtual_video_availability());
         if(stack_stat)CHECK(proc.enable_stdout_fstat_owned_stack() && !proc.enable_stdout_fstat_owned_stack());
         CHECK(proc.imports().bind(b,m,true).empty());
@@ -120,9 +121,9 @@ void direct(const std::vector<std::uint8_t>& b,unsigned mode){
         }
     }
 }
-void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt,bool mfocrf){
-    Harness h(b,true,true,true,true,true);if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());std::uint64_t retired=0;Lv2Result r{};
-    std::array<std::uint32_t,1024> before{};bool saw_put=false,commit=false,saw_poll=false,pre_fmadd=false,pre_fmadds=false;unsigned fmadd_count=0,fmadds_count=0,rsqrt_count=0,mfocrf_count=0,consumer_count=0;
+void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt,bool mfocrf,bool cror,bool pad_info,bool vrefp){
+    Harness h(b,true,true,true,true,true,255,pad_info);if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());if(vrefp)CHECK(h.p.enable_analytical_vrefp()&&!h.p.uncalibrated_vrefp_used());std::uint64_t retired=0;Lv2Result r{};
+    std::array<std::uint32_t,1024> before{};bool saw_put=false,commit=false,saw_poll=false,pre_fmadd=false,pre_fmadds=false;unsigned fmadd_count=0,fmadds_count=0,rsqrt_count=0,mfocrf_count=0,consumer_count=0,cror_count=0;bool pre_cror=false;unsigned pad_init_count=0,pad_info_count=0,vrefp_count=0,import_witnesses=0;bool pre_lbzx=false;
     for(unsigned i=0;i<10000000;++i){
         std::uint32_t opcode=0;bool fetch=h.m.fetch32(h.p.pc,opcode);
         const auto pc=h.p.pc;
@@ -144,10 +145,30 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
         const bool observed_fmadds=fetch&&(opcode>>26)==59&&((opcode>>1)&31u)==29;
         const auto f_before=h.p.fpr;const auto fs_before=h.p.fpscr,cr_before=h.p.cr;
         const bool observed_estimate=fmadds&&fetch&&(opcode>>26)==4&&(opcode&2047u)==330;
-        const auto estimate_vr=observed_estimate?h.p.vr:decltype(h.p.vr){};
+        const bool observed_vrefp=pad_info&&fetch&&(opcode>>26)==4&&(opcode&2047u)==266;
+        const auto estimate_vr=(observed_estimate||observed_vrefp)?h.p.vr:decltype(h.p.vr){};
         const auto estimate_vscr=h.p.vscr;
         const bool observed_mfocrf=mfocrf&&fetch&&(opcode>>26)==31&&((opcode>>1)&1023u)==19&&(opcode&(1u<<20));
+        const bool observed_cror=mfocrf&&fetch&&(opcode>>26)==19&&((opcode>>1)&1023u)==449;
+        if(observed_cror&&!pre_cror){CHECK(retired==1163537&&pc==0x3cd2c&&opcode==0x4c411b82&&h.p.cr==0x80000204&&!h.p.mfocrf_pending());pre_cror=true;if(!cror)break;}
         const auto pending_before=h.p.mfocrf_pending();const auto g_before=h.p.gpr;
+        const auto* observed_import=pad_info?h.proc.imports().at_trap(pc):nullptr;
+        if(vrefp&&observed_import){++import_witnesses;std::cout<<"NATURAL import "<<observed_import->library<<":"<<std::hex<<observed_import->nid<<" pc="<<pc<<" r3="<<h.p.gpr[3]<<" r4="<<h.p.gpr[4]<<" r5="<<h.p.gpr[5]<<" r6="<<h.p.gpr[6]<<std::dec<<" retired_before="<<retired<<"\n";}
+        if(vrefp&&pc==0x29418&&fetch&&opcode==0x7d3fd8ae){
+            CHECK(retired==5185598&&h.proc.import_calls()==146&&import_witnesses==146&&vrefp_count==1&&!h.p.mfocrf_pending());
+            const auto address=h.p.gpr[31]+h.p.gpr[27];CHECK(h.m.covers(address,1));
+            std::cout<<"NATURAL pre-LBZX already-supported published instruction PC="<<std::hex<<pc<<" r31="<<h.p.gpr[31]<<" r27="<<h.p.gpr[27]<<" EA="<<address<<" byte="<<h.m.read(address,1)<<std::dec<<" retired="<<retired<<"\n";
+            pre_lbzx=true;break; // retrospective source-local stop; published LBZX is already exact
+        }
+        const bool observed_pad_init=observed_import&&observed_import->pad_init();
+        const bool observed_pad_info=observed_import&&observed_import->pad_info();
+        std::array<std::uint8_t,16> pad_guards{};
+        const auto pad_out=h.p.gpr[3];
+        if(observed_pad_info){
+            CHECK(h.proc.disconnected_pad_io()&&pad_out>=h.m.main_stack_begin()+8&&pad_out<=Memory::stack_end-656&&h.m.data_prefix(pad_out,648,true)==648);
+            for(unsigned guard_i=0;guard_i<8;++guard_i){pad_guards[guard_i]=static_cast<std::uint8_t>(h.m.read(pad_out-8+guard_i,1));pad_guards[8+guard_i]=static_cast<std::uint8_t>(h.m.read(pad_out+648+guard_i,1));}
+            if(!pad_info_count)CHECK(retired==5171338&&pc==0x1ff0708&&pad_out==0xd0100b40&&h.p.gpr[1]==0xd01009c0);
+        }
         if(observed_mfocrf&&mfocrf_count==0)CHECK(retired==1150374&&pc==0x15f88&&opcode==0x7d380026&&h.p.cr==0x20000204&&h.p.gpr[9]==0xd0100970);
         if(observed_fmadd&&!pre_fmadd){
             CHECK(retired==1148912&&h.proc.import_calls()==123&&pc==0x3d2e8&&opcode==0xfc1e083a&&h.p.fpr[0]==0x400921fb54442d18ull&&h.p.fpr[1]==0x3fb921fb60000000ull&&h.p.fpr[30]==0x8000000000000000ull&&h.p.fpscr==0x82004000&&h.p.cr==0x40000204);
@@ -160,6 +181,34 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
             if(!fmadds)break; // preserve the previously proved pre-FMADDS boundary
         }
         r=h.proc.run(h.p,h.m,1);retired+=r.cpu.retired;
+        if(observed_vrefp){
+            const unsigned vtarget=(opcode>>21)&31,vsource=(opcode>>11)&31;
+            const auto lane=[](const Ppu::Vector& v,unsigned offset){std::uint32_t word=0;for(unsigned j=0;j<4;++j)word=word<<8|v[offset+j];return word;};
+            if(!vrefp){CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==0&&h.p.pc==pc&&h.p.vr==estimate_vr&&h.p.vscr==estimate_vscr&&h.p.fpscr==fs_before&&h.p.cr==cr_before&&!h.p.uncalibrated_vrefp_used());
+                std::cout<<"VREFP source V2="<<std::hex;for(unsigned lane_i=0;lane_i<16;lane_i+=4)std::cout<<lane(h.p.vr[2],lane_i)<<",";std::cout<<" VSCR="<<h.p.vscr<<std::dec<<" atomic refusal\n";
+            }else{
+                ++vrefp_count;if(vrefp_count==1){CHECK(pc==0x1aa18&&retired==5181822&&r.cpu.reason==Stop::budget&&h.p.uncalibrated_vrefp_used());for(unsigned j=0;j<16;j+=4)CHECK(lane(estimate_vr[vsource],j)==0x3f800000&&lane(h.p.vr[vtarget],j)==0x3f800000);}
+                CHECK(h.p.vscr==estimate_vscr&&h.p.fpscr==fs_before&&h.p.cr==cr_before);
+                std::cout<<"VREFP model pc="<<std::hex<<pc<<" opcode="<<opcode<<" source=";for(unsigned lane_i=0;lane_i<16;lane_i+=4)std::cout<<lane(estimate_vr[vsource],lane_i)<<",";std::cout<<" result=";for(unsigned lane_i=0;lane_i<16;lane_i+=4)std::cout<<lane(h.p.vr[vtarget],lane_i)<<",";std::cout<<" VSCR="<<h.p.vscr<<std::dec<<" retired="<<retired<<" taint="<<h.p.uncalibrated_vrefp_used()<<" stop="<<name(r.cpu.reason)<<"\n";
+            }
+        }
+        if(observed_pad_init){
+            ++pad_init_count;CHECK(r.cpu.reason==Stop::budget&&h.p.gpr[3]==0&&h.proc.disconnected_pad_io()&&h.proc.disconnected_pad_io()->max_connect==g_before[3]);
+            std::cout<<"NATURAL padInit max="<<g_before[3]<<" retired="<<retired<<" no controller attached\n";
+        }
+        if(observed_pad_info){
+            ++pad_info_count;CHECK(r.cpu.reason==Stop::budget&&h.p.gpr[3]==0&&h.proc.disconnected_pad_io()&&h.m.read(pad_out,4)==h.proc.disconnected_pad_io()->max_connect);
+            for(unsigned j=4;j<648;++j)CHECK(h.m.read(pad_out+j,1)==0);
+            for(unsigned j=0;j<8;++j)CHECK(h.m.read(pad_out-8+j,1)==pad_guards[j]&&h.m.read(pad_out+648+j,1)==pad_guards[8+j]);
+            for(bool connected:h.proc.disconnected_pad_io()->connected)CHECK(!connected);
+            std::cout<<"NATURAL padInfo output="<<std::hex<<pad_out<<std::dec<<" max="<<h.m.read(pad_out,4)<<" connected="<<h.m.read(pad_out+4,4)<<" all remaining644 bytes zero,16 guards unchanged, retired="<<retired<<"\n";
+        }
+        if(observed_cror){
+            ++cror_count;const unsigned bt=(opcode>>21)&31,ba=(opcode>>16)&31,bb=(opcode>>11)&31;
+            const auto mask=std::uint32_t{1}<<(31u-bt);const auto value=((cr_before>>(31u-ba))|(cr_before>>(31u-bb)))&1u;
+            CHECK(r.cpu.reason==Stop::budget&&h.p.cr==((cr_before&~mask)|(value<<(31u-bt)))&&h.p.gpr==g_before&&h.p.fpr==f_before&&h.p.fpscr==fs_before&&!h.p.mfocrf_pending());
+            std::cout<<"CROR actual pc="<<std::hex<<pc<<" opcode="<<opcode<<" CR_before="<<cr_before<<" CR_after="<<h.p.cr<<std::dec<<" retired="<<retired<<"\n";
+        }
         if(observed_mfocrf){
             ++mfocrf_count;const unsigned target=(opcode>>21)&31,fxm=(opcode>>12)&255;
             if(r.cpu.reason==Stop::budget){const auto& pending=h.p.mfocrf_pending();CHECK(pending&&pending->target==target&&pending->next_pc==pc+4&&h.p.mfocrf_undefined_representative_used()&&h.p.cr==cr_before&&h.p.fpscr==fs_before);auto expected=g_before;expected[target]=cr_before&pending->defined_mask;CHECK(h.p.gpr==expected);
@@ -214,14 +263,24 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
     else if(!fmadds){CHECK(pre_fmadds&&fmadd_count==1&&retired==1148927&&h.proc.import_calls()==123&&h.p.pc==0x3d324);std::cout<<"FMADD natural pre-FMADDS boundary retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc=3d324 opcode=ed8b433a"<<" fmadd_count="<<fmadd_count<<" pubs=1 (idle only)\n";std::cout<<"next FMADDS A="<<std::hex<<h.p.fpr[11]<<" C="<<h.p.fpr[12]<<" B="<<h.p.fpr[8]<<" FPSCR="<<h.p.fpscr<<std::dec<<"\n";}
     else if(!rsqrt){CHECK(pre_fmadds&&fmadds_count==12&&fmadd_count==4&&retired==1149773&&h.proc.import_calls()==123&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1aa40&&r.cpu.opcode==0x1020114a);std::cout<<"FMADDS natural next stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<std::dec<<" fmadd_count="<<fmadd_count<<" fmadds_count="<<fmadds_count<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<"\n";}
     else if(!mfocrf){CHECK(rsqrt_count==1&&fmadd_count==4&&fmadds_count==15&&retired==1150374&&h.proc.import_calls()==123&&r.cpu.reason==Stop::unsupported&&r.cpu.pc==0x15f88&&r.cpu.opcode==0x7d380026&&h.p.uncalibrated_vrsqrte_used()&&h.m.read(put,4)==0x1030);std::cout<<"VRSQRTEFP model natural next stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" PUT="<<h.m.read(put,4)<<" GET="<<h.m.read(put+4,4)<<" detail="<<r.cpu.detail<<std::dec<<" rsqrt_count="<<rsqrt_count<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<" taint="<<h.p.uncalibrated_vrsqrte_used()<<"\n";std::cout<<"next MFOCRF CR="<<std::hex<<h.p.cr<<" r9="<<h.p.gpr[9]<<std::dec<<"\n";}
-    else{CHECK(mfocrf_count==6&&consumer_count==6&&!h.p.mfocrf_pending()&&fmadd_count==42&&fmadds_count==102&&rsqrt_count==7&&retired==1163537&&h.proc.import_calls()==123&&r.cpu.reason==Stop::unsupported&&r.cpu.pc==0x3cd2c&&r.cpu.opcode==0x4c411b82&&h.p.mfocrf_undefined_representative_used()&&h.p.uncalibrated_vrsqrte_used()&&h.m.read(put,4)==0x1030);std::cout<<"MFOCRF model natural next stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" PUT="<<h.m.read(put,4)<<" GET="<<h.m.read(put+4,4)<<" detail="<<r.cpu.detail<<std::dec<<" mfocrf_count="<<mfocrf_count<<" consumer_count="<<consumer_count<<" pending="<<bool(h.p.mfocrf_pending())<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<" estimate_taint="<<h.p.uncalibrated_vrsqrte_used()<<" undefined_taint="<<h.p.mfocrf_undefined_representative_used()<<"\n";std::cout<<"next CROR CR="<<std::hex<<h.p.cr<<std::dec<<"\n";}
+    else if(!cror){CHECK(pre_cror&&mfocrf_count==6&&consumer_count==6&&!h.p.mfocrf_pending()&&fmadd_count==42&&fmadds_count==102&&rsqrt_count==7&&retired==1163537&&h.proc.import_calls()==123&&h.p.pc==0x3cd2c&&h.p.mfocrf_undefined_representative_used()&&h.p.uncalibrated_vrsqrte_used()&&h.m.read(put,4)==0x1030);std::cout<<"MFOCRF natural pre-CROR boundary retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc=3cd2c opcode=4c411b82 PUT="<<std::hex<<h.m.read(put,4)<<" GET="<<h.m.read(put+4,4)<<std::dec<<" mfocrf_count="<<mfocrf_count<<" consumer_count="<<consumer_count<<" pending="<<bool(h.p.mfocrf_pending())<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<" estimate_taint="<<h.p.uncalibrated_vrsqrte_used()<<" undefined_taint="<<h.p.mfocrf_undefined_representative_used()<<"\n";std::cout<<"next CROR CR="<<std::hex<<h.p.cr<<std::dec<<"\n";}
+    else if(!pad_info){CHECK(pre_cror&&cror_count==8&&fmadd_count==9785&&fmadds_count==36397&&rsqrt_count==1024&&mfocrf_count==32&&consumer_count==32&&!h.p.mfocrf_pending()&&h.p.mfocrf_undefined_representative_used()&&h.p.uncalibrated_vrsqrte_used()&&retired==5171339&&h.proc.import_calls()==143&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0708&&r.cpu.detail==0x3aaad464&&h.m.read(put,4)==0x1030);std::cout<<"CROR natural next stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" PUT="<<h.m.read(put,4)<<" GET="<<h.m.read(put+4,4)<<" detail="<<r.cpu.detail<<std::dec<<" cror_count="<<cror_count<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<" estimate_taint="<<h.p.uncalibrated_vrsqrte_used()<<" undefined_taint="<<h.p.mfocrf_undefined_representative_used()<<"\n";const auto* imp=h.proc.imports().at_trap(r.cpu.pc);CHECK(imp&&imp->nid==0x3aaad464);const auto out=h.p.gpr[3];std::cout<<"next pad info library="<<imp->library<<" r3="<<std::hex<<out<<" r4="<<h.p.gpr[4]<<" sp="<<h.p.gpr[1]<<std::dec<<" old-info writable="<<h.m.data_prefix(out,648,true)<<" bytes\n";}
+    else if(!vrefp){CHECK(pad_init_count==1&&pad_info_count==1&&retired==5181821&&h.proc.import_calls()==143&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1aa18&&r.cpu.opcode==0x1000110a&&h.p.mfocrf_undefined_representative_used()&&h.p.uncalibrated_vrsqrte_used());std::cout<<"PadInfo natural next stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" PUT="<<h.m.read(put,4)<<" GET="<<h.m.read(put+4,4)<<" detail="<<r.cpu.detail<<std::dec<<" pad_init_count="<<pad_init_count<<" pad_info_count="<<pad_info_count<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<" estimate_taint="<<h.p.uncalibrated_vrsqrte_used()<<" undefined_taint="<<h.p.mfocrf_undefined_representative_used()<<"\n";if(const auto* imp=h.proc.imports().at_trap(r.cpu.pc))std::cout<<"next import library="<<imp->library<<" nid="<<std::hex<<imp->nid<<" r3="<<h.p.gpr[3]<<" r4="<<h.p.gpr[4]<<" r5="<<h.p.gpr[5]<<" r6="<<h.p.gpr[6]<<std::dec<<"\n";}
+    else{CHECK(pre_lbzx&&vrefp_count==1&&h.p.uncalibrated_vrefp_used()&&h.p.mfocrf_undefined_representative_used()&&h.p.uncalibrated_vrsqrte_used()&&h.p.pc==0x29418&&r.cpu.reason==Stop::budget);const auto wp=h.m.read(put,4),rp=h.m.read(put+4,4);std::cout<<"VREFP model natural pre-LBZX boundary retired="<<retired<<" imports="<<h.proc.import_calls()<<" pc=29418 opcode=7d3fd8ae PUT="<<std::hex<<wp<<" GET="<<rp<<std::dec<<" vrefp_count="<<vrefp_count<<" pubs="<<h.proc.rsx_fifo_stats().publishes<<" rsqrt_taint="<<h.p.uncalibrated_vrsqrte_used()<<" reciprocal_taint="<<h.p.uncalibrated_vrefp_used()<<" undefined_taint="<<h.p.mfocrf_undefined_representative_used()<<"\n";
+        if(const auto* imp=h.proc.imports().at_trap(r.cpu.pc))std::cout<<"next import library="<<imp->library<<" nid="<<std::hex<<imp->nid<<" r3="<<h.p.gpr[3]<<" r4="<<h.p.gpr[4]<<" r5="<<h.p.gpr[5]<<" r6="<<h.p.gpr[6]<<std::dec<<"\n";
+        if(wp>rp&&!(wp&3)&&!(rp&3)&&wp-rp<=0x100000&&h.m.covers(ea+rp,wp-rp)){
+            std::cout<<"NATURAL FIFO pending words="<<(wp-rp)/4<<" io_from="<<std::hex<<rp<<" io_to="<<wp<<std::dec<<"\n";
+            for(std::uint64_t io=rp;io<wp;io+=4)std::cout<<"FIFO_WORD "<<std::hex<<io<<" "<<h.m.read(ea+io,4)<<std::dec<<"\n";
+        }
+        if(const auto& reject=h.proc.rsx_state_reject();reject)std::cout<<"RSX reject io="<<std::hex<<reject->io<<" method="<<reject->method<<" value="<<reject->value<<std::dec<<"\n";
+    }
 
 }
 int main(int argc,char**argv){
-    CHECK(argc==2||argc==3);const bool mfocrf=argc==3&&std::string_view(argv[2])=="--mfocrf-defined-mask";const bool rsqrt=mfocrf||(argc==3&&std::string_view(argv[2])=="--rsqrt-analytical");const bool fmadds=rsqrt||(argc==3&&std::string_view(argv[2])=="--fmadds");const bool fmadd=fmadds||(argc==3&&std::string_view(argv[2])=="--fmadd");CHECK(argc==2||fmadd);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
+    CHECK(argc==2||argc==3);const bool vrefp=argc==3&&std::string_view(argv[2])=="--vrefp-analytical";const bool pad_info=vrefp||(argc==3&&std::string_view(argv[2])=="--pad-info");const bool cror=pad_info||(argc==3&&std::string_view(argv[2])=="--cror");const bool mfocrf=cror||(argc==3&&std::string_view(argv[2])=="--mfocrf-defined-mask");const bool rsqrt=mfocrf||(argc==3&&std::string_view(argv[2])=="--rsqrt-analytical");const bool fmadds=rsqrt||(argc==3&&std::string_view(argv[2])=="--fmadds");const bool fmadd=fmadds||(argc==3&&std::string_view(argv[2])=="--fmadd");CHECK(argc==2||fmadd);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
     std::vector<std::uint8_t>b{std::istreambuf_iterator<char>(in),{}};
     {Lv2Process p;CHECK(!p.enable_rsx_idle_barrier_model(255));CHECK(p.enable_rsx_clear_state());CHECK(!p.enable_rsx_idle_barrier_model(1)&&!p.enable_rsx_idle_barrier_model(256));}
     if(!fmadd)for(unsigned mode=0;mode<=20;++mode)direct(b,mode);
-    actual(b,fmadd,fmadds,rsqrt,mfocrf);
+    actual(b,fmadd,fmadds,rsqrt,mfocrf,cror,pad_info,vrefp);
     std::cout<<"idle barrier checks="<<checks<<"\n";
 }

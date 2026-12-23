@@ -228,6 +228,33 @@ constexpr std::optional<std::uint32_t> vmx_analytical_vrsqrte(std::uint32_t x) {
     // architectural estimate bound 2^-12. Still hardware-uncalibrated.
     return (midpoint_cmp<0||(midpoint_cmp==0&&(low&1u)))?high:low;
 }
+// Analytically bounded VREFP: positive normal x whose mathematical
+// reciprocal is also normal (2^-126 <= x <= 2^126). Compare x*y to unity
+// exactly with <=49-bit products; no host FP and no hardware calibration.
+constexpr int vmx_recip_compare(std::uint32_t x,std::uint64_t y_sig,int y_scale) {
+    const auto x_sig=std::uint64_t{(x&0x7fffffu)|0x800000u};
+    const auto product=x_sig*y_sig;
+    const int top=63-static_cast<int>(std::countl_zero(product));
+    const int exp=top+static_cast<int>(x>>23)-150+y_scale;
+    if(exp!=0)return exp<0?-1:1;
+    return std::has_single_bit(product)?0:1;
+}
+constexpr std::optional<std::uint32_t> vmx_analytical_vrefp(std::uint32_t x) {
+    if(x<0x00800000u||x>0x7e800000u)return std::nullopt;
+    const auto sig=[](std::uint32_t y){return std::uint64_t{(y&0x7fffffu)|0x800000u};};
+    const auto scale=[](std::uint32_t y){return static_cast<int>(y>>23)-150;};
+    const auto compare=[&](std::uint32_t y){return vmx_recip_compare(x,sig(y),scale(y));};
+    std::uint32_t low=0x00800000u,high=0x7e800000u;
+    if(compare(low)>0||compare(high)<0)return std::nullopt;
+    while(low<high){const auto mid=low+(high-low+1u)/2u;if(compare(mid)<=0)low=mid;else high=mid-1u;}
+    if(compare(low)==0)return low;
+    if(low==0x7e800000u)return std::nullopt;
+    high=low+1u;const int ls=scale(low),hs=scale(high);
+    if(hs<ls||hs-ls>1)return std::nullopt;
+    const auto midpoint_sig=sig(low)+(sig(high)<<(hs-ls));
+    const int midpoint_cmp=vmx_recip_compare(x,midpoint_sig,ls-1);
+    return (midpoint_cmp<0||(midpoint_cmp==0&&(low&1u)))?high:low;
+}
 // Exact 576-bit fixed binary grid for VMX binary32 addition and fused
 // multiply-add: bit 0 represents 2^-298, covering every finite product
 // and addend (maximum occupied bit 553). No host FP rounding or exceptions.
@@ -571,7 +598,7 @@ constexpr std::uint64_t rlw_mask(unsigned mb,unsigned me) {
     return mb<=me?hi&lo:hi|lo;
 }
 template<bool single>
-Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqrte,bool& uncalibrated_vrsqrte,
+Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqrte,bool& uncalibrated_vrsqrte,bool analytical_vrefp,bool& uncalibrated_vrefp,
                bool mfocrf_model,bool& mfocrf_undefined_used,std::optional<Ppu::MfocrfPending>& mfocrf_pending) {
     auto& pc = cpu.pc;
     auto& gpr = cpu.gpr;
@@ -776,13 +803,15 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqr
                         const auto x=vmx_flush_input(vector_get(vr[rb],i,4),(vscr&0x10000u)!=0);
                         std::uint32_t result;
                         if(!vmx_estimate_exact(x,vx,result)){
-                            const auto estimate=(vx==330&&analytical_vrsqrte)?vmx_analytical_vrsqrte(x):std::nullopt;
+                            const auto estimate=(vx==330&&analytical_vrsqrte)?vmx_analytical_vrsqrte(x):
+                                (vx==266&&analytical_vrefp)?vmx_analytical_vrefp(x):std::nullopt;
                             if(!estimate)return {Stop::model_limit,retired,cia,w};
                             result=*estimate;used_analytical=true;
                         }
                         vector_put(out,i,4,result);
                     }
-                    vr[rt]=out;uncalibrated_vrsqrte|=used_analytical;
+                    vr[rt]=out;
+                    if(used_analytical){if(vx==330)uncalibrated_vrsqrte=true;else if(vx==266)uncalibrated_vrefp=true;}
                 } else if(vx==522||vx==586||vx==650||vx==714||vx==778||vx==842||vx==906||vx==970) {
                     const bool round=vx<=714;
                     if(round&&ra)return unsupported;
@@ -942,7 +971,14 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqr
                 next = (w & 2u ? 0 : cia) + sext(w & 0x03fffffcu, 26);
                 if (rc) lr = cia + 4;
                 break;
-            case 19: { // mcrf / bclr / bcctr
+            case 19: { // mcrf / cror / bclr / bcctr
+                if(xo==449u){ // CROR BT,BA,BB; XL-form, bit31 reserved.
+                    if(rc)return unsupported;
+                    const auto a=(cr>>(31u-ra))&1u,b=(cr>>(31u-rb))&1u;
+                    const auto mask=std::uint32_t{1}<<(31u-rt);
+                    cr=(cr&~mask)|((a|b)<<(31u-rt));
+                    break;
+                }
                 if(xo==0u){ // MCRF BF,BFA: exact CR nibble copy, no XER.SO injection.
                     if(w&0x0063f801u)return unsupported;
                     const auto src=28u-4u*((w>>18)&7u),dst=28u-4u*((w>>23)&7u);
@@ -1436,9 +1472,9 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqr
 }
 } // namespace
 
-Result Ppu::step(Memory& mem) { return execute<true>(*this, mem, 1,analytical_vrsqrte_enabled_,uncalibrated_vrsqrte_used_,mfocrf_model_enabled_,mfocrf_undefined_representative_used_,mfocrf_pending_); }
+Result Ppu::step(Memory& mem) { return execute<true>(*this, mem, 1,analytical_vrsqrte_enabled_,uncalibrated_vrsqrte_used_,analytical_vrefp_enabled_,uncalibrated_vrefp_used_,mfocrf_model_enabled_,mfocrf_undefined_representative_used_,mfocrf_pending_); }
 
 Result Ppu::run(Memory& mem, std::uint64_t budget) {
-    return execute<false>(*this, mem, budget,analytical_vrsqrte_enabled_,uncalibrated_vrsqrte_used_,mfocrf_model_enabled_,mfocrf_undefined_representative_used_,mfocrf_pending_);
+    return execute<false>(*this, mem, budget,analytical_vrsqrte_enabled_,uncalibrated_vrsqrte_used_,analytical_vrefp_enabled_,uncalibrated_vrefp_used_,mfocrf_model_enabled_,mfocrf_undefined_representative_used_,mfocrf_pending_);
 }
 } // namespace cellseed

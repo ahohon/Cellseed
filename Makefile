@@ -2782,3 +2782,63 @@ test-public-psl1ght-spu-dormant-thread: $(BUILD)/inspect_sputhread_thread $(BUIL
 	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits group
 	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits queue
 	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits thread
+
+$(BUILD)/ppu_cror_tests: tests/ppu_cror_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-cror
+test-ppu-cror: $(BUILD)/ppu_cror_tests
+	$(BUILD)/ppu_cror_tests
+test: test-ppu-cror
+
+$(BUILD)/ppu_vrefp_model_tests: tests/ppu_vrefp_model_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-vrefp-model
+test-ppu-vrefp-model: $(BUILD)/ppu_vrefp_model_tests
+	$(PYTHON) tests/test_ppu_vrefp_model_oracle.py $(BUILD)/ppu_vrefp_model_tests
+test: test-ppu-vrefp-model
+
+$(BUILD)/inspect_sputhread_config: tools/inspect_sputhread_config.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_config_owned_tests: tests/optional/spu_config_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-signal-config
+test-public-psl1ght-spu-signal-config: $(BUILD)/inspect_sputhread_config $(BUILD)/spu_config_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_config_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_config "$(SPUTHREAD_ELF)" --spu-limits strict
+	$(BUILD)/inspect_sputhread_config "$(SPUTHREAD_ELF)" --spu-limits image
+	$(BUILD)/inspect_sputhread_config "$(SPUTHREAD_ELF)" --spu-limits group
+	$(BUILD)/inspect_sputhread_config "$(SPUTHREAD_ELF)" --spu-limits queue
+	$(BUILD)/inspect_sputhread_config "$(SPUTHREAD_ELF)" --spu-limits thread
+	$(BUILD)/inspect_sputhread_config "$(SPUTHREAD_ELF)" --spu-limits config
+
+$(BUILD)/inspect_sputhread_connection: tools/inspect_sputhread_connection.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_connection_owned_tests: tests/optional/spu_connection_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-user-event-attachment
+test-public-psl1ght-spu-user-event-attachment: $(BUILD)/inspect_sputhread_connection $(BUILD)/spu_connection_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_connection_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits strict
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits image
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits group
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits queue
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits thread
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits config
+	$(BUILD)/inspect_sputhread_connection "$(SPUTHREAD_ELF)" --spu-limits-fstat connection
+
+.PHONY: test-public-psl1ght-rsxtest-cror
+test-public-psl1ght-rsxtest-cror: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --cror
+
+.PHONY: test-public-psl1ght-rsxtest-pad-info
+test-public-psl1ght-rsxtest-pad-info: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --pad-info
+
+.PHONY: test-public-psl1ght-rsxtest-vrefp-analytical
+test-public-psl1ght-rsxtest-vrefp-analytical: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --vrefp-analytical

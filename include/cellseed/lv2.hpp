@@ -474,6 +474,9 @@ struct Lv2DormantSpuThreadReference {
     // Real, independently staged immutable local-store bytes. No start,
     // loader trampoline, register/PC activation, MFC or scheduler yet.
     std::unique_ptr<const Spu> context;
+    std::uint32_t signal_config=0; // two signal-notification OR/overwrite bits
+    // Owned PPU event queue ID per user event port; zero means disconnected.
+    std::array<std::uint32_t,64> user_event_connections{};
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -586,6 +589,12 @@ private:
     std::array<std::optional<Lv2DormantSpuThreadReference>,6> spu_thread_references_{};
     [[nodiscard]] Stop initialize_spu_thread(Ppu&,Memory&) noexcept;
     void close_spu_thread_references() noexcept;
+    bool spu_signal_config_reference_enabled_=false;
+    [[nodiscard]] Lv2DormantSpuThreadReference* find_owned_dormant_spu_thread(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop configure_spu_thread_signal(std::uint64_t,Ppu&,Memory&) noexcept;
+    bool spu_user_event_connection_reference_enabled_=false;
+    [[nodiscard]] Stop connect_spu_user_event(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool valid_spu_user_event_connections() const noexcept;
     bool owned_event_queue_reference_enabled_=false;
     static constexpr std::size_t owned_event_queue_limit_=4;
     std::array<std::optional<Lv2OwnedEventQueueReference>,owned_event_queue_limit_> owned_event_queues_{};
@@ -812,9 +821,17 @@ public:
         spu_thread_reference_enabled_=true;return true;
     }
     [[nodiscard]] const auto& spu_thread_references() const noexcept {return spu_thread_references_;}
+    [[nodiscard]] bool enable_spu_signal_config_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || spu_signal_config_reference_enabled_)return false;
+        spu_signal_config_reference_enabled_=true;return true;
+    }
     [[nodiscard]] bool enable_owned_event_queue_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !tls_ || owned_event_queue_reference_enabled_)return false;
         owned_event_queue_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_user_event_connection_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || !owned_event_queue_reference_enabled_ || spu_user_event_connection_reference_enabled_)return false;
+        spu_user_event_connection_reference_enabled_=true;return true;
     }
     [[nodiscard]] const auto& owned_event_queues() const noexcept {return owned_event_queues_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {

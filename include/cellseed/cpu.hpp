@@ -305,6 +305,7 @@ private:
     // Host-selected model, never a guest-controlled bit. Sticky for the CPU
     // lifetime (copies retain it); exact hardware estimate path is default.
     bool analytical_vrsqrte_enabled_=false,uncalibrated_vrsqrte_used_=false;
+    bool analytical_vrefp_enabled_=false,uncalibrated_vrefp_used_=false;
 public:
     [[nodiscard]] bool enable_mfocrf_defined_mask() noexcept {
         if(mfocrf_model_enabled_)return false;
@@ -313,6 +314,12 @@ public:
     [[nodiscard]] bool mfocrf_defined_mask_enabled() const noexcept {return mfocrf_model_enabled_;}
     [[nodiscard]] bool mfocrf_undefined_representative_used() const noexcept {return mfocrf_undefined_representative_used_;}
     [[nodiscard]] const auto& mfocrf_pending() const noexcept {return mfocrf_pending_;}
+    [[nodiscard]] bool enable_analytical_vrefp() noexcept {
+        if(analytical_vrefp_enabled_)return false;
+        analytical_vrefp_enabled_=true;return true;
+    }
+    [[nodiscard]] bool analytical_vrefp_enabled() const noexcept {return analytical_vrefp_enabled_;}
+    [[nodiscard]] bool uncalibrated_vrefp_used() const noexcept {return uncalibrated_vrefp_used_;}
     [[nodiscard]] bool enable_analytical_vrsqrte() noexcept {
         if(analytical_vrsqrte_enabled_)return false;
         analytical_vrsqrte_enabled_=true;return true;

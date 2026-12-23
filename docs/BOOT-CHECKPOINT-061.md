@@ -80,3 +80,5 @@ The later separately enabled [empty SPU group reference](PSL1GHT-SPU-EMPTY-GROUP
 The later explicit [MFOCRF defined-mask model](PPU-MFOCRF-DEFINED-MASK.md) admits only proven immediate consumers of the defined nibble and retains both diagnostics; the previous analytical-only mode still refuses MFOCRF. No unsupported general undefined-bit use or CROR is modeled.
 
 The later same-version [empty event queue](PSL1GHT-SPU-EVENT-QUEUE.md) and [dormant thread](PSL1GHT-SPU-DORMANT-THREAD.md) opt-ins retain these earlier strict and quota controls; no event delivery or SPU execution is claimed.
+
+The later same-version [CROR](PPU-CROR.md), [pad info replay](RSXTEST-PAD-INFO-REPLAY.md), [analytical VREFP](PPU-VREFP-ANALYTICAL-MODEL.md), [signal config](PSL1GHT-SPU-SIGNAL-CONFIG.md) and [event attachment](PSL1GHT-SPU-USER-EVENT-ATTACHMENT.md) checkpoints preserve these prior controls without claiming SPU launch or a new scene.
