@@ -4,7 +4,8 @@ import os,subprocess,sys,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from make_lv2_semaphore_poster_overflow_fixture import image,MODES
-exe=Path(sys.argv[1]).resolve(strict=True)
+from resolve_test_program import resolve_program
+exe=resolve_program(sys.argv[1])
 totals=(2184,2009,2009,1756,2047,2157,2046,2102,2113)
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'guest.elf'

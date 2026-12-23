@@ -4,7 +4,8 @@ import os,subprocess,sys,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from make_lv2_semaphore_detached_final_fixture import image,MODES
-exe,observer=(Path(a).resolve(strict=True) for a in sys.argv[1:])
+from resolve_test_program import resolve_program
+exe,observer=(resolve_program(a) for a in sys.argv[1:])
 totals=(2034,2046,2007,2007,2047,1623,1744,1753,1758,1753,1753,1754,1990,1990,1990,2010,2021,1989,1988,2043)
 with tempfile.TemporaryDirectory() as d:
     files=[]
