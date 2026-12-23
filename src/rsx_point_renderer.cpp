@@ -43,7 +43,7 @@ bool valid_binding(const RsxVertexArrayBinding& b,unsigned type,unsigned compone
 }
 }
 namespace {
-enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, triangle_strip, triangle_fan, quad_strip, quads, polygon_fill, polygon_points, polygon_line, polygon_stipple, experimental_polygon_smooth };
+enum class PrivateTopology { points, stippled_horizontal_lines, wide_line_strip, smooth_line_loop, triangle_list, owned_triangle_list, owned_texture_list, triangle_strip, triangle_fan, quad_strip, quads, polygon_fill, polygon_points, polygon_line, polygon_stipple, experimental_polygon_smooth };
 bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                     std::span<std::uint8_t> depth_be,PrivateTopology topology) noexcept {
     try {
@@ -64,6 +64,8 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const bool poly_stipple=topology==PrivateTopology::polygon_stipple;
         const bool poly_smooth_experimental=topology==PrivateTopology::experimental_polygon_smooth;
         const bool poly=poly_fill||poly_points||poly_line||poly_stipple||poly_smooth_experimental;
+        const bool owned_tex=topology==PrivateTopology::owned_texture_list;
+        const bool owned_tri=topology==PrivateTopology::owned_triangle_list||owned_tex;
         const bool tris=topology==PrivateTopology::triangle_list||tri_strip||tri_fan||quad_strip||quads;
         const bool large=s.width==1280&&s.height==720&&s.pitch[0]==5120&&s.pitch[4]==5120&&
                          s.offset[0]==(d.second_original_buffer?0x384000u:0u)&&s.offset[4]==0x708000u&&d.count==(poly?6u:tris?8u:4u)&&
@@ -73,6 +75,8 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                           poly?d.first==(poly_stipple?102u:poly_line?96u:poly_points?90u:poly_smooth_experimental?84u:78u)&&d.primitive.point_size==bits(1):
                           tris?d.first==(quads?48u:quad_strip?40u:tri_fan?32u:tri_strip?24u:16u)&&d.primitive.point_size==bits(1):d.first==0&&d.primitive.point_size==bits(5));
         if(d.second_original_buffer && !large)return false;
+        if(owned_tri && (large || d.count!=3 || d.primitive.point_size!=bits(1) ||
+           d.primitive.front_polygon_mode || d.primitive.back_polygon_mode))return false;
         if(lines&&(!large||d.primitive.line_width.value_or(8)!=8||
                    d.primitive.line_stipple!=1||d.primitive.line_stipple_pattern!=0x12340003u))return false;
         if(strip&&(!large||d.primitive.line_width!=40||d.primitive.line_stipple!=0))return false;
@@ -129,26 +133,33 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         const auto source_overlap=[&](std::uint64_t off,std::uint64_t n){
             return off+n>Memory::rsx_local_limit||overlaps(off,n,co,cn)||overlaps(off,n,zo,zn);
         };
-        const auto& position=d.arrays.attributes[0];const auto& color=d.arrays.attributes[3];
+        const auto& position=d.arrays.attributes[0];const auto color_index=owned_tex?1u:3u;const auto& color=d.arrays.attributes[color_index];
         if(!valid_binding(position,2,3,12,4,d.first,d.count,d.attributes[0])||
-           !valid_binding(color,4,4,4,1,d.first,d.count,d.attributes[3]))return false;
+           !(owned_tex?valid_binding(color,2,2,8,4,d.first,d.count,d.attributes[color_index]):valid_binding(color,4,4,4,1,d.first,d.count,d.attributes[color_index])))return false;
         for(unsigned i=0;i<16;++i)
-            if(i!=0&&i!=3&&!d.attributes[i].empty())return false;
+            if(i!=0&&i!=color_index&&!d.attributes[i].empty())return false;
         if(source_overlap(std::uint64_t(*position.offset)+std::uint64_t(d.first)*position.stride,d.attributes[0].size())||
-           source_overlap(std::uint64_t(*color.offset)+std::uint64_t(d.first)*color.stride,d.attributes[3].size())||
+           source_overlap(std::uint64_t(*color.offset)+std::uint64_t(d.first)*color.stride,d.attributes[color_index].size())||
            actual_overlap(d.attributes[0],color_be)||actual_overlap(d.attributes[0],depth_be)||
-           actual_overlap(d.attributes[3],color_be)||actual_overlap(d.attributes[3],depth_be))return false;
+           actual_overlap(d.attributes[color_index],color_be)||actual_overlap(d.attributes[color_index],depth_be))return false;
+        constexpr std::array<std::uint8_t,16> texture_fp={
+            0x9e,0x01,0x17,0x00,0x88,0x01,0x1c,0x9c,0xc8,0,0,1,0xc8,0,0x3f,0xe1
+        };
+        const auto& expected_fp=owned_tex?texture_fp:identity_fp;
+        if(owned_tex && (d.owned_texture.size()!=20 || actual_overlap(d.owned_texture,color_be) ||
+                         actual_overlap(d.owned_texture,depth_be)))return false;
+        if(!owned_tex && !d.owned_texture.empty())return false;
         if(!d.fragment.address||!d.fragment.local_offset||(*d.fragment.address&255u)!=1||
            (*d.fragment.address&~255u)!=*d.fragment.local_offset||d.fragment.control!=0x02000440u||
-           d.fragment_code.size()!=identity_fp.size()||!std::equal(identity_fp.begin(),identity_fp.end(),d.fragment_code.begin())||
+           d.fragment_code.size()!=identity_fp.size()||!std::equal(expected_fp.begin(),expected_fp.end(),d.fragment_code.begin())||
            source_overlap(*d.fragment.local_offset,d.fragment_code.size())||
            actual_overlap(d.fragment_code,color_be)||actual_overlap(d.fragment_code,depth_be))return false;
-        if(p.input_mask!=9||(p.output_mask!=0x21u&&p.output_mask!=0x25u)||p.requested_timeout!=0x20ffffu||
-           !p.constant_load||*p.constant_load>464||d.transform.start!=0||
+        if((owned_tex?(p.input_mask!=3||p.output_mask!=0x4001u):(p.input_mask!=9||(p.output_mask!=0x21u&&p.output_mask!=0x25u)))||
+           p.requested_timeout!=0x20ffffu||(!owned_tex&&(!p.constant_load||*p.constant_load>464))||d.transform.start!=0||
            !d.transform.load||!*d.transform.load||*d.transform.load>8)return false;
-        const auto first_constant=*p.constant_load;
+        const auto first_constant=p.constant_load.value_or(0);
         vp_mov::ConstantBank constants{};
-        for(unsigned i=0;i<4;++i){
+        for(unsigned i=0;!owned_tex&&i<4;++i){
             const auto& x=p.constants[first_constant+i];if(!x)return false;
             for(auto lane:*x)if(!std::isfinite(f32(lane)))return false;
             constants[first_constant+i]={*x,15};
@@ -159,10 +170,11 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             for(auto word:*d.transform.program[i])
                 for(unsigned j=0;j<4;++j)code.push_back(static_cast<std::uint8_t>(word>>(24-8*j)));
         }
-        const auto program=vp_mov::Program::microcode(code,vp_mov::Profile::direct_dp4_constants);
+        const auto program=vp_mov::Program::microcode(code,owned_tex?vp_mov::Profile::mov_only:vp_mov::Profile::direct_dp4_constants);
         // Existing profile checker also enforces exact linked input slots,
         // defined POSITION/COL0 and all constants in explicit four rows.
-        (void)program.fixture_matrix_color_glsl(first_constant);
+        if(owned_tex)(void)program.fixture_vertex_glsl();
+        else (void)program.fixture_matrix_color_glsl(first_constant);
         const auto half_w=float(s.width)*.5f,half_h=float(s.height)*.5f;
         const std::array<std::uint32_t,8> viewport={bits(half_w),bits(half_h),bits(.5f),0,
                                                    bits(half_w),bits(-half_h),bits(.5f),0};
@@ -176,7 +188,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         // clear-state reference reset (4096x4096), clipped by the surface.
         if(large&&d.clear.scissor_h==0x10000000u&&d.clear.scissor_v==0x10000000u){sw=s.width;sh=s.height;}
         if(!sw||!sh||sx>=s.width||sy>=s.height||sw>s.width-sx||sh>s.height-sy)return false;
-        struct Point{int x,y;std::uint32_t argb;};
+        struct Point{int x,y;std::uint32_t argb;int u=0,v=0;};
         std::array<Point,8> points{};
         for(unsigned i=0;i<d.count;++i){
             vp_mov::Bank input{};
@@ -186,10 +198,15 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 input[0].bits[j]=lane;
             }
             input[0].bits[3]=bits(1);input[0].defined=15;
-            for(unsigned j=0;j<4;++j)input[3].bits[j]=bits(static_cast<float>(double(d.attributes[3][ca+j])/255.0));
-            input[3].defined=15;
+            if(owned_tex){
+                for(unsigned j=0;j<2;++j)input[1].bits[j]=be(d.attributes[color_index],ca+4*j);
+                input[1].bits[2]=bits(0);input[1].bits[3]=bits(1);input[1].defined=15;
+            }else{
+                for(unsigned j=0;j<4;++j)input[3].bits[j]=bits(static_cast<float>(double(d.attributes[color_index][ca+j])/255.0));
+                input[3].defined=15;
+            }
             const auto out=program.evaluate(input,constants);
-            if(out[0].defined!=15||out[1].defined!=15||out[0].bits[3]!=bits(1)||out[0].bits[2]!=bits(-1))return false;
+            if(out[0].defined!=15||out[owned_tex?7u:1u].defined!=15||out[0].bits[3]!=bits(1)||out[0].bits[2]!=bits(-1))return false;
             const auto x=f32(out[0].bits[0]),y=f32(out[0].bits[1]);
             if(!(x>-1&&x<1&&y>-1&&y<1))return false;
             const double px=double(half_w)*(1+double(x)),py=double(half_h)*(1-double(y));
@@ -203,6 +220,11 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 if(std::abs(px-ix/10)>=1.0/65536||std::abs(py-iy/10)>=1.0/65536||
                    !(ix>=30&&ix<=10*(s.width-2)&&iy>=30&&iy<=10*(s.height-2)))return false;
                 center_x=static_cast<int>(ix);center_y=static_cast<int>(iy);
+            }else if(owned_tri){
+                // Exact integer screen vertices, no rounding or edge ties.
+                if(px!=std::floor(px)||py!=std::floor(py)||px<1||py<1||
+                   px>=s.width||py>=s.height)return false;
+                center_x=static_cast<int>(px);center_y=static_cast<int>(py);
             }else if(large){
                 // Constrained software reference to the independently
                 // measured llvmpipe 8-subpixel-bit point rasterization.
@@ -217,6 +239,14 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                 // Preserve exact half-integer owned-fixture centers.
                 if(px!=std::floor(px)+.5||py!=std::floor(py)+.5)return false;
                 center_x=static_cast<int>(px);center_y=static_cast<int>(py);
+            }
+            if(owned_tex){
+                // UV must be exactly Q8 and normalized. Affine interpolation
+                // is integer rational because clip W is exactly one.
+                const float u=f32(out[7].bits[0]),v=f32(out[7].bits[1]);
+                if(!(u>=0&&u<=1&&v>=0&&v<=1)||u*256!=std::floor(u*256)||v*256!=std::floor(v*256))return false;
+                points[i]={center_x,center_y,0,static_cast<int>(u*256),static_cast<int>(v*256)};
+                continue;
             }
             unsigned rgba[4]{};
             for(unsigned j=0;j<4;++j)if(!byte_lane(f32(out[1].bits[j]),rgba[j]))return false;
@@ -324,6 +354,34 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
         // Bounded geometry uses integer-near centers. No edge tie policy
         // inferred: any sample on a covered boundary is rejected.
         std::vector<Point> triangle_samples;
+        if(owned_tri){
+            const auto a=points[0],b=points[1],c=points[2];
+            // Only constant decoded UNORM8 output: no interpolation or
+            // hardware rounding approximation.
+            if(!owned_tex && (a.argb!=b.argb || a.argb!=c.argb))return false;
+            const auto edge=[](Point u,Point v,int x,int y){
+                return (2*v.x-2*u.x)*(y-2*u.y)-(2*v.y-2*u.y)*(x-2*u.x);
+            };
+            const int area=edge(a,b,2*c.x,2*c.y);
+            if(!area)return false;
+            const int sign=area<0?-1:1;
+            for(int y=std::min({a.y,b.y,c.y});y<std::max({a.y,b.y,c.y});++y)
+                for(int x=std::min({a.x,b.x,c.x});x<std::max({a.x,b.x,c.x});++x){
+                    const int X=2*x+1,Y=2*y+1;
+                    const int wa=sign*edge(b,c,X,Y),wb=sign*edge(c,a,X,Y),wc=sign*edge(a,b,X,Y);
+                    if(wa<0||wb<0||wc<0)continue;
+                    if(!wa||!wb||!wc)return false;
+                    if(owned_tex){
+                        const auto denominator=std::int64_t(wa+wb+wc)*128;
+                        const auto uu=std::int64_t(wa)*a.u+std::int64_t(wb)*b.u+std::int64_t(wc)*c.u;
+                        const auto vv=std::int64_t(wa)*a.v+std::int64_t(wb)*b.v+std::int64_t(wc)*c.v;
+                        if(uu==denominator || vv==denominator)return false; // no texel tie
+                        const auto texel=std::size_t(vv>denominator?12:0)+std::size_t(uu>denominator?4:0);
+                        triangle_samples.push_back({x,y,be(d.owned_texture,texel)});
+                    }else triangle_samples.push_back({x,y,a.argb});
+                }
+            if(triangle_samples.empty())return false;
+        }
         if(tris){
             const int dxs[]={0,128,0,128,192,320,192,320};
             const int dys[]={0,0,-108,-108,0,0,-108,-108};
@@ -600,7 +658,7 @@ bool render_private(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
             for(const auto sample:strip_samples)paint(sample.x,sample.y,sample.argb);
         }else if(loop){
             for(const auto sample:loop_samples)paint(sample.x,sample.y,sample.argb);
-        }else if(tris){
+        }else if(tris||owned_tri){
             for(const auto sample:triangle_samples)paint(sample.x,sample.y,sample.argb);
         }else if(poly){
             for(const auto sample:polygon_samples)paint(sample.x,sample.y,sample.argb);
@@ -669,5 +727,19 @@ bool render_rsx_polygon_stipple(const RsxPointDraw& d,std::span<std::uint8_t> co
 bool render_rsx_polygon_smooth_experimental(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
                                            std::span<std::uint8_t> depth_be) noexcept {
     return render_private(d,color_be,depth_be,PrivateTopology::experimental_polygon_smooth);
+}
+}
+
+namespace cellseed {
+bool render_rsx_owned_triangle_list(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                                     std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::owned_triangle_list);
+}
+}
+
+namespace cellseed {
+bool render_rsx_owned_texture_list(const RsxPointDraw& d,std::span<std::uint8_t> color_be,
+                                     std::span<std::uint8_t> depth_be) noexcept {
+    return render_private(d,color_be,depth_be,PrivateTopology::owned_texture_list);
 }
 }

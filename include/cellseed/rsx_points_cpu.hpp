@@ -4,6 +4,8 @@ namespace cellseed {
 // Bounded software renderer for the agreed private pitched BE transaction
 // interface. No guest-memory access or writes; false leaves both buffers
 // unchanged. Install only through the opt-in renderer callback.
+bool render_rsx_owned_texture_list(const RsxPointDraw&,std::span<std::uint8_t>,std::span<std::uint8_t>) noexcept;
+bool render_rsx_owned_triangle_list(const RsxPointDraw&,std::span<std::uint8_t>,std::span<std::uint8_t>) noexcept;
 bool render_rsx_points(const RsxPointDraw&,std::span<std::uint8_t> color_be,
                        std::span<std::uint8_t> depth_be) noexcept;
 // Optional reference-only original LINES path. Same snapshot ABI; not

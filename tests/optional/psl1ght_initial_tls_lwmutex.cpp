@@ -1220,12 +1220,12 @@ void gcm_sdk_flip_direct(const std::vector<std::uint8_t>& b){
     std::cout<<"bounded private SDK flip enqueue cumulative direct checks="<<checks<<"\n";
 }
 
-void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper,bool gcm_label,bool gcm_graphics,bool pad_info,bool sdk_flip,bool xrgb_model,bool backend_model,bool readback_model,bool post_observe,bool post_wait_model,bool post_sleep_model,bool post_completion_model,bool post_timestamp_model,bool post_two_frame_model,const char* capture_path){
+void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper,bool gcm_label,bool gcm_graphics,bool pad_info,bool sdk_flip,bool xrgb_model,bool backend_model,bool readback_model,bool post_observe,bool post_wait_model,bool post_sleep_model,bool post_completion_model,bool post_timestamp_model,bool post_two_frame_model,bool post_repeat_model,const char* capture_path){
     constexpr bool advance_chmod=true;
     constexpr bool advance=true;
     Memory m(1u<<25);auto e=load_elf(b,m,options);CHECK(e && e.tls);
     CHECK(m.enable_large_user_arena());if(extra_object)CHECK(m.enable_extended_mmapper_quota());if(gcm_mmapper)CHECK(m.enable_second_mmapper_rsx_io());Lv2Process proc(e.tls);
-    CHECK(readback_model?proc.enable_rsx_xrgb_headless_readback(255):backend_model?proc.enable_rsx_xrgb_backend_label_model(255):xrgb_model?proc.enable_rsx_xrgb_preserve_storage_model():proc.enable_rsx_clear_state());if(post_wait_model)CHECK(proc.enable_gcm_xrgb_wait_flip_enqueue());if(post_sleep_model)CHECK(proc.enable_rsx_xrgb_poll_sleep());if(post_completion_model)CHECK(proc.enable_rsx_xrgb_completion_model());if(post_timestamp_model)CHECK(proc.enable_rsx_xrgb_logical_timestamp_reads());if(post_two_frame_model)CHECK(proc.enable_rsx_xrgb_sequential_frames());CHECK(proc.enable_sparse_spinlock_initialize());
+    CHECK(readback_model?proc.enable_rsx_xrgb_headless_readback(255):backend_model?proc.enable_rsx_xrgb_backend_label_model(255):xrgb_model?proc.enable_rsx_xrgb_preserve_storage_model():proc.enable_rsx_clear_state());if(post_wait_model)CHECK(proc.enable_gcm_xrgb_wait_flip_enqueue());if(post_sleep_model)CHECK(proc.enable_rsx_xrgb_poll_sleep());if(post_completion_model)CHECK(proc.enable_rsx_xrgb_completion_model());if(post_timestamp_model)CHECK(proc.enable_rsx_xrgb_logical_timestamp_reads());if(post_two_frame_model)CHECK(proc.enable_rsx_xrgb_sequential_frames());if(post_repeat_model)CHECK(proc.enable_rsx_xrgb_repeatable_frames(4));CHECK(proc.enable_sparse_spinlock_initialize());
     CHECK(proc.enable_mmapper_address_reservation());CHECK(proc.enable_sparse_spinlock_lock());
     CHECK(proc.enable_sparse_spinlock_unlock());CHECK(proc.enable_mmapper_memory_object());CHECK(proc.enable_mmapper_search_map());CHECK(proc.enable_mapped_lwmutex_create());CHECK(proc.enable_mapped_lwmutex_lock());CHECK(proc.enable_initial_tls_lwmutex_create());CHECK(proc.enable_rsxtimestamp_ram_output());CHECK(proc.enable_rsxtimestamp_virtual_chmod());
     if(second)CHECK(proc.enable_initial_tls_second_lwmutex_create());
@@ -1979,7 +1979,7 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     std::cout<<(readback_model?"OBSERVER halt-after-accepted-PUT=":prior_lwax_checkpoint?"PRIOR checkpoint-before-LWAX=":advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
         <<" retired="<<retired<<" imports="<<proc.import_calls()<<" initialized="<<proc.sparse_spinlock_initializations()
         <<" acquired="<<proc.sparse_spinlock_locks()<<" released="<<proc.sparse_spinlock_unlocks()<<" GCMcontext="<<bool(proc.gcm_first_segment())<<" accepted_publications="<<proc.rsx_fifo_stats().publishes<<"\n";
-    if(post_observe){
+    if(post_observe&&!post_repeat_model){
         CHECK(proc.rsx_xrgb_headless_readback()->captured&&!proc.flip_waiting()->done);
         const auto& g=*proc.gcm_first_segment();
         constexpr U ctrl=Memory::rsx_context_base+0x40,bank=Memory::rsx_context_base+2*Memory::rsx_device_bytes;
@@ -2122,12 +2122,111 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
             <<" label255=0x"<<m.read(bank+0xff0,4)<<" PUT=0x"<<m.read(ctrl,4)<<" GET=0x"<<m.read(ctrl+4,4)<<" REF=0x"<<m.read(ctrl+8,4)
             <<std::dec<<" retired="<<retired<<" imports="<<proc.import_calls()<<" waiting_queries="<<proc.flip_waiting()->waiting_queries<<" clock_us="<<proc.clock_us()<<" done="<<proc.flip_waiting()->done<<"\n";
     }
+    if(post_repeat_model){
+        // No synthetic publication. Observe the unchanged original guest and
+        // supply only explicitly chosen virtual event times during actual PPU waits.
+        constexpr U ctrl=Memory::rsx_context_base+0x40,bank=Memory::rsx_context_base+2*Memory::rsx_device_bytes;
+        const auto& g=*proc.gcm_first_segment();
+        const auto& model=*proc.rsx_xrgb_repeatable_frames();
+        CHECK(model.limit==4&&proc.rsx_fifo_stats().publishes==1&&proc.current_xrgb_readback()->captured);
+        for(unsigned n=0;n<40000;++n){
+            const auto prior_count=proc.rsx_fifo_stats().publishes,pc=p.pc;
+            std::uint32_t opcode=0;const auto* imp=proc.imports().at_trap(pc);
+            const bool fetched=m.fetch32(pc,opcode);CHECK(imp||fetched);
+            const auto arg=p.gpr[3],arg2=p.gpr[4];
+            r=proc.run(p,m,1);retired+=r.cpu.retired;
+            if(imp&&imp->gcm_timestamp()&&r.cpu.reason==Stop::budget){
+                CHECK(arg<2&&p.gpr[3]==(prior_count-1)*3+(arg?3u:1u));
+                std::cout<<"EPOCH "<<prior_count<<" timestamp "<<arg<<" actual logical ordinal="<<p.gpr[3]<<"\n";
+            }
+            if(r.cpu.reason==Stop::timer_wait){
+                const auto& f=*proc.current_xrgb_readback()->captured;
+                const auto start=proc.clock_us(),due=start+97+prior_count*7,deadline=start+200;
+                CHECK(r.syscall==141&&arg==200&&proc.wake_us()==deadline&&!proc.flip_waiting()->done);
+                CHECK(proc.schedule_rsx_xrgb_completion(p,m,f.selected.id,f.flip_io,due));
+                CHECK(!proc.advance_to(deadline)&&proc.advance_to(due-1)&&!proc.deliver_rsx_xrgb_completion(p,m));
+                CHECK(proc.advance_to(due)&&proc.deliver_rsx_xrgb_completion(p,m)&&proc.flip_waiting()->done);
+                CHECK(!proc.deliver_rsx_xrgb_completion(p,m)&&proc.wake_us()==deadline);
+                CHECK(proc.advance_to(deadline-1)&&proc.run(p,m,0).cpu.reason==Stop::timer_wait);
+                CHECK(proc.advance_to(deadline));r=proc.run(p,m,0);CHECK(r.cpu.reason==Stop::budget&&!r.cpu.retired&&p.gpr[3]==0);
+                std::cout<<"EPOCH "<<prior_count<<" explicit host-chosen virtual event "<<due<<", PPU wake "<<deadline<<" (not physical timing)\n";
+            }
+            const auto count=proc.rsx_fifo_stats().publishes;
+            if(count>prior_count){
+                CHECK(count==prior_count+1&&count<=model.limit&&pc==0x11790&&opcode==0x913f0000u&&p.pc==0x11794&&r.cpu.reason==Stop::budget);
+                const auto* active=proc.current_xrgb_readback();CHECK(active&&active->pending&&!active->captured&&!proc.flip_waiting()->done);
+                const auto frame=*active->pending;
+                CHECK(frame.selected.id==(count-1)%2&&frame.begin_tick==3*count-2&&frame.end_tick==3*count&&frame.backend_value==count);
+                CHECK(frame.selected.descriptor.width==1280&&frame.selected.descriptor.height==720&&frame.raw_x_uncalibrated&&frame.logical_timing_only);
+                CHECK(m.read(ctrl,4)==frame.guest_put&&m.read(ctrl+4,4)==frame.guest_get&&frame.guest_get==frame.guest_put&&m.read(ctrl+8,4)==UINT32_MAX);
+                CHECK(proc.latch_rsx_xrgb_readback(m)&&active->captured&&!active->pending&&!proc.flip_waiting()->done);
+                CHECK(model.completed_epochs[count-2]&&model.completed_epochs[count-2]->prior.reports.committed_events==3*(count-1));
+                const auto& d=frame.selected.descriptor;
+                const auto base2=U(Memory::rsx_local_base)+d.offset;
+                const auto zbase=U(Memory::rsx_local_base)+proc.rsx_xrgb_preserve_storage_model()->committed_clear->depth_offset;
+                const auto rgb_word=static_cast<std::uint32_t>((255-count)<<16)|(static_cast<std::uint32_t>(count)<<8);
+                std::vector<std::uint8_t> raw,z;
+                if(capture_path){raw.reserve(3686400);z.reserve(3686400);}
+                CHECK(active->rgb_pixels.size()==2764800&&model_before.size()==3*921600+0x9400/4);
+                for(unsigned y=0;y<d.height;++y)for(unsigned x=0;x<d.width;++x){
+                    const auto i=y*d.width+x;const auto at=base2+U(y)*d.pitch+4*x,za=zbase+U(y)*d.pitch+4*x;
+                    CHECK((m.read(at,4)&0xffffffu)==rgb_word&&m.read(za,4)==0xffffff00u);
+                    const auto& old=model_before[921600*frame.selected.id+i];CHECK(old.first==at&&(m.read(at,4)&0xff000000u)==(old.second&0xff000000u));
+                    for(unsigned c=0;c<3;++c)CHECK(active->rgb_pixels[3*i+c]==m.read(at+1+c,1));
+                    if(capture_path)for(unsigned c=0;c<4;++c){raw.push_back(static_cast<std::uint8_t>(m.read(at+c,1)));z.push_back(static_cast<std::uint8_t>(m.read(za+c,1)));}
+                }
+                // Validate every archival RGB frame remains immutable even when
+                // its underlying buffer is legitimately reused in a later epoch.
+                for(unsigned k=1;k<=count;++k){
+                    const auto& h=k==1?*proc.rsx_xrgb_headless_readback():model.additional[k-2];
+                    CHECK(h.captured&&h.rgb_pixels.size()==2764800&&h.captured->raw_x_uncalibrated&&h.captured->logical_timing_only);
+                    for(unsigned i=0;i<921600;++i){CHECK(h.rgb_pixels[3*i]==255-k&&h.rgb_pixels[3*i+1]==k&&h.rgb_pixels[3*i+2]==0);}
+                }
+                if(capture_path){
+                    const auto write=[&](const std::string& path,const auto& bytes){CHECK(!std::filesystem::exists(path));std::ofstream f(path,std::ios::binary);CHECK(f);f.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));CHECK(f);};
+                    const std::string prefix=std::string(capture_path)+".frame-"+std::to_string(count);
+                    write(prefix+".rgb",active->rgb_pixels);write(prefix+".xrgb-be",raw);write(prefix+".z24s8",z);
+                }
+                std::cout<<"EPOCH "<<count<<" accepted genuine CPU PUT=0x"<<std::hex<<frame.guest_put<<" buffer="<<frame.selected.id<<" rgb=0x"<<rgb_word<<std::dec
+                    <<" retired="<<retired<<" imports="<<proc.import_calls()<<" report="<<frame.begin_tick<<"/"<<frame.end_tick<<" label="<<frame.backend_value<<" WAITING\n";
+                const auto& prev=*model.completed_epochs[count-2];
+                const auto& previous=count==2?*proc.rsx_xrgb_headless_readback():model.additional[count-3];
+                CHECK(prev.completion.buffer_id==previous.captured->selected.id&&prev.completion.guest_put==previous.captured->guest_put);
+                for(U at=previous.captured->guest_put;at<frame.guest_put;at+=4){const auto w=m.read_rsx_io_word(at);CHECK(w);std::cout<<"EPOCH "<<count<<" FIFO io=0x"<<std::hex<<at<<" value=0x"<<*w<<std::dec<<"\n";}
+            }
+            if(r.cpu.reason!=Stop::budget){
+                std::cout<<"EPOCH natural boundary "<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail
+                    <<" r3=0x"<<arg<<" r4=0x"<<arg2<<" put=0x"<<m.read(ctrl,4)<<" get=0x"<<m.read(ctrl+4,4)<<" current=0x"<<m.read(g.context+8,4)<<std::dec
+                    <<" retired="<<retired<<" imports="<<proc.import_calls()<<" accepted="<<proc.rsx_fifo_stats().publishes<<" clock="<<proc.clock_us()<<" done="<<proc.flip_waiting()->done<<"\n";
+                break;
+            }
+        }
+        CHECK(retired==32347&&proc.import_calls()==169&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1ff0398&&r.cpu.detail==0xdc09357e);
+        CHECK(proc.rsx_fifo_stats().publishes==4&&proc.flip_waiting()->completed_queries==4&&proc.flip_waiting()->resets==5&&!proc.flip_waiting()->done&&proc.clock_us()==800);
+        CHECK(m.read(ctrl,4)==0x13b4&&m.read(ctrl+4,4)==0x13b4&&m.read(ctrl+8,4)==UINT32_MAX&&m.read(g.context+8,4)==g.io+0x149c&&m.read(bank+0xff0,4)==4);
+        const auto color0=U(Memory::rsx_local_base)+proc.rsx_xrgb_headless_readback()->captured->selected.descriptor.offset;
+        const auto color1=U(Memory::rsx_local_base)+model.additional[0].captured->selected.descriptor.offset;
+        const auto zbase=U(Memory::rsx_local_base)+proc.rsx_xrgb_preserve_storage_model()->committed_clear->depth_offset;
+        for(const auto& [address,word]:model_before){
+            U expected_word=word;
+            if(address>=color0&&address<color0+3686400)expected_word=(word&0xff000000u)|0x00fc0300u;
+            else if(address>=color1&&address<color1+3686400)expected_word=(word&0xff000000u)|0x00fb0400u;
+            else if(address>=zbase&&address<zbase+3686400)expected_word=0xffffff00u;
+            else if(address>=bank+0x10&&address<bank+0x20)expected_word=0;
+            else if(address==bank+0xff0)expected_word=4;
+            else if(address>=bank+0x1400&&address<bank+0x1420){const U rel=address-(bank+0x1400);expected_word=(rel==4)?10:(rel==20)?12:0;}
+            CHECK(m.read(address,4)==expected_word);
+        }
+        std::cout<<"EPOCH full backing comparison "<<model_before.size()<<" original words, raw X preserved on both banks; exact declared final report/label fields\n";
+        std::cout<<"EPOCH final accepted="<<proc.rsx_fifo_stats().publishes<<" completed queries="<<proc.flip_waiting()->completed_queries
+            <<" resets="<<proc.flip_waiting()->resets<<" clock virtual us="<<proc.clock_us()<<" no physical timing/game\n";
+    }
     std::cout<<"public mmapper mapping checks="<<checks<<" no game or physical render claim\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc==2 || ((argc==3||argc==4) && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper"||std::string_view(argv[2])=="--gcm-label"||std::string_view(argv[2])=="--gcm-graphics"||std::string_view(argv[2])=="--pad-info"||std::string_view(argv[2])=="--sdk-flip"||std::string_view(argv[2])=="--sdk-flip-xrgb-model"||std::string_view(argv[2])=="--sdk-flip-backend-model"||std::string_view(argv[2])=="--sdk-flip-xrgb-readback"||std::string_view(argv[2])=="--sdk-flip-xrgb-post-put"||std::string_view(argv[2])=="--sdk-flip-xrgb-wait-enqueue"||std::string_view(argv[2])=="--sdk-flip-xrgb-poll-sleep"||std::string_view(argv[2])=="--sdk-flip-xrgb-completion"||std::string_view(argv[2])=="--sdk-flip-xrgb-logical-timestamp"||std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame")));
-    CHECK(argc!=4||std::string_view(argv[2])=="--sdk-flip-xrgb-readback"||std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame");
-    auto b=file(argv[1]);direct(b);const bool second=argc>=3,post_two_frame_model=second&&std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame",post_timestamp_model=post_two_frame_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-logical-timestamp"),post_completion_model=post_timestamp_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-completion"),post_sleep_model=post_completion_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-poll-sleep"),post_wait_model=post_sleep_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-wait-enqueue"),post_observe=post_wait_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-post-put"),readback_model=post_observe||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-readback"),backend_model=readback_model||(second&&std::string_view(argv[2])=="--sdk-flip-backend-model"),xrgb_model=backend_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-model"),sdk_flip=xrgb_model||(second&&std::string_view(argv[2])=="--sdk-flip"),pad_info=sdk_flip||(second&&std::string_view(argv[2])=="--pad-info"),gcm_graphics=pad_info||(second&&std::string_view(argv[2])=="--gcm-graphics"),gcm_label=gcm_graphics||(second&&std::string_view(argv[2])=="--gcm-label"),gcm_mmapper=gcm_label||(second&&std::string_view(argv[2])=="--gcm-mmapper"),second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
+    CHECK(argc==2 || ((argc==3||argc==4) && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper"||std::string_view(argv[2])=="--gcm-label"||std::string_view(argv[2])=="--gcm-graphics"||std::string_view(argv[2])=="--pad-info"||std::string_view(argv[2])=="--sdk-flip"||std::string_view(argv[2])=="--sdk-flip-xrgb-model"||std::string_view(argv[2])=="--sdk-flip-backend-model"||std::string_view(argv[2])=="--sdk-flip-xrgb-readback"||std::string_view(argv[2])=="--sdk-flip-xrgb-post-put"||std::string_view(argv[2])=="--sdk-flip-xrgb-wait-enqueue"||std::string_view(argv[2])=="--sdk-flip-xrgb-poll-sleep"||std::string_view(argv[2])=="--sdk-flip-xrgb-completion"||std::string_view(argv[2])=="--sdk-flip-xrgb-logical-timestamp"||std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame"||std::string_view(argv[2])=="--sdk-flip-xrgb-repeatable")));
+    CHECK(argc!=4||std::string_view(argv[2])=="--sdk-flip-xrgb-readback"||std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame"||std::string_view(argv[2])=="--sdk-flip-xrgb-repeatable");
+    auto b=file(argv[1]);direct(b);const bool second=argc>=3,post_repeat_model=second&&std::string_view(argv[2])=="--sdk-flip-xrgb-repeatable",post_two_frame_model=second&&std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame",post_timestamp_model=post_repeat_model||post_two_frame_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-logical-timestamp"),post_completion_model=post_timestamp_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-completion"),post_sleep_model=post_completion_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-poll-sleep"),post_wait_model=post_sleep_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-wait-enqueue"),post_observe=post_wait_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-post-put"),readback_model=post_observe||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-readback"),backend_model=readback_model||(second&&std::string_view(argv[2])=="--sdk-flip-backend-model"),xrgb_model=backend_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-model"),sdk_flip=xrgb_model||(second&&std::string_view(argv[2])=="--sdk-flip"),pad_info=sdk_flip||(second&&std::string_view(argv[2])=="--pad-info"),gcm_graphics=pad_info||(second&&std::string_view(argv[2])=="--gcm-graphics"),gcm_label=gcm_graphics||(second&&std::string_view(argv[2])=="--gcm-label"),gcm_mmapper=gcm_label||(second&&std::string_view(argv[2])=="--gcm-mmapper"),second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
     if(second)second_direct(b);
     if(third)third_direct(b);
     if(recursive)recursive_direct(b,release,final_unlock);
@@ -2146,5 +2245,5 @@ int main(int argc,char** argv){
     if(gcm_graphics)gcm_graphics_handler_direct(b);
     if(pad_info)disconnected_pad_info_direct(b);
     if(sdk_flip)gcm_sdk_flip_direct(b);
-    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper,gcm_label,gcm_graphics,pad_info,sdk_flip,xrgb_model,backend_model,readback_model,post_observe,post_wait_model,post_sleep_model,post_completion_model,post_timestamp_model,post_two_frame_model,argc==4?argv[3]:nullptr);
+    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper,gcm_label,gcm_graphics,pad_info,sdk_flip,xrgb_model,backend_model,readback_model,post_observe,post_wait_model,post_sleep_model,post_completion_model,post_timestamp_model,post_two_frame_model,post_repeat_model,argc==4?argv[3]:nullptr);
 }

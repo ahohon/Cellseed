@@ -59,3 +59,5 @@ Reference enqueue/wait/report shape, not hardware timing.
 Run make test-xrgb-sequential-frames and original observer
 --sdk-flip-xrgb-two-frame [capture-prefix]. All validations are limited to
 this explicitly owned synthetic clear model, not general PS3 games.
+
+The later same-version [repeatable original guest epoch model](RSXTIMESTAMP-XRGB-REPEATABLE-EPOCHS.md) and independent [owned triangle bridge](RSX-OWNED-TRIANGLE-BRIDGE.md) remain explicit opt-ins.

@@ -2,6 +2,16 @@
 
 ## 0.61
 
+### Same-version owned texture path
+
+- Separate opt-in owned texture renderer: guarded VP MOV2 and FP TEX, 2×2 linear local nearest sampling, exact tie-free limited vertices, strict format/control/alias/shader/boundary refusal and late second-UV rollback. Actual owned guest 1,040 retired /2 imports /exit 0; two committed draw scopes and real 64×64 backing. Four texel populations 546/352/341/369, clear 2,488, five overlap pixels. Release and sanitizer owned regression 110,252 checks. No external app, physical texture validation, present, game or FPS. See [owned texture bridge](docs/RSX-OWNED-TEXTURE-BRIDGE.md).
+
+### Same-version repeatable guest epochs and owned triangle bridge
+
+- Generalize the explicitly enabled two-buffer clear model to a finite 3/4-epoch bound with immutable private capture history, alternating distinct registered buffers, exact staged report/label/event transitions, rollback on stale slots, aliases, late tails or unsupported FIFOs, and a real fifth-epoch refusal. Strict profiles and the prior bounded model remain available.
+- Original unchanged public ELF: four authentic publications, PUT `0x10e4`, `0x11d4`, `0x12c4`, `0x13b4`; exact lower RGB `fe0100`, `fd0200`, `fc0300`, `fb0400`; logical report pairs 1/3, 4/6, 7/9, 10/12. At 32,347 retired /169 imports, the fifth flip is refused by the explicit bound. Four logical completions at caller-selected virtual times, no physical cadence, IRQ, present, game frame or FPS claim. Actual observer 31,847,813 checks including full-backing validation and raw capture export.
+- Independent bounded triangle-list profile: the generated owned guest executes two real draws (952 retired, 2 imports, guest exit 0). Exact 64×64 committed backing: 975 orange, 633 blue, 2,488 clear, five overlap pixels. Strict interior sample selection; flat color, guarded identity FP, no interpolation or boundary ties, five rejection fixtures and genuine rollback. No physical raster calibration or flip. See [owned triangles](docs/RSX-OWNED-TRIANGLE-BRIDGE.md).
+
 ### Same-version sequential guest-buffer proof
 
 - Integrate the independently verified bounded wait-enqueue, virtual sleep-only, completion-event, logical report and two-buffer lifecycle profiles. All remain explicit opt-ins; no general guest/physical completion or hardware timing is claimed.

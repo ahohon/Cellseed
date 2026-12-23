@@ -2545,3 +2545,35 @@ test: test-xrgb-wait-flip-enqueue test-xrgb-poll-sleep test-xrgb-completion-mode
 test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-two-frame: $(BUILD)/psl1ght_initial_tls_lwmutex
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
 	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip-xrgb-two-frame
+
+$(BUILD)/owned_triangle_bridge: tests/owned_triangle_bridge.cpp $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-owned-triangle-bridge
+test-owned-triangle-bridge: $(BUILD)/owned_triangle_bridge
+	for mode in triangles triangles-bad-edge triangles-bad-color triangles-bad-count triangles-bad-tail triangles-bad-shader; do $(PYTHON) tools/make_point_bridge_fixture.py $(BUILD)/$$mode.elf --mode $$mode; done
+	$(BUILD)/owned_triangle_bridge $(BUILD)/triangles.elf $(BUILD)/triangles-bad-edge.elf $(BUILD)/triangles-bad-color.elf $(BUILD)/triangles-bad-count.elf $(BUILD)/triangles-bad-tail.elf $(BUILD)/triangles-bad-shader.elf $(BUILD)/owned-triangle-guest.ppm
+
+.PHONY: test-xrgb-repeatable-frames
+$(BUILD)/xrgb_repeatable_frames_tests: tests/xrgb_repeatable_frames_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/repeatable-frames-fixtures/complete.stamp: tools/make_xrgb_repeatable_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) $< $(BUILD)/repeatable-frames-fixtures
+test-xrgb-repeatable-frames: $(BUILD)/xrgb_repeatable_frames_tests $(BUILD)/repeatable-frames-fixtures/complete.stamp
+	$(BUILD)/xrgb_repeatable_frames_tests $(BUILD)/repeatable-frames-fixtures
+
+# Owned developer regressions; the public ELF replay remains an explicit separate target.
+test: test-xrgb-repeatable-frames test-owned-triangle-bridge
+.PHONY: test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-repeatable
+test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-repeatable: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip-xrgb-repeatable
+
+$(BUILD)/owned_texture_bridge: tests/owned_texture_bridge.cpp $(OBJ) src/rsx_point_renderer.cpp vp-mov-reference/vp.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-owned-texture-bridge
+test-owned-texture-bridge: $(BUILD)/owned_texture_bridge
+	for mode in texture texture-bad-format texture-bad-control texture-bad-alias texture-bad-shader texture-bad-tie texture-bad-second-uv texture-bad-tail; do $(PYTHON) tools/make_point_bridge_fixture.py $(BUILD)/$$mode.elf --mode $$mode; done
+	$(BUILD)/owned_texture_bridge $(BUILD)/texture.elf $(BUILD)/texture-bad-format.elf $(BUILD)/texture-bad-control.elf $(BUILD)/texture-bad-alias.elf $(BUILD)/texture-bad-shader.elf $(BUILD)/texture-bad-tie.elf $(BUILD)/texture-bad-second-uv.elf $(BUILD)/texture-bad-tail.elf $(BUILD)/owned-texture-guest.ppm
+
+# Explicit owned texture regressions run with the developer suite.
+test: test-owned-texture-bridge

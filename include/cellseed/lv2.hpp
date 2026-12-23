@@ -338,6 +338,21 @@ struct RsxXrgbSequentialFrames {
     RsxXrgbHeadlessReadback second;
     std::optional<RsxXrgbPriorFrame> first_history;
 };
+// Explicit finite repeatable lifecycle. Every image has independent
+// preallocated storage and completed epoch witnesses are immutable.
+struct RsxXrgbEpochHistory {
+    RsxXrgbPriorFrame prior;
+    RsxXrgbCompletionEvent completion;
+    RsxXrgbPollSleep sleep;
+    RsxXrgbLogicalTimestampReads timestamp_reads;
+    std::uint32_t wait_ea;
+};
+struct RsxXrgbRepeatableFrames {
+    static constexpr unsigned max_frames=4;
+    unsigned limit=0;
+    std::array<RsxXrgbHeadlessReadback,max_frames-1> additional{};
+    std::array<std::optional<RsxXrgbEpochHistory>,max_frames-1> completed_epochs{};
+};
 struct RsxPrimitiveState {
     std::optional<std::uint32_t> point_size,line_width,line_smooth,line_stipple,line_stipple_pattern,
         polygon_smooth,polygon_stipple,front_polygon_mode,back_polygon_mode;
@@ -504,6 +519,7 @@ private:
     std::optional<RsxXrgbCompletionModel> rsx_xrgb_completion_model_;
     std::optional<RsxXrgbLogicalTimestampReads> rsx_xrgb_logical_timestamp_reads_;
     std::optional<RsxXrgbSequentialFrames> rsx_xrgb_sequential_frames_;
+    std::optional<RsxXrgbRepeatableFrames> rsx_xrgb_repeatable_frames_;
     std::optional<HeadlessFlipState> headless_flip_;
     std::optional<GcmDebugOutputState> gcm_debug_output_;
     bool gcm_tiled_pitch_enabled_=false;
@@ -532,6 +548,7 @@ private:
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
     RsxPointRenderer point_renderer_=nullptr;
+    bool owned_triangle_bridge_=false,owned_texture_bridge_=false;
     RsxPointRenderer prefix_line_renderer_=nullptr,prefix_strip_renderer_=nullptr,prefix_loop_renderer_=nullptr,prefix_triangles_renderer_=nullptr,prefix_triangle_strip_renderer_=nullptr,prefix_triangle_fan_renderer_=nullptr,prefix_quad_strip_renderer_=nullptr,prefix_quads_renderer_=nullptr,prefix_polygon_fill_renderer_=nullptr;
     RsxExperimentalPolygonCallbacks experimental_polygon_callbacks_{};
     std::optional<RsxDrawPrefixState> rsx_draw_prefix_;
@@ -544,6 +561,10 @@ private:
     [[nodiscard]] bool valid_xrgb_poll_sleep(const Memory&,bool completed=false) const noexcept;
     [[nodiscard]] bool valid_xrgb_completion_frame(const Memory&) const noexcept;
     [[nodiscard]] bool ready_xrgb_second_frame(const Memory&) const noexcept;
+    [[nodiscard]] const RsxXrgbHeadlessReadback* active_xrgb_readback() const noexcept;
+    [[nodiscard]] RsxXrgbHeadlessReadback* next_repeatable_readback() noexcept;
+    [[nodiscard]] std::uint64_t xrgb_epoch() const noexcept {return rsx_xrgb_repeatable_frames_?rsx_fifo_stats_.publishes:1u;}
+
     [[nodiscard]] Stop gcm_xrgb_logical_timestamp_import(Ppu&, Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_poll_import(Ppu&,Memory&) noexcept;
@@ -1277,13 +1298,24 @@ public:
     }
     [[nodiscard]] const auto& rsx_xrgb_logical_timestamp_reads() const noexcept {return rsx_xrgb_logical_timestamp_reads_;}
     [[nodiscard]] bool enable_rsx_xrgb_sequential_frames() {
-        if(main_cpu_ || thread_pair_ || !rsx_xrgb_logical_timestamp_reads_ || rsx_xrgb_sequential_frames_)return false;
+        if(main_cpu_ || thread_pair_ || !rsx_xrgb_logical_timestamp_reads_ || rsx_xrgb_sequential_frames_ || rsx_xrgb_repeatable_frames_)return false;
         RsxXrgbSequentialFrames model;
         try{model.second.reserved_pixels.resize(RsxXrgbHeadlessReadback::max_rgb_bytes);}
         catch(const std::bad_alloc&){return false;}
         rsx_xrgb_sequential_frames_.emplace(std::move(model));return true;
     }
     [[nodiscard]] const auto& rsx_xrgb_sequential_frames() const noexcept {return rsx_xrgb_sequential_frames_;}
+    [[nodiscard]] bool enable_rsx_xrgb_repeatable_frames(unsigned limit) {
+        if(main_cpu_ || thread_pair_ || !rsx_xrgb_logical_timestamp_reads_ || rsx_xrgb_sequential_frames_ ||
+           rsx_xrgb_repeatable_frames_ || limit<2 || limit>RsxXrgbRepeatableFrames::max_frames)return false;
+        RsxXrgbRepeatableFrames model;model.limit=limit;
+        try{for(unsigned i=0;i<limit-1;++i)model.additional[i].reserved_pixels.resize(RsxXrgbHeadlessReadback::max_rgb_bytes);}
+        catch(const std::bad_alloc&){return false;}
+        rsx_xrgb_repeatable_frames_.emplace(std::move(model));return true;
+    }
+    [[nodiscard]] const auto& rsx_xrgb_repeatable_frames() const noexcept {return rsx_xrgb_repeatable_frames_;}
+    [[nodiscard]] const RsxXrgbHeadlessReadback* current_xrgb_readback() const noexcept {return active_xrgb_readback();}
+
 
 
 
@@ -1298,7 +1330,19 @@ public:
     // approved adapter before the first guest instruction. CLI is null.
     bool enable_rsx_point_bridge(RsxPointRenderer renderer=nullptr) noexcept {
         if(!enable_rsx_primitive_state())return false;
-        rsx_point_bridge_.emplace();point_renderer_=renderer;return true;
+        owned_triangle_bridge_=false;owned_texture_bridge_=false;rsx_point_bridge_.emplace();point_renderer_=renderer;return true;
+    }
+    // Explicit small owned triangle-list profile, independent of the pinned
+    // original draw-prefix descriptors. No flip or implicit CLI renderer.
+    bool enable_owned_triangle_bridge(RsxPointRenderer renderer) noexcept {
+        if(!renderer || !enable_rsx_point_bridge(renderer))return false;
+        owned_triangle_bridge_=true;return true;
+    }
+    // Owned uncompressed unit-zero texture path; complete register sequence
+    // and source backing required in each whole transaction.
+    bool enable_owned_texture_bridge(RsxPointRenderer renderer) noexcept {
+        if(!enable_owned_triangle_bridge(renderer))return false;
+        owned_texture_bridge_=true;return true;
     }
     // Separate owned headless profile, never installed by CLI. A host
     // latch is a real pixel copy, not a timer, IRQ, present or physical sync.

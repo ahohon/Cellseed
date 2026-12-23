@@ -732,10 +732,13 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(published==ctx.fifo_get)return true;
     // The host-only XRGB model supports one complete first batch. No
     // subsequent consumption, even while the selected RGB is pending.
-    const bool xrgb_second=rsx_xrgb_sequential_frames_ && rsx_xrgb_headless_readback_ &&
-        rsx_xrgb_headless_readback_->captured && !rsx_xrgb_headless_readback_->pending;
-    if(rsx_xrgb_headless_readback_ && (rsx_xrgb_headless_readback_->pending || rsx_xrgb_headless_readback_->captured) &&
+    const auto* active_capture=active_xrgb_readback();
+    const bool xrgb_second=(rsx_xrgb_sequential_frames_ || rsx_xrgb_repeatable_frames_) && active_capture &&
+        active_capture->captured && !active_capture->pending;
+    if(active_capture && (active_capture->pending || active_capture->captured) &&
        (!xrgb_second || !ready_xrgb_second_frame(m)))return false;
+    auto* repeatable_target=rsx_xrgb_repeatable_frames_?next_repeatable_readback():nullptr;
+    if(rsx_xrgb_repeatable_frames_ && !repeatable_target)return false;
     if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
@@ -787,6 +790,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     bool new_backend_release=false;
     auto clear=rsx_clear_state_;
     auto primitive=rsx_primitive_state_;
+    std::optional<std::uint32_t> owned_texture_offset;
+    std::uint32_t owned_texture_stage=0;
     std::uint32_t primitive_packets=0,primitive_writes=0,invalidations=0;
     enum class PointPhase { none,begun,batched,closed };
     std::optional<HeadlessFlipBuffer> queued_flip;
@@ -1043,7 +1048,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             std::optional<std::uint32_t> arg;
             if(published-next_get>=8)arg=m.read_rsx_io_word(next_get+4);
             const auto buffer_id=arg.value_or(UINT32_MAX);
-            const auto& capture=xrgb_second?rsx_xrgb_sequential_frames_->second:*rsx_xrgb_headless_readback_;
+            const auto& capture=repeatable_target?*repeatable_target:xrgb_second?rsx_xrgb_sequential_frames_->second:*rsx_xrgb_headless_readback_;
             if(*word!=0x0004feacu || !arg || published-next_get!=8 || queued_xrgb_readback ||
                capture.pending || capture.captured || !capture.rgb_pixels.empty() ||
                capture.reserved_pixels.size()!=RsxXrgbHeadlessReadback::max_rgb_bytes ||
@@ -1054,7 +1059,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                point_scopes || point_phase!=PointPhase::none || !surface || !surface->complete ||
                !surface->format || (*surface->format&0xffffu)!=0x145u || !surface->offset[0] || !surface->pitch[0] ||
                !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || !flip_append_ ||
-               flip_append_->commands!=(xrgb_second?2u:1u) || !gcm_first_segment_ ||
+               flip_append_->commands!=(rsx_xrgb_repeatable_frames_?rsx_fifo_stats_.publishes+1:(xrgb_second?2u:1u)) || !gcm_first_segment_ ||
                flip_append_->last_ea!=gcm_first_segment_->io+next_get || flip_append_->last_id!=buffer_id ||
                !display_setup_ || buffer_id>=display_setup_->buffers.size() || !display_setup_->buffers[buffer_id])
                 return reject(*word,0xfeac,arg.value_or(0));
@@ -1073,7 +1078,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                preserve_model->committed_rgb_pixels!=static_cast<std::uint64_t>(d.width)*d.height)
                 return reject(*word,0xfeac,buffer_id);
             if(xrgb_second){
-                const auto& first=rsx_xrgb_headless_readback_->captured->selected;
+                const auto& first=active_capture->captured->selected;
                 const auto& a=first.descriptor;
                 const auto aspan=static_cast<std::uint64_t>(a.pitch)*(a.height-1u)+static_cast<std::uint64_t>(a.width)*4u;
                 const auto overlap=[&](std::uint64_t off,std::uint64_t n){return off<a.offset+aspan && a.offset<off+n;};
@@ -1163,7 +1168,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(!arg)return reject(*word,*word&0xffffu,0);
             if((point_phase==PointPhase::none || point_phase==PointPhase::closed) &&
                point_scopes<point_ranges.size() && *word==0x00041808u &&
-               (rsx_draw_prefix_?(prefix_draw && *arg==prefix_draw->mode):*arg==1u)){
+               (rsx_draw_prefix_?(prefix_draw && *arg==prefix_draw->mode):*arg==(owned_triangle_bridge_?5u:1u))){
                 draw_mode=*arg;draw_begin_io=next_get;
                 if(!point_renderer_){rsx_point_bridge_->renderer_missing=true;return reject(*word,0x1808,*arg);}
                 point_phase=PointPhase::begun;next_get+=8;continue;
@@ -1174,6 +1179,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 // from the selected ordinal. Earlier/owned four-vertex cap
                 // and final range validation are preserved.
                 if((prefix_draw && prefix_draw->count>4?(point_first!=prefix_draw->first || point_count!=prefix_draw->count):point_count>4) ||
+                   (owned_triangle_bridge_ && point_count!=3u) ||
                    point_count>0x1000000u-point_first)return reject(*word,0x1814,*arg);
                 point_phase=PointPhase::batched;next_get+=8;continue;
             }
@@ -1195,6 +1201,32 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             const auto value=m.read_rsx_io_word(next_get+4);
             if(!value)return reject(*word,0x50,0);
             next_ref=*value;next_get+=8;++refs;continue;
+        }
+        // A single canonical unit-zero texture state sequence. The
+        // standalone A8R8G8B8 nearest reference documents these fields.
+        // Every packet is required before BEGIN and no state persists
+        // from an earlier publication in this isolated owned model.
+        if(owned_texture_bridge_ && point_phase==PointPhase::none &&
+           (*word==0x00081a00u || (*word&0xffffu)==0x1a10u ||
+            (*word&0xffffu)==0x1a18u || (*word&0xffffu)==0x1840u ||
+            (*word&0xffffu)==0x1a0cu || (*word&0xffffu)==0x1a14u ||
+            (*word&0xffffu)==0x1a08u || (*word&0xffffu)==0x0b40u)){
+            constexpr std::array<std::uint32_t,8> heads{0x00081a00,0x00041a10,0x00041a18,0x00041840,0x00041a0c,0x00041a14,0x00041a08,0x00040b40};
+            constexpr std::array<std::uint32_t,8> values{0,0xaae4,0x00020002,0x0010000c,0x80000000,0x01012000,0x00030303,1};
+            if(published-next_get<8 || owned_texture_stage>=heads.size() || *word!=heads[owned_texture_stage])
+                return reject(*word,*word&0xffffu,0);
+            const auto arg=m.read_rsx_io_word(next_get+4);
+            if(!arg)return reject(*word,*word&0xffffu,0);
+            if(!owned_texture_stage){
+                const auto fmt=published-next_get>=12?m.read_rsx_io_word(next_get+8):std::nullopt;
+                if(!fmt || *fmt!=0x0001a529u || (*arg&3u) || *arg>=m.rsx_local_size() ||
+                   20u>m.rsx_local_size()-*arg)return reject(*word,0x1a00,*arg);
+                owned_texture_offset=*arg;next_get+=12;
+            }else{
+                if(*arg!=values[owned_texture_stage])return reject(*word,*word&0xffffu,*arg);
+                next_get+=8;
+            }
+            ++owned_texture_stage;continue;
         }
         // Older profiles retain their exact prior command admission.
         if(!staged)return false;
@@ -1537,7 +1569,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         ++state_packets;state_writes+=count;next_get+=4+4*count;
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
-    if(xrgb_second && !queued_xrgb_readback)return reject(0,0xfeac,0);
+    if((xrgb_second || rsx_xrgb_repeatable_frames_) && !queued_xrgb_readback)return reject(0,0xfeac,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
     if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
     if(point_phase==PointPhase::closed){
@@ -1570,7 +1602,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(!surface || !surface->complete || (!prefix_large && (surface->width>64 || surface->height>64)) ||
            (rsx_draw_prefix_ && !prefix_large) ||
            !vertex || !fragment || !fragment->local_offset || !fragment->control || !primitive ||
-           !primitive->point_size || !parameters || parameters->input_mask!=9 ||
+           !primitive->point_size || !parameters || parameters->input_mask!=(owned_texture_bridge_?3u:9u) ||
+           (owned_texture_bridge_ && (owned_texture_stage!=8 || !owned_texture_offset)) ||
            !transform || !transform->start || !transform->program[*transform->start] || !clear ||
            !staged || !staged->color_mask || *staged->color_mask!=0x01010101u ||
            (!prefix_large && (surface->color_span>1024*1024 || surface->depth_span>1024*1024)))
@@ -1610,8 +1643,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             const auto [first,count]=point_ranges[scope];
             auto& [input_bytes,attrs]=sources[scope];
             for(unsigned j=0;j<2;++j){
-                const auto index=j?3u:0u;const auto& a=vertex->attributes[index];
-                if(!a.format || !a.offset || (*a.format&0xffu)!=(j?0x44u:0x32u) ||
+                const auto index=j?(owned_texture_bridge_?1u:3u):0u;const auto& a=vertex->attributes[index];
+                if(!a.format || !a.offset || (*a.format&0xffu)!=(j?(owned_texture_bridge_?0x22u:0x44u):0x32u) ||
                    first>=a.capacity || count>a.capacity-first)
                     return reject(0,0x1814,index);
                 const auto at=static_cast<std::uint64_t>(Memory::rsx_local_base)+*a.offset+static_cast<std::uint64_t>(first)*a.stride;
@@ -1626,6 +1659,13 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         const auto fp_at=static_cast<std::uint64_t>(Memory::rsx_local_base)+*fragment->local_offset;
         if(!backed(fp_at,fp.size(),false) || overlaps(fp_at,fp.size()))return reject(0,0x8e4,*fragment->local_offset);
         for(std::size_t i=0;i<fp.size();++i)fp[i]=static_cast<std::uint8_t>(m.read(fp_at+i,1));
+        std::array<std::uint8_t,20> texture_bytes{};
+        if(owned_texture_bridge_){
+            const auto at=static_cast<std::uint64_t>(Memory::rsx_local_base)+*owned_texture_offset;
+            if(!backed(at,texture_bytes.size(),false) || overlaps(at,texture_bytes.size()))
+                return reject(0,0x1a00,*owned_texture_offset);
+            for(std::size_t i=0;i<texture_bytes.size();++i)texture_bytes[i]=static_cast<std::uint8_t>(m.read(at+i,1));
+        }
         try{
             std::vector<std::uint8_t> color_bytes(color_n),depth_bytes(depth_n);
             for(std::size_t i=0;i<color_bytes.size();++i)color_bytes[i]=static_cast<std::uint8_t>(m.read(color_base+i,1));
@@ -1668,7 +1708,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             for(std::uint32_t scope=0;scope<point_scopes;++scope){
                 const auto [first,count]=point_ranges[scope];
                 const RsxPointDraw draw{*staged,*transform,*parameters,*vertex,*fragment,*surface,*clear,*primitive,
-                                        first,count,sources[scope].attrs,fp,second_frame};
+                                        first,count,sources[scope].attrs,fp,second_frame,
+                                        owned_texture_bridge_?std::span<const std::uint8_t>{texture_bytes}:std::span<const std::uint8_t>{}};
                 ++rsx_point_bridge_->renderer_calls;
                 const auto renderer=prefix_draw?prefix_draw->renderer:point_renderer_;
                 if(!renderer || !renderer(draw,color_bytes,depth_bytes)){
@@ -1803,7 +1844,18 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(preserve_model)rsx_xrgb_preserve_storage_model_=*preserve_model;
     if(backend_model)rsx_xrgb_backend_label_model_=*backend_model;
     if(queued_xrgb_readback){
-        if(xrgb_second){
+        if(repeatable_target){
+            if(xrgb_second){
+                auto& epochs=*rsx_xrgb_repeatable_frames_;
+                epochs.completed_epochs[rsx_fifo_stats_.publishes-1]=RsxXrgbEpochHistory{*xrgb_first_history,
+                    *rsx_xrgb_completion_model_->completed,*rsx_xrgb_poll_sleep_,*rsx_xrgb_logical_timestamp_reads_,*gcm_xrgb_wait_flip_ea_};
+                // Reset only per-epoch witnesses after all prior validation and
+                // the new complete batch commit. Global counters and history remain.
+                rsx_xrgb_completion_model_.emplace();rsx_xrgb_poll_sleep_.emplace();
+                rsx_xrgb_logical_timestamp_reads_.emplace();gcm_xrgb_wait_flip_ea_.reset();
+            }
+            repeatable_target->pending=queued_xrgb_readback;
+        }else if(xrgb_second){
             rsx_xrgb_sequential_frames_->first_history=xrgb_first_history;
             rsx_xrgb_sequential_frames_->second.pending=queued_xrgb_readback;
         }else rsx_xrgb_headless_readback_->pending=queued_xrgb_readback;
@@ -1813,13 +1865,15 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
 }
 bool Lv2Process::latch_rsx_xrgb_readback(Memory& m) noexcept {
     const bool second=rsx_xrgb_sequential_frames_ && rsx_xrgb_sequential_frames_->second.pending;
-    if(main_memory_!=&m || terminal_ || !rsx_xrgb_headless_readback_ || (!second && !rsx_xrgb_headless_readback_->pending) ||
+    auto* capture=rsx_xrgb_repeatable_frames_?const_cast<RsxXrgbHeadlessReadback*>(active_xrgb_readback()):
+        second?&rsx_xrgb_sequential_frames_->second:rsx_xrgb_headless_readback_?&*rsx_xrgb_headless_readback_:nullptr;
+    if(main_memory_!=&m || terminal_ || !capture || !capture->pending ||
        !rsx_context_ || !gcm_first_segment_ || !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
        !display_setup_ || !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_xrgb_preserve_storage_model_ ||
        !rsx_xrgb_preserve_storage_model_->committed_clear || !rsx_xrgb_preserve_storage_model_->raw_x_uncalibrated ||
        !rsx_local_report_model_ || !rsx_xrgb_backend_label_model_ || !rsx_xrgb_backend_label_model_->committed_release ||
        !m.has_rsx_context() || !m.has_rsx_device() || !m.rsx_local_size())return false;
-    auto& h=second?rsx_xrgb_sequential_frames_->second:*rsx_xrgb_headless_readback_;
+    auto& h=*capture;
     const auto frame=*h.pending;
     const auto& d=frame.selected.descriptor;
     const auto& s=*rsx_surface_state_;
@@ -1834,7 +1888,7 @@ bool Lv2Process::latch_rsx_xrgb_readback(Memory& m) noexcept {
     const auto depth_ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+w.depth_offset;
     const auto rgb_bytes=static_cast<std::size_t>(d.width)*d.height*3;
     if(h.captured || !h.rgb_pixels.empty() || h.reserved_pixels.size()!=RsxXrgbHeadlessReadback::max_rgb_bytes ||
-       !frame.raw_x_uncalibrated || !frame.logical_timing_only || frame.begin_tick!=(second?4u:1u) || frame.end_tick!=(second?6u:3u) ||
+       !frame.raw_x_uncalibrated || !frame.logical_timing_only || frame.begin_tick!=(rsx_xrgb_repeatable_frames_?3*xrgb_epoch()-2:second?4u:1u) || frame.end_tick!=(rsx_xrgb_repeatable_frames_?3*xrgb_epoch():second?6u:3u) ||
        !d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
        rgb_bytes>h.reserved_pixels.size() || d.pitch<d.width*4u || w.depth_pitch<d.width*4u ||
        d.offset>=local || span>local-d.offset || w.depth_offset>=local || depth_span>local-w.depth_offset ||
@@ -1942,19 +1996,37 @@ bool Lv2Process::latch_experimental_prefix_flip(Memory& m) noexcept {
     flip_waiting_->done=true;
     return true;
 }
+const RsxXrgbHeadlessReadback* Lv2Process::active_xrgb_readback() const noexcept {
+    if(rsx_xrgb_repeatable_frames_ && rsx_fifo_stats_.publishes>1){
+        const auto i=rsx_fifo_stats_.publishes-2;
+        if(i>=rsx_xrgb_repeatable_frames_->limit-1)return nullptr;
+        return &rsx_xrgb_repeatable_frames_->additional[i];
+    }
+    return rsx_xrgb_headless_readback_?&*rsx_xrgb_headless_readback_:nullptr;
+}
+RsxXrgbHeadlessReadback* Lv2Process::next_repeatable_readback() noexcept {
+    if(!rsx_xrgb_repeatable_frames_ || rsx_fifo_stats_.publishes>=rsx_xrgb_repeatable_frames_->limit)return nullptr;
+    if(!rsx_fifo_stats_.publishes)return rsx_xrgb_headless_readback_?&*rsx_xrgb_headless_readback_:nullptr;
+    return &rsx_xrgb_repeatable_frames_->additional[rsx_fifo_stats_.publishes-1];
+}
 bool Lv2Process::ready_xrgb_second_frame(const Memory& m) const noexcept {
-    if(!rsx_xrgb_sequential_frames_ || rsx_xrgb_sequential_frames_->first_history ||
-       rsx_xrgb_sequential_frames_->second.pending || rsx_xrgb_sequential_frames_->second.captured ||
-       !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->captured ||
-       rsx_xrgb_headless_readback_->pending || !rsx_xrgb_completion_model_ || !rsx_xrgb_completion_model_->completed ||
+    const auto* active=active_xrgb_readback();
+    const auto epoch=xrgb_epoch();
+    if(rsx_xrgb_repeatable_frames_){
+        const auto& model=*rsx_xrgb_repeatable_frames_;
+        if(!epoch || epoch>=model.limit || model.completed_epochs[epoch-1] ||
+           model.additional[epoch-1].pending || model.additional[epoch-1].captured)return false;
+    }else if(!rsx_xrgb_sequential_frames_ || rsx_xrgb_sequential_frames_->first_history ||
+       rsx_xrgb_sequential_frames_->second.pending || rsx_xrgb_sequential_frames_->second.captured)return false;
+    if(!active || !active->captured || active->pending || !rsx_xrgb_completion_model_ || !rsx_xrgb_completion_model_->completed ||
        !rsx_xrgb_logical_timestamp_reads_ || !rsx_xrgb_logical_timestamp_reads_->counts[0] || !rsx_xrgb_logical_timestamp_reads_->counts[1] ||
        !rsx_xrgb_logical_timestamp_reads_->logical_timing_only || !rsx_xrgb_poll_sleep_ || rsx_xrgb_poll_sleep_->completed!=1 ||
-       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || flip_waiting_->completed_queries!=1 || flip_waiting_->resets!=2 ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || flip_waiting_->completed_queries!=epoch || flip_waiting_->resets!=epoch+1 ||
        !gcm_xrgb_wait_flip_ea_ || !gcm_first_segment_ || !rsx_context_ || !display_setup_ ||
        !rsx_local_report_model_ || !rsx_xrgb_preserve_storage_model_ || !rsx_xrgb_preserve_storage_model_->committed_clear ||
        !rsx_xrgb_backend_label_model_ || !rsx_xrgb_backend_label_model_->committed_release ||
        !m.has_rsx_context() || !m.has_rsx_device())return false;
-    const auto& first=*rsx_xrgb_headless_readback_->captured;
+    const auto& first=*active->captured;
     const auto& d=first.selected.descriptor;
     const auto& event=*rsx_xrgb_completion_model_->completed;
     const auto& report=*rsx_local_report_model_;
@@ -1971,7 +2043,7 @@ bool Lv2Process::ready_xrgb_second_frame(const Memory& m) const noexcept {
        *gcm_xrgb_wait_flip_ea_!=g.io+first.guest_put || m.read_rsx_io_word(first.guest_put)!=0x00080064 ||
        m.read_rsx_io_word(first.guest_put+4)!=0x10 || m.read_rsx_io_word(first.guest_put+8)!=0 ||
        m.read_rsx_io_word(first.flip_io)!=0x0004feacu || m.read_rsx_io_word(first.flip_io+4)!=first.selected.id ||
-       report.context_id!=rsx_context_->id || report.committed_events!=first.end_tick || report.committed_depth_clears!=1 ||
+       report.context_id!=rsx_context_->id || report.committed_events!=first.end_tick || report.committed_depth_clears!=epoch ||
        report.ticks[0]!=first.begin_tick || report.ticks[1]!=first.end_tick || !store.raw_x_uncalibrated ||
        m.read(rb,8)!=first.begin_tick || m.read(rb+16,8)!=first.end_tick || m.read(rb+8,8)!=0 || m.read(rb+24,8)!=0 ||
        release.index!=first.backend_index || release.value!=first.backend_value || release.index>=256 || release.index==1 ||
@@ -1979,7 +2051,7 @@ bool Lv2Process::ready_xrgb_second_frame(const Memory& m) const noexcept {
        return false;
     const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
     const auto ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
-    const auto& rgb=rsx_xrgb_headless_readback_->rgb_pixels;
+    const auto& rgb=active->rgb_pixels;
     if(!d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
        d.pitch<d.width*4u || m.data_prefix(ea,span,false)!=span || rgb.size()!=static_cast<std::size_t>(d.width)*d.height*3)
         return false;
@@ -2001,8 +2073,8 @@ Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     const auto id=p.gpr[4];
     if(id>255 || p.gpr[3]!=g.context)return Stop::model_limit;
     if(id>7){p.gpr[3]=signed_result(0x802100ffu);return Stop::running;}
-    const bool second=flip_append_->commands==1 && rsx_xrgb_sequential_frames_ && ready_xrgb_second_frame(m) &&
-        id!=rsx_xrgb_headless_readback_->captured->selected.id;
+    const bool second=flip_append_->commands==xrgb_epoch() && (rsx_xrgb_sequential_frames_ || rsx_xrgb_repeatable_frames_) &&
+        ready_xrgb_second_frame(m) && id!=active_xrgb_readback()->captured->selected.id;
     if(!display_setup_->buffers[static_cast<std::size_t>(id)] || (flip_append_->commands && !second) ||
        !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) || !m.covers(g.context,16))return Stop::model_limit;
     const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
@@ -2020,13 +2092,13 @@ Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     p.gpr[3]=0;return Stop::running;
 }
 bool Lv2Process::valid_xrgb_poll_sleep(const Memory& m,bool completed) const noexcept {
-    if(!rsx_xrgb_poll_sleep_ || !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->captured ||
-       rsx_xrgb_headless_readback_->pending || !gcm_xrgb_wait_flip_ea_ || !gcm_first_segment_ ||
+    if(!rsx_xrgb_poll_sleep_ || !active_xrgb_readback() || !active_xrgb_readback()->captured ||
+       active_xrgb_readback()->pending || !gcm_xrgb_wait_flip_ea_ || !gcm_first_segment_ ||
        !rsx_context_ || !m.has_rsx_context() || !m.has_rsx_device() || !flip_waiting_ ||
-       !flip_waiting_->status_known || flip_waiting_->done!=completed || flip_waiting_->waiting_queries!=1 ||
-       flip_waiting_->completed_queries || !rsx_xrgb_backend_label_model_ ||
+       !flip_waiting_->status_known || flip_waiting_->done!=completed || flip_waiting_->waiting_queries!=xrgb_epoch() ||
+       flip_waiting_->completed_queries+1!=xrgb_epoch() || (rsx_xrgb_repeatable_frames_ && flip_waiting_->resets!=xrgb_epoch()) || !rsx_xrgb_backend_label_model_ ||
        !rsx_xrgb_backend_label_model_->committed_release)return false;
-    const auto& f=*rsx_xrgb_headless_readback_->captured;
+    const auto& f=*active_xrgb_readback()->captured;
     const auto& g=*gcm_first_segment_;
     const auto& label=*rsx_xrgb_backend_label_model_->committed_release;
     return f.guest_put==f.guest_get && rsx_context_->fifo_get==f.guest_get && rsx_context_->fifo_ref==f.guest_ref &&
@@ -2042,7 +2114,7 @@ bool Lv2Process::valid_xrgb_completion_frame(const Memory& m) const noexcept {
     if(!valid_xrgb_poll_sleep(m) || !rsx_surface_state_ || !rsx_surface_state_->complete || !display_setup_ ||
        !rsx_xrgb_preserve_storage_model_ || !rsx_xrgb_preserve_storage_model_->raw_x_uncalibrated ||
        !rsx_xrgb_preserve_storage_model_->committed_clear || !rsx_local_report_model_)return false;
-    const auto& h=*rsx_xrgb_headless_readback_;
+    const auto& h=*active_xrgb_readback();
     const auto& f=*h.captured;
     const auto& d=f.selected.descriptor;
     const auto& c=*rsx_xrgb_preserve_storage_model_->committed_clear;
@@ -2068,7 +2140,7 @@ bool Lv2Process::valid_xrgb_completion_frame(const Memory& m) const noexcept {
        !c.x_storage_unknown || c.rgb_mask!=0xffffffu || c.zmask!=UINT32_MAX ||
        m.data_prefix(color,span,false)!=span || m.data_prefix(depth,zspan,false)!=zspan ||
        h.rgb_pixels.size()!=static_cast<std::size_t>(d.width)*d.height*3 ||
-       r.context_id!=rsx_context_->id || r.committed_events!=3 || r.ticks[0]!=f.begin_tick || r.ticks[1]!=f.end_tick ||
+       r.context_id!=rsx_context_->id || r.committed_events!=f.end_tick || r.ticks[0]!=f.begin_tick || r.ticks[1]!=f.end_tick ||
        m.read(rb,8)!=f.begin_tick || m.read(rb+16,8)!=f.end_tick || m.read(rb+8,8)!=0 || m.read(rb+24,8)!=0)
         return false;
     for(std::uint32_t y=0;y<d.height;++y)for(std::uint32_t x=0;x<d.width;++x){
@@ -2085,7 +2157,7 @@ bool Lv2Process::schedule_rsx_xrgb_completion(Ppu& p,Memory& m,std::uint32_t buf
        !rsx_xrgb_completion_model_ || rsx_xrgb_completion_model_->pending || rsx_xrgb_completion_model_->completed ||
        !rsx_xrgb_poll_sleep_ || !rsx_xrgb_poll_sleep_->pending_pc || p.pc!=*rsx_xrgb_poll_sleep_->pending_pc ||
        p.gpr[3]!=200 || p.gpr[11]!=141 || due<=clock_us_ || due>wake_us_ || !valid_xrgb_completion_frame(m))return false;
-    const auto& f=*rsx_xrgb_headless_readback_->captured;
+    const auto& f=*active_xrgb_readback()->captured;
     if(buffer_id!=f.selected.id || flip_io!=f.flip_io || m.data_prefix(reports+0x10,16,true)!=16)return false;
     for(unsigned i=0;i<4;++i)if(m.read(reports+0x10+4*i,4)!=rsx_xrgb_poll_sleep_->reserved_slot[i])return false;
     rsx_xrgb_completion_model_->pending=RsxXrgbCompletionEvent{rsx_context_->id,buffer_id,flip_io,f.guest_put,due,true,true};
@@ -2098,7 +2170,7 @@ bool Lv2Process::deliver_rsx_xrgb_completion(Ppu& p,Memory& m) noexcept {
        p.gpr[3]!=200 || p.gpr[11]!=141 || !valid_xrgb_completion_frame(m))return false;
     auto& model=*rsx_xrgb_completion_model_;
     const auto e=*model.pending;
-    const auto& f=*rsx_xrgb_headless_readback_->captured;
+    const auto& f=*active_xrgb_readback()->captured;
     if(clock_us_!=e.due || clock_us_>wake_us_ || e.context_id!=rsx_context_->id || e.buffer_id!=f.selected.id ||
        e.flip_io!=f.flip_io || e.guest_put!=f.guest_put || !e.logical_timing_only || !e.raw_x_uncalibrated ||
        m.data_prefix(reports+0x10,16,true)!=16)return false;
@@ -2116,11 +2188,11 @@ Stop Lv2Process::gcm_xrgb_logical_timestamp_import(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || terminal_ || thread_pair_ || index>=2 ||
        !rsx_xrgb_logical_timestamp_reads_ || !rsx_xrgb_logical_timestamp_reads_->logical_timing_only ||
        !rsx_xrgb_completion_model_ || !rsx_xrgb_completion_model_->completed || rsx_xrgb_completion_model_->pending ||
-       !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->captured ||
+       !active_xrgb_readback() || !active_xrgb_readback()->captured ||
        !rsx_local_report_model_ || !rsx_context_ || !m.has_rsx_context() || !m.has_rsx_device() ||
        !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
-       flip_waiting_->completed_queries!=1 || flip_waiting_->resets!=2)return Stop::model_limit;
-    const auto& frame=*rsx_xrgb_headless_readback_->captured;
+       flip_waiting_->completed_queries!=xrgb_epoch() || flip_waiting_->resets!=xrgb_epoch()+1)return Stop::model_limit;
+    const auto& frame=*active_xrgb_readback()->captured;
     const auto& event=*rsx_xrgb_completion_model_->completed;
     const auto& report=*rsx_local_report_model_;
     const auto at=reports+0x1400+16*index;
@@ -2128,7 +2200,7 @@ Stop Lv2Process::gcm_xrgb_logical_timestamp_import(Ppu& p,Memory& m) noexcept {
     if(!frame.raw_x_uncalibrated || !frame.logical_timing_only || !event.raw_x_uncalibrated || !event.logical_timing_only ||
        event.context_id!=rsx_context_->id || event.guest_put!=frame.guest_put || event.buffer_id!=frame.selected.id ||
        event.flip_io!=frame.flip_io || event.due>clock_us_ || report.context_id!=rsx_context_->id ||
-       report.committed_events!=3 || !report.ticks[index] || m.data_prefix(at,16,false)!=16 ||
+       report.committed_events!=frame.end_tick || !report.ticks[index] || m.data_prefix(at,16,false)!=16 ||
        rsx_context_->fifo_get!=frame.guest_get || m.read(put,4)!=frame.guest_put || m.read(get,4)!=frame.guest_get ||
        m.read(ref,4)!=frame.guest_ref || count==UINT64_MAX)return Stop::model_limit;
     const auto live=m.read(at,8);
@@ -2142,14 +2214,14 @@ Stop Lv2Process::gcm_xrgb_wait_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     // No implicit service, reserved label write, status transition, callback,
     // rollover, PPU block, or publication.
     if(main_cpu_!=&p || main_memory_!=&m || terminal_ || thread_pair_ ||
-       gcm_xrgb_wait_flip_ea_ || !rsx_xrgb_headless_readback_ ||
-       !rsx_xrgb_headless_readback_->captured || rsx_xrgb_headless_readback_->pending ||
+       gcm_xrgb_wait_flip_ea_ || !active_xrgb_readback() ||
+       !active_xrgb_readback()->captured || active_xrgb_readback()->pending ||
        !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
-       !flip_append_ || flip_append_->commands!=1 || !gcm_first_segment_ ||
+       !flip_append_ || flip_append_->commands!=xrgb_epoch() || !gcm_first_segment_ ||
        !rsx_context_ || !rsx_context_->fifo_ready || !m.has_rsx_context() || !m.has_rsx_device())
         return Stop::model_limit;
     const auto& g=*gcm_first_segment_;
-    const auto& frame=*rsx_xrgb_headless_readback_->captured;
+    const auto& frame=*active_xrgb_readback()->captured;
     const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
     if(p.gpr[3]!=g.context || m.data_prefix(g.context,16,true)!=16 ||
        begin!=g.io+GcmFirstSegment::first_begin || end!=g.io+GcmFirstSegment::first_end ||
@@ -2178,8 +2250,8 @@ Stop Lv2Process::flip_append_import(Ppu& p,Memory& m) noexcept {
        !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
     const auto& g=*gcm_first_segment_;
     const auto id=static_cast<std::uint32_t>(p.gpr[4]);
-    if(rsx_xrgb_sequential_frames_ && flip_append_->commands &&
-       (flip_append_->commands!=1 || !ready_xrgb_second_frame(m) || id==rsx_xrgb_headless_readback_->captured->selected.id))return Stop::model_limit;
+    if((rsx_xrgb_sequential_frames_ || rsx_xrgb_repeatable_frames_) && flip_append_->commands &&
+       (flip_append_->commands!=xrgb_epoch() || !ready_xrgb_second_frame(m) || id==active_xrgb_readback()->captured->selected.id))return Stop::model_limit;
     if(p.gpr[3]!=g.context || id>=display_setup_->buffers.size() ||
        !display_setup_->buffers[id])return Stop::model_limit;
     const auto current=m.read(g.context+8,4),end=m.read(g.context+4,4);
@@ -2255,6 +2327,9 @@ Stop Lv2Process::display_setup_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
         setup.requested_flip_mode=mode;++setup.mode_requests;return Stop::running;
     }
     if(nid==0xa53d12ae) {
+        // Repeatable diagnostics own the initial registered display set.
+        // Do not permit a guest to rebind an archived/active buffer midway.
+        if(rsx_xrgb_repeatable_frames_ && rsx_fifo_stats_.publishes)return Stop::model_limit;
         const auto id=static_cast<std::uint8_t>(p.gpr[3]);
         if(id>7){p.gpr[3]=signed_result(0x802100ffu);return Stop::running;}
         const auto offset=static_cast<std::uint32_t>(p.gpr[4]);

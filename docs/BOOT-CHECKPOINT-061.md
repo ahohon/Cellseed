@@ -60,3 +60,7 @@ Merged Linux Release `make all test` passed, including all 15 native LV2 CLI met
 This later checkpoint extends the unchanged external plaintext guest through label query, graphics handler, old padInfo and real SDK flip enqueue to original CPU PUT. The first accepted model publication and host capture are documented in [first public FIFO readback](RSXTIMESTAMP-FIRST-ACTUAL-FIFO-READBACK.md). Historical 0.106 and intermediate refusals remain selectable; strict mode refuses QUERY_GET. No physical or commercial-game result is claimed.
 
 The later same-version sequential guest-buffer checkpoint retains this strict and first-readback proof; see [two-buffer model](RSXTIMESTAMP-XRGB-SEQUENTIAL-FRAMES.md).
+
+The later same-version [repeatable original guest epoch model](RSXTIMESTAMP-XRGB-REPEATABLE-EPOCHS.md) and independent [owned triangle bridge](RSX-OWNED-TRIANGLE-BRIDGE.md) remain explicit opt-ins.
+
+The separately enabled successor [owned texture bridge](RSX-OWNED-TEXTURE-BRIDGE.md) retains the prior triangle rollback semantics and is not an implicit renderer.

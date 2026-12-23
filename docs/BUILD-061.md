@@ -30,3 +30,7 @@ For the initial 0.61 release, merged Linux Release, all actual public fixture pr
 The later `--gcm-label`, `--gcm-graphics`, `--pad-info`, `--sdk-flip`, `--sdk-flip-xrgb-model`, `--sdk-flip-backend-model`, and `--sdk-flip-xrgb-readback` observer options retain the independent progressive proofs. The last three model variants are explicit, not selected by default. See [first actual FIFO/readback](RSXTIMESTAMP-FIRST-ACTUAL-FIFO-READBACK.md) for exact commands and limitations. The developer suite additionally runs the owned XRGB, report, backend-label and readback fixture tests, without the separately supplied ELF. No new portable QA run or Windows package is claimed.
 
 The later same-version sequential guest-buffer checkpoint retains this strict and first-readback proof; see [two-buffer model](RSXTIMESTAMP-XRGB-SEQUENTIAL-FRAMES.md).
+
+The later same-version [repeatable original guest epoch model](RSXTIMESTAMP-XRGB-REPEATABLE-EPOCHS.md) and independent [owned triangle bridge](RSX-OWNED-TRIANGLE-BRIDGE.md) remain explicit opt-ins.
+
+The separately enabled successor [owned texture bridge](RSX-OWNED-TEXTURE-BRIDGE.md) retains the prior triangle rollback semantics and is not an implicit renderer.

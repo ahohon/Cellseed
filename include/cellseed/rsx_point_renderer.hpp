@@ -32,6 +32,8 @@ struct RsxPointDraw {
     std::span<const std::uint8_t> fragment_code;
     // Host-admitted second original buffer; default remains first/owned.
     bool second_original_buffer=false;
+    // Owned unit-zero linear A8R8G8B8 snapshot, 2x2 with 12-byte pitch.
+    std::span<const std::uint8_t> owned_texture{};
 };
 
 // Called only after the whole bounded batch has validated. The target spans
