@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.59 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.60 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,13 +12,23 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
-## New in 0.59
+## New in 0.60
+
+- Independent ALU checkpoint adds MPYHHAU, AHI and SFHI with exact lane/alias/atomic-refusal tests; a bounded signed decimal SPU printf event format. Original ALU now matches 52,983 records / 3,356,640 bytes exactly against both independent references at 8,095,039 retired instructions; the next ORX opcode is refused. Earlier protected output caps and replay profiles remain intact.
+- A bounded, explicit final detached semaphore waiter and third joinable poster profile reproduces the original public semaphore reference output byte-for-byte (2,072/2,072 bytes at 195,399 retired); raw syscall 988 remains a hard stop, not successful guest-process exit.
+- The explicit sparse PSL1GHT diagnostic advances through an owned 1 MiB mapping, a mapped lightweight mutex, PPU MCRF, private append-only RAMFS and virtual chmod, a mapped uncontended lock and an initial-TLS mutex create. Original rsxtimestamp reaches 4,680 retired guest instructions and 37 imports; a second TLS mutex is still unsupported. Actual GCM context and frame submission remain unimplemented for this application.
+- Independent fragment reference advances through admitted MUL, partial half MUL and ADD; the ninth natural MAD is explicitly refused where fused/unfused models differ. Prior taint, admission gates, and strict-prefix semantics remain unchanged.
+- Executable preflight identifies the SCE/SELF-family signature and refuses the unsupported format before execution, distinguishing truncated/unknown input from plaintext ELF. It does not interpret the container or extract/decrypt anything. [Executable preflight](docs/EXECUTABLE-PREFLIGHT.md).
+- Integrated Linux Release, all 770/770 portable native Linux QA cases and 5/5 package tests passed. The merged original ALU, semaphore and rsxtimestamp diagnostics passed; independently targeted ASan/UBSan checks passed for the new components. Windows cross-build, native execution and public CI are tracked separately.
+- None of these diagnostics loads encrypted SELF containers, runs commercial games, or establishes gameplay performance.
+
+## 0.59 checkpoint
 
 - Strict MPYHHA and MPYHHU instruction semantics and a separately bounded 4 MiB cumulative SPU printf observer, preserving earlier caps and explicit historical replays. Original unchanged ALU advances to 41,454 records /2,631,006 exact bytes against both modern and historical references; all 9,261 MPYHHA records and 441 actual MPYHHU witnesses. Natural next unsupported MPYHHAU, no successful process exit.
 - Two actual main-created joinable semaphore posters, fresh-ID reuse and real virtual sleep/post/wake/join. Original semaphore reproduces 2,043/2,072 bytes exactly at 190,800 retired, all three original detached waiters and both poster contexts actually reaped, virtual clock 6,000,001us. Natural next detached creation refused; final 29 bytes not generated.
 - Explicit sparse spinlock unlock and validated initial TLS, and a separate quota-charged 1MiB physical memory object with private backing. Actual unchanged official PSL1GHT rsxtimestamp progresses to 1,535 retired/11 imports, real TLS, initialization/lock/release and virtual reservation intact. Next actual raw337 sysMMapperSearchAndMap remains refused; no guest virtual access to the object, GCM context or rendered frame.
 - Actual contiguous MAD/FRC reference window and genuine first three static4 instructions/literals from an entirely undefined initial register bank. Explicit experimental analytic SIN model is uncalibrated (verified prefix stays three); actual fifth MAD admitted only for 8,000/66,049 input pairs with independently verified fused/unfused agreement. 58,049 pairs refused, measured GPU divergences retained; no physical PS3 precision claim or complete shader/render.
-- Integrated Linux Release and 733/733 native portable QA passed, 46 new cases; fresh original ALU/semaphore/rsxtimestamp proofs and Vulkan reference tests passed. Package tests 5/5 after repository hygiene. Native Windows and automated CI validation are tracked separately.
+- Integrated Linux Release and 733/733 native portable QA passed, 46 new cases; fresh original ALU/semaphore/rsxtimestamp proofs and Vulkan reference tests passed. Package tests 5/5 after repository hygiene. Native Windows QA 733/733 and GitHub Linux/Windows CI both passed for 0.59.
 
 ## New in 0.58
 
@@ -231,11 +241,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_059.py --qa --run-qa -j 3
-python3 -B tools/build_059.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_060.py --qa --run-qa -j 3
+python3 -B tools/build_060.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-059](docs/BUILD-059.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-060](docs/BUILD-060.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

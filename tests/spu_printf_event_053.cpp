@@ -125,7 +125,7 @@ void success_and_phases(){
     REQUIRE(f.channels.run(100).reason==Stop::signal&&f.spu.gpr[3]==(Q{5,0,0,0}));
 }
 void malformed_capture(){
-    for(const std::string& text:std::array<std::string,8>{"%n","%s","%02x","%08X","%d",std::string(16,'x')+"%","x\t","x\x01"}){
+    for(const std::string& text:std::array<std::string,8>{"%n","%s","%02x","%08X","%+d",std::string(16,'x')+"%","x\t","x\x01"}){
         Fixture f;f.prepare(text);f.at_capture();auto before=Snapshot(f);
         REQUIRE(f.host.capture_arguments()==S::unsupported_format);before.same(f);
     }
@@ -322,7 +322,74 @@ void drainable_sink(SpuPrintfSinkProfile profile,unsigned cap){
     REQUIRE(flat.flat_bytes_equal(identical));identical.write(63,1,1);
     REQUIRE(!flat.flat_bytes_equal(identical));
 }
+void bare_decimal_077(){
+    const auto signed_text=[](U x){return std::to_string(x>=0x80000000u?static_cast<std::int64_t>(x)-4294967296ll:static_cast<std::int64_t>(x));};
+    auto emit=[](Fixture& f,std::string_view text,std::string_view want){
+        const auto prior=std::string(bytes(f.host));
+        f.prepare(text);f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+        REQUIRE(f.channels.host_set_class2_mailbox_mask(true));
+        REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.accept_event()==S::accepted&&bytes(f.host)==prior);
+        REQUIRE(f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.dispatch_event()==S::dispatched&&bytes(f.host)==prior+std::string(want));
+        REQUIRE(f.channels.run(100).reason==Stop::signal&&f.spu.gpr[3]==(Q{static_cast<U>(want.size()),0,0,0}));
+    };
+    Fixture f(4,{0xabc,0x765,1},SpuPrintfSinkProfile::extended_64k);
+    // Each call consumes all fifteen independent guest slots, uses the
+    // actual event protocol and returns the exact produced byte count.
+    std::string format;for(unsigned slot=0;slot<15;++slot)format+=(slot?" %d":"%d");format+='\n';
+    constexpr U edge[]={0,1,7,9,10,99,100,999,1000,0x7fffffffu,0x80000000u,0x80000001u,0xffffffffu,0xfffffffeu,0xfffffff6u};
+    U rng=0x77de5678u;
+    for(unsigned n=0;n<128;++n){
+        const auto prior=std::string(bytes(f.host));std::string want;
+        f.prepare(format);
+        for(unsigned slot=0;slot<15;++slot){
+            rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+            const U raw=n==0?edge[slot]:rng;
+            f.spu.gpr[5+slot]={raw,~raw,raw^0xdeadbeefu,raw+7};
+            if(slot)want+=' ';
+            want+=signed_text(raw);
+        }
+        want+='\n';f.at_capture();REQUIRE(f.host.capture_arguments()==S::captured);
+        REQUIRE(f.channels.host_set_class2_mailbox_mask(true)&&f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.accept_event()==S::accepted&&bytes(f.host)==prior&&f.channels.run(100).reason==Stop::channel_wait);
+        REQUIRE(f.host.dispatch_event()==S::dispatched&&bytes(f.host)==prior+want&&f.channels.run(100).reason==Stop::signal);
+        REQUIRE(f.spu.gpr[3]==(Q{static_cast<U>(want.size()),0,0,0}));
+    }
+    emit(f,"%d %02d %08x %d %% %d\n","7 -5 00001234 -1 % -2147483648\n");
+    // One-byte miss and exact fill exercise signed minimum length at cap.
+    for(bool full:{false,true}){
+        Fixture cap;const std::string block(255,'z');
+        for(unsigned j=0;j<32;++j)emit(cap,block,block);
+        const std::string tail(full?21u:22u,'x');emit(cap,tail,tail);
+        constexpr std::string_view min_text="-2147483648";
+        cap.prepare("%d");cap.spu.gpr[5][0]=0x80000000u;cap.at_capture();
+        if(full){
+            REQUIRE(cap.host.capture_arguments()==S::captured&&cap.channels.host_set_class2_mailbox_mask(true));
+            REQUIRE(cap.channels.run(100).reason==Stop::channel_wait&&cap.host.accept_event()==S::accepted);
+            REQUIRE(cap.channels.run(100).reason==Stop::channel_wait&&cap.host.dispatch_event()==S::dispatched);
+            REQUIRE(cap.channels.run(100).reason==Stop::signal&&cap.spu.gpr[3][0]==min_text.size());
+            REQUIRE(cap.host.output().size()==8192&&bytes(cap.host).ends_with(min_text));
+            cap.prepare("%d");cap.at_capture();
+        }
+        auto before=Snapshot(cap);REQUIRE(cap.host.capture_arguments()==S::no_capacity);before.same(cap);
+        REQUIRE(cap.channels.run(1).reason==Stop::channel_wait&&cap.host.capture_arguments()==S::no_capacity);before.same(cap);
+    }
+    for(const std::string& bad:std::array<std::string,9>{"%d%n","%d%s","%+d","% d","%1d","%ld","%d%","%i",std::string(format)+"%d"}){
+        Fixture bad_fixture;bad_fixture.prepare(bad);bad_fixture.at_capture();auto before=Snapshot(bad_fixture);
+        REQUIRE(bad_fixture.host.capture_arguments()==S::unsupported_format);before.same(bad_fixture);
+    }
+    Fixture unowned(4,{0,0x765,1});unowned.prepare("%d");unowned.at_capture();auto before=Snapshot(unowned);
+    REQUIRE(unowned.host.capture_arguments()==S::bad_attachment);before.same(unowned);
+    Fixture mutated;mutated.prepare("%d");mutated.at_capture();mutated.at_accept();mutated.at_dispatch();
+    mutated.spu.local.write(base+16,4,0xffffffffu);auto changed=Snapshot(mutated);
+    REQUIRE(mutated.host.dispatch_event()==S::record_changed);changed.same(mutated);
+}
 int main(int argc,char** argv)try{
+    if(argc==2&&std::string_view(argv[1])=="--bare-decimal-077"){
+        bare_decimal_077();
+        std::cout<<"SPU bare decimal: 1920 signed int32 slots, exact mixed conversions and actual return counts, atomic capacity/format/ownership/record refusals\n";return 0;
+    }
     if(argc==2&&std::string_view(argv[1])=="--extended-sink"){
         bounded_sink_capacity(SpuPrintfSinkProfile::extended_64k,65536);
         std::cout<<"SPU owned extended sink: exact 65536/65536 bytes, atomic refusals before/at cap, default8192 unchanged\n";

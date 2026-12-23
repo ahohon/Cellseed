@@ -1,3 +1,5 @@
+> Historical release instructions: use the matching source at [the archived revision](https://github.com/ahohon/Cellseed/blob/998ccc111bb354f6a1c232143274273cf24ac66e/docs/BUILD-059.md). Current release entrypoints are in BUILD-060.md.
+
 # Cellseed 0.59: build and release QA
 
 Cellseed is a partial, independent PS3 emulator prototype, not a game-capable release. Python 3.9+ and a C++20 compiler are required for native builds. Windows x64 cross-builds use an installed Zig 0.14.1 compiler. The scripts do not install tools, download game data, or invoke external ELF files.

@@ -125,3 +125,29 @@ test-agreement-mad-prefix-vulkan: $(BUILD)/frc-raw-vulkan
 	python3 -B test_agreement_mad_prefix.py --vulkan "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
 test: test-agreement-mad-prefix
 test-vulkan: test-agreement-mad-prefix-vulkan
+
+.PHONY: test-tainted-mul-prefix
+test-tainted-mul-prefix:
+	python3 -B test_tainted_mul_prefix.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-tainted-mul-prefix
+
+.PHONY: test-natural-half-mul
+test-natural-half-mul:
+	python3 -B test_natural_half_mul.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-natural-half-mul
+
+.PHONY: test-natural-tainted-add test-natural-tainted-add-vulkan
+test-natural-tainted-add:
+	python3 -B test_natural_tainted_add.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-natural-tainted-add-vulkan: $(BUILD)/frc-raw-vulkan
+	python3 -B test_natural_tainted_add.py --vulkan "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-natural-tainted-add
+test-vulkan: test-natural-tainted-add-vulkan
+
+.PHONY: test-natural-ninth-mad-audit test-natural-ninth-mad-audit-vulkan
+test-natural-ninth-mad-audit:
+	python3 -B test_natural_ninth_mad_audit.py $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test-natural-ninth-mad-audit-vulkan: $(BUILD)/frc-raw-vulkan
+	python3 -B test_natural_ninth_mad_audit.py --vulkan "$(abspath $(BUILD)/frc-raw-vulkan)" "$(GLSLANG)" "$(SPIRV_VAL)" $(if $(STATIC4_ELF),--elf "$(STATIC4_ELF)")
+test: test-natural-ninth-mad-audit
+test-vulkan: test-natural-ninth-mad-audit-vulkan

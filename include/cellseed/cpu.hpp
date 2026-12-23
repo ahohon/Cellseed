@@ -59,6 +59,10 @@ class Memory {
     // One explicit mmapper physical object, charged to the same user
     // quota but deliberately without any guest virtual mapping.
     std::vector<std::uint8_t> mmapper_object_backing_;
+    bool mmapper_mapped_=false;
+    [[nodiscard]] bool covers_mmapper(std::uint64_t a,std::uint64_t n) const noexcept {
+        return mmapper_mapped_ && covers_region(mmapper_object_backing_,mmapper_map_base,a,n);
+    }
     std::array<std::vector<std::uint8_t>,10> worker_stack_,worker_tls_;
     std::size_t worker_slot_limit_=2;
     [[nodiscard]] bool covers_worker(std::uint64_t,std::uint64_t) const noexcept;
@@ -163,6 +167,12 @@ public:
     static constexpr std::uint32_t initial_tls_system=0x30u,initial_tls_tp=initial_tls_data+0x7000u;
     [[nodiscard]] bool prepare_sparse_initial_tls(std::uint32_t va,std::uint32_t filesz,std::uint32_t memsz) noexcept;
     [[nodiscard]] bool sparse_initial_tls_active() const noexcept {return sparse_initial_tls_active_;}
+    // Ownership inspection only: does not grant generic HLE output/span access.
+    [[nodiscard]] bool owned_initial_tls_range(std::uint64_t a,std::uint64_t n) const noexcept {
+        if(!sparse_initial_tls_active_ || !sparse_tls_template_ || !n || a<initial_tls_data)return false;
+        const auto off=a-initial_tls_data;const auto size=sparse_tls_template_->memsz;
+        return off<size && n<=size-off;
+    }
     [[nodiscard]] bool install_sparse_image(std::vector<SparseImageRegion>&&) noexcept;
     [[nodiscard]] bool has_sparse_image() const noexcept {return !sparse_image_.empty();}
     [[nodiscard]] bool covers_sparse_image(std::uint64_t a,std::uint64_t n) const noexcept {
@@ -192,7 +202,9 @@ public:
     // Terminate this process' virtual allocations; the static image is kept for diagnostics.
     void close_user_pages() noexcept;
     [[nodiscard]] UserMemorySize user_memory_size() const noexcept;
-    static constexpr std::uint32_t mmapper_object_bytes=0x100000u;
+    static constexpr std::uint32_t mmapper_object_bytes=0x100000u,mmapper_map_base=0x20000000u;
+    [[nodiscard]] bool map_mmapper_object(std::uint64_t base) noexcept;
+    [[nodiscard]] bool mmapper_mapped() const noexcept {return mmapper_mapped_;}
     [[nodiscard]] bool allocate_mmapper_object(std::uint64_t size) noexcept;
     void close_mmapper_object() noexcept;
     [[nodiscard]] std::size_t mmapper_backing_size() const noexcept {return mmapper_object_backing_.size();}

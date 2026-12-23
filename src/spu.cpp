@@ -125,12 +125,32 @@ Result Spu::step_with_channels(MfcChannels* channels) {
         case 0x0c: // sfi: immediate minus RA in each unsigned word (modulo 2^32)
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = i10 - gpr[ra][i];
             break;
+        case 0x0d: { // sfhi: signed-I10 minus each halfword in RA, modulo 2^16 (ISA 1.2 p.63)
+            Quad out{};
+            const auto imm=i10&0xffffu;
+            for(unsigned i=0;i<4;++i){
+                const auto a=gpr[ra][i];
+                out[i]=((imm-(a>>16))<<16)|((imm-a)&0xffffu);
+            }
+            gpr[rt]=out;
+            break;
+        }
         case 0x14: // andi with sign-extended 10-bit immediate
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] & i10;
             break;
         case 0x1c: // ai
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] + i10;
             break;
+        case 0x1d: { // ahi: eight independent signed-I10 halfword sums, modulo 2^16 (ISA 1.2 p.59)
+            Quad out{};
+            const auto imm=i10&0xffffu;
+            for(unsigned i=0;i<4;++i){
+                const auto a=gpr[ra][i];
+                out[i]=(((a>>16)+imm)<<16)|((a+imm)&0xffffu);
+            }
+            gpr[rt]=out;
+            break;
+        }
         case 0x24: transfer(gpr[ra][0] + (i10 << 4), true); break;
         case 0x34: transfer(gpr[ra][0] + (i10 << 4), false); break;
         case 0x4c: // cgti: compare signed 32-bit words by biasing both sign bits
@@ -390,6 +410,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 Quad out{};
                 for (unsigned i=0;i<4;++i)
                     out[i]=mpy_signed(gpr[ra][i]>>16,gpr[rb][i]>>16)+gpr[rt][i];
+                gpr[rt]=out;
+                break;
+            }
+            case 0x34e: { // mpyhhau: unsigned high-halfword product plus old RT, modulo 2^32 (ISA 1.2 p.82)
+                Quad out{};
+                for (unsigned i=0;i<4;++i)
+                    out[i]=(gpr[ra][i]>>16)*(gpr[rb][i]>>16)+gpr[rt][i];
                 gpr[rt]=out;
                 break;
             }

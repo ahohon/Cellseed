@@ -1,4 +1,4 @@
-> Historical release instructions: use the matching source at [the archived revision](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-058.md). Current release entrypoints are in BUILD-059.md.
+> Historical release instructions: use the matching source at [the archived revision](https://github.com/ahohon/Cellseed/blob/0dd6ccad00ac8f0fb294496f7ba1dba4a254ddbb/docs/BUILD-058.md). Current release entrypoints are in BUILD-060.md.
 
 # Cellseed 0.58: build and release QA
 

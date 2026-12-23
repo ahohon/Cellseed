@@ -269,6 +269,33 @@ void elf_validation_does_not_mutate_memory() {
     expect_bad(96, 8, u64_max); // filesz
     expect_bad(112, 8, 12); // non-power-of-two alignment
 }
+// Magic recognition alone cannot grant access to data or change guest state.
+void elf_format_refusals() {
+    Memory mem(4096);
+    mem.write(0x400,8,u64_max);
+    mem.set_image_writable({{0x300,8}});
+    const auto elf=sample_elf();
+    const std::array<std::uint8_t,4> sce_magic{'S','C','E',0};
+    auto wrapped=std::vector<std::uint8_t>(sce_magic.begin(),sce_magic.end());
+    wrapped.insert(wrapped.end(),elf.begin(),elf.end());
+    const auto reject=[&](std::span<const std::uint8_t> data,const char* why) {
+        const auto result=load_elf(data,mem);
+        EXPECT(!result && result.error==why && result.entry==0);
+        EXPECT(mem.read(0x400,8)==u64_max && mem.valid_output(0x300,8));
+    };
+    for(std::size_t n=0;n<4;++n) {
+        reject(std::span(elf).first(n),"truncated executable format signature; guest not started");
+        reject(std::span(sce_magic).first(n),"truncated executable format signature; guest not started");
+    }
+    for(std::size_t n=4;n<64;++n) {
+        reject(std::span(elf).first(n),"incomplete or unsupported ELF64 header; guest not started");
+        reject(std::span(wrapped).first(n),"SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started");
+    }
+    // Even an owned valid ELF immediately after the SCE magic is not loaded.
+    reject(wrapped,"SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started");
+    wrapped[0]=0;
+    reject(wrapped,"unrecognized executable signature; expected a plaintext ELF file; guest not started");
+}
 // Generated entirely here; no upstream ELF bytes are used in release tests.
 void elf_cell_lv2_empty_loads() {
     auto good = sample_elf();
@@ -349,6 +376,7 @@ int main() {
         Case{"SPU/branch lane and PC wrap", spu_pc_branches},
         Case{"ELF/PT_LOAD and BSS", elf_load_and_bss},
         Case{"ELF/invalid range no mutation", elf_validation_does_not_mutate_memory},
+        Case{"ELF/format refusal no mutation", elf_format_refusals},
         Case{"ELF/CELL_LV2 empty headers vs real TLS", elf_cell_lv2_empty_loads},
         Case{"ELF/overlap and ELFv1 entry", elf_overlap_and_v1_descriptor},
     };

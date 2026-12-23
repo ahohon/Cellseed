@@ -17,16 +17,34 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
         const auto accessible=m.data_prefix(src,path_limit,false);
         const auto n=m.nul_within(src,accessible);
         if(!n)return accessible==path_limit ? Stop::model_limit : ret(fault);
-        if(*n!=path.size())return Stop::model_limit;
-        for(std::size_t i=0;i<path.size();++i)
-            if(m.read(src+i,1)!=static_cast<unsigned char>(path[i]))return Stop::model_limit;
-        // Exact observed flags WRONLY | CREAT | TRUNC, ordinary mode 0666, no extended args.
-        if(flags!=0x241 || mode!=0666 || p.gpr[7] || p.gpr[8])return Stop::model_limit;
+        const auto expected=path();
+        if(*n!=expected.size())return Stop::model_limit;
+        for(std::size_t i=0;i<expected.size();++i)
+            if(m.read(src+i,1)!=static_cast<unsigned char>(expected[i]))return Stop::model_limit;
+        // Only the two separately selected exact observed profiles.
+        const bool append=profile_==Profile::rsxtimestamp_append;
+        if(flags!=(append?0x441u:0x241u) || mode!=(append?0644u:0666u) || p.gpr[7] || p.gpr[8])return Stop::model_limit;
+        if(append && (dst<m.main_stack_begin() || dst>Memory::stack_end-4))return Stop::model_limit;
         if(!m.valid_output(dst,4))return ret(fault);
         if(live_)return Stop::model_limit; // not a fabricated OS fd exhaustion error
         // New or reopened regular file. Old bytes past the new EOF are inaccessible.
         m.write(dst,4,3);
-        size_=0;exists_=true;live_=true;++opens_;return ret(0);
+        if(!append)size_=0;
+        if(!exists_)mode_=static_cast<uint32_t>(mode);
+        exists_=true;live_=true;++opens_;return ret(0);
+    }
+    if(number==834){
+        if(!virtual_chmod_)return Stop::unhandled_syscall;
+        if(!exists_ || !live_ || p.gpr[4]!=0644)return Stop::model_limit;
+        const auto src=p.gpr[3],accessible=m.data_prefix(src,256,false);
+        const auto n=m.nul_within(src,accessible);
+        if(!n)return accessible==256 ? Stop::model_limit : ret(fault);
+        const auto expected=path();
+        if(*n!=expected.size())return Stop::model_limit;
+        for(std::size_t i=0;i<expected.size();++i)
+            if(m.read(src+i,1)!=static_cast<unsigned char>(expected[i]))return Stop::model_limit;
+        // Exact already-created process-private file metadata only.
+        mode_=0644;++chmods_;return ret(0);
     }
     if(number==803){
         const auto fd=p.gpr[3],src=p.gpr[4],n=p.gpr[5],dst=p.gpr[6];
@@ -51,7 +69,7 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
 }
 void RamOutput::print_capture(std::ostream& out, bool include_data) const {
     // Deliberately separate from guest TTY; no guest byte is a host control character.
-    out<<"lv2.ramfs.path=/app_home/output.txt exists="<<exists_<<" open="<<live_
+    out<<"lv2.ramfs.path="<<path()<<" exists="<<exists_<<" open="<<live_
        <<" bytes="<<size_<<" opens="<<opens_<<" writes="<<writes_<<" closes="<<closes_<<'\n';
     if(exists_ && include_data){
         constexpr char hex[]="0123456789abcdef";

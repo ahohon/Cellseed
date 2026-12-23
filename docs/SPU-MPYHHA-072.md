@@ -44,3 +44,7 @@ make test-spu-mpyhha-072
 make build/inspect_public_spu_mpyhha_072
 python3 -B tools/verify_public_spu_mpyhha_072.py     build/inspect_public_spu_mpyhha_072 alu /path/to/ALU.elf     /path/to/modern.expected /path/to/historical.expected
 ```
+
+Since 0.75 implements MPYHHAU, the adjacent atomic refusal witness uses
+unimplemented 0x34f instead of the newly supported 0x34e. All original
+signed multiply-accumulate test vectors remain intact.

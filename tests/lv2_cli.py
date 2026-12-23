@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from make_fixture import elf_image
+from make_cell_thread_fixture import image as cell_thread_image
 
 
 class Lv2CliTests(unittest.TestCase):
@@ -49,6 +50,44 @@ class Lv2CliTests(unittest.TestCase):
                 else:
                     self.assertEqual((result.returncode,result.stdout,result.stderr),(0,
                         "stop=guest-exit pc=0x1010 opcode=0x44000002 retired=5\nlv2.exit_status=0\n",""))
+
+    def test_format_diagnostics_on_launch_routes(self):
+        # All input bytes come from owned fixtures; names are deliberately
+        # misleading, since the loader must classify content rather than suffix.
+        owned_elf = cell_thread_image()
+        cases = (
+            (b"", "input size outside allowed range"),
+            (b"S", "truncated executable format signature; guest not started"),
+            (b"\x7fEL", "truncated executable format signature; guest not started"),
+            (b"SCE\0", "SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started"),
+            (b"SCE\0" + owned_elf, "SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started"),
+            (b"SCE!" + owned_elf, "unrecognized executable signature; expected a plaintext ELF file; guest not started"),
+            (owned_elf[:63], "incomplete or unsupported ELF64 header; guest not started"),
+            (b"\0" + owned_elf, "unrecognized executable signature; expected a plaintext ELF file; guest not started"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, (data, error) in enumerate(cases):
+                sample = Path(tmp, f"owned-{i}.elf")
+                sample.write_bytes(data)
+                for mode in ("--elf", "--lv2-cell-page-ramfs-summary"):
+                    with self.subTest(case=i, mode=mode):
+                        result = subprocess.run([BIN, mode, sample, "100000"], text=True,
+                                                capture_output=True, timeout=10, check=False)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                         (1, "", error + "\n"))
+            valid = Path(tmp, "owned.bin")
+            valid.write_bytes(owned_elf)
+            result = subprocess.run([BIN, "--lv2-cell-page-ramfs-summary", valid, "100000"],
+                                    text=True, capture_output=True, timeout=10, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(result.stdout.splitlines(), [
+                "prx.imports=3 supported=1",
+                "stop=guest-exit pc=0x180bc opcode=0x44000002 retired=64",
+                "lv2.ramfs.path=/app_home/output.txt exists=0 open=0 bytes=0 opens=0 writes=0 closes=0",
+                "prx.calls=1",
+                "ppu.main_tls_initialized=1",
+                "lv2.exit_status=0",
+            ])
 
     def test_virtual_clock_read_from_elf(self):
         for mode in ("--lv2", "--lv2-v1"):

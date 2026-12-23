@@ -42,3 +42,9 @@ make test-spu-mpyhhu-074
 make build/inspect_public_spu_mpyhhu_074
 python3 -B tools/verify_public_spu_mpyhhu_074.py     build/inspect_public_spu_mpyhhu_074 alu /path/to/ALU.elf     /path/to/modern.expected /path/to/historical.expected
 ```
+
+With MPYHHAU 0.75 present, the historical 41,454 record prefix is replayed
+with an explicit caller limit at PC 0x16d98 (6,361,140 retired), preserving
+all output, settled drains, aggregate SHA and 441 actual MPYHHU witnesses.
+The 0.74 natural stop noted above is historical, not a current refusal.
+The adjacent negative encoding is now 0x34f rather than MPYHHAU.

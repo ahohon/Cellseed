@@ -112,6 +112,8 @@ def main(*, capacity=1048576, call_limit=18000, stops=STOPS, description=__doc__
         print(f'exact all {completed} records/{end} bytes against both references')
     boundary = {'cumulative-capacity':'natural hard cumulative capacity refusal',
                 'unsupported-instruction':'natural unsupported instruction refusal',
+                'unsupported-format':'natural unsupported format rejection',
+                'historical-format-bound':'explicit historical format boundary before capture',
                 'call-limit':'explicit historical caller bound'}[fields['boundary']]
     print(f'one-call unchanged; invalid bounds and negative oracle rejected; sources unchanged; experimental SFX carry compatibility; {boundary} and bounded explicit drains only')
 if __name__=='__main__':main()

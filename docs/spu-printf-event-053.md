@@ -22,3 +22,7 @@ Only ASCII printable literals/LF, %% and exact %02d/%08x preferred-word conversi
 make test-spu-printf-event-053 build/inspect_public_spu_printf_event_053
 
 The public originals and references must be separately obtained at ps3autotests revision [b5cff063354cbfaa8027621f39561e4a2a1543dc](https://github.com/RPCS3/ps3autotests/tree/b5cff063354cbfaa8027621f39561e4a2a1543dc). The verifier authenticates both input ELF and public expected text by SHA-256, executes the observer on the unchanged ELF only, and independently compares the first line. No reference content goes to the guest or formatter. ALU: 189 retired, PC 0x16d98; FPU: 280 retired, PC 0x41d8; actual second RDCH produces 59 in both, exact 59/59 bytes against the first reference line. Full register/LS/RAM and flag checks; negative oracle. No full guest diagnostic, PPE runtime, or gameplay claim. Provider-free CLI unchanged, legacy note policy still independently opt-in.
+
+Version 0.77 adds only exact bare `%d` signed preferred-word conversion to
+this bounded grammar. Original `%02d`, `%08x`, `%%`, ownership, stages,
+argument and format limits, and fixed capacity remain unchanged.

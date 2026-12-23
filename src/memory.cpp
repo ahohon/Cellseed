@@ -334,7 +334,17 @@ bool Memory::allocate_mmapper_object(std::uint64_t size) noexcept {
     }catch(const std::bad_alloc&){return false;}
     return true;
 }
-void Memory::close_mmapper_object() noexcept {std::vector<std::uint8_t>().swap(mmapper_object_backing_);}
+bool Memory::map_mmapper_object(std::uint64_t base) noexcept {
+    if(mmapper_mapped_ || base!=mmapper_map_base || !sparse_initial_tls_active_ ||
+       mmapper_object_backing_.size()!=mmapper_object_bytes || covers(base,1) ||
+       covers(base+mmapper_object_bytes-1,1))return false;
+    mmapper_mapped_=true; // no allocation, same physically charged backing
+    return true;
+}
+void Memory::close_mmapper_object() noexcept {
+    mmapper_mapped_=false;
+    std::vector<std::uint8_t>().swap(mmapper_object_backing_);
+}
 bool Memory::mmapper_backing_zeroed() const noexcept {
     return mmapper_object_backing_.size()==mmapper_object_bytes &&
         std::all_of(mmapper_object_backing_.begin(),mmapper_object_backing_.end(),[](auto b){return b==0;});
@@ -390,6 +400,7 @@ bool Memory::free_pages(std::uint64_t start) noexcept {
 }
 const std::uint8_t* Memory::data_at(std::uint64_t a) const noexcept {
     if(a<bytes_.size()) return bytes_.data()+static_cast<std::size_t>(a);
+    if(covers_mmapper(a,1))return mmapper_object_backing_.data()+static_cast<std::size_t>(a-mmapper_map_base);
     if(const auto* sparse=sparse_region(a,1))return sparse->bytes.data()+static_cast<std::size_t>(a-sparse->begin);
     for(std::size_t i=0;i<worker_slots;++i){
         if(covers_region(worker_stack_[i],worker_stack_at(i),a,1))return worker_stack_[i].data()+static_cast<std::size_t>(a-worker_stack_at(i));
@@ -407,7 +418,7 @@ std::uint8_t* Memory::data_at(std::uint64_t a) noexcept {
 bool Memory::covers(std::uint64_t address, std::uint64_t count) const {
     return (address>=minimum_data_address_ && address<=bytes_.size() && count<=bytes_.size()-address) ||
            (address>=minimum_data_address_ && sparse_region(address,count)) ||
-           covers_heap(address,count) || covers_stack(address,count) || covers_worker(address,count) ||
+           covers_mmapper(address,count) || covers_heap(address,count) || covers_stack(address,count) || covers_worker(address,count) ||
            covers_region(rsx_context_,rsx_context_base,address,count) ||
            covers_region(rsx_device_,rsx_device_base,address,count) ||
            covers_region(rsx_local_,rsx_local_base,address,count);
@@ -456,6 +467,7 @@ bool Memory::copy_from(std::uint64_t dst, const Memory& source,
         // merely because the guest address is now backed.
         if((destination_sparse && !destination_sparse->writable) ||
            (&source!=this && (destination_sparse || source_sparse ||
+             covers_mmapper(dst,count) || source.covers_mmapper(src,count) ||
              initial_tls_intersects(dst,count) || source.initial_tls_intersects(src,count))))return false;
         std::memmove(data_at(dst),
                      source.data_at(src),

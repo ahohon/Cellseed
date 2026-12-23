@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 # Release QA is explicit and independent of the full developer test discovery.
-QA_CORE_TESTS = ("ram_output_tests", "rsx_resources_tests", "rsx_idle_context_tests", "spu_mul_ops", "spu_single_ops", "ppu_integer_tests", "ppu_fp_vmx_tests", "ppu_vmx_025_tests", "spu_fused_ops", "rsx_mapped_fifo_tests", "ppu_fpu_027_tests", "spu_convert_ops", "virtual_video_tests", "ppu_sqrt_030_tests", "ppu_vmx_madd_031_tests", "lv2_large_tty_tests", "sysutil_pending_tests", "flip_append_tests", "ppu_vmx_fp_032_tests", "raster_state_tests", "ppu_vmx_est_033_tests", "transform_state_tests", "shader_parameters_tests", "ppu_vmx_format_036_tests", "vertex_arrays_tests", "lv2_event_flags_tests", "ppu_vmx_fused_038_tests", "fragment_binding_tests", "surface_state_tests", "clear_state_tests", "primitive_state_tests", "lv2_event_immediate_tests", "ppu_vmx_layout_042_tests", "lv2_event_timed_tests", "point_bridge_tests", "ppu_vmx_cmp_043_tests", "lv2_event_cancel_tests", "ppu_vmx_align_044_tests", "spu_controls_045_tests", "ppu_worker_memory_tests", "lv2_thread_pair_tests", "spu_elf_tests", "spu_longjmp_ops", "lv2_pair_flags_tests", "spu_halfword_link_047", "lv2_pair_mutex_tests", "spu_dfm_048_driver", "spu_inbound_mailbox_049", "spu_frds_049_driver", "lv2_nested_thread_tests", "lv2_sibling_thread_tests", "spu_outbound_mailbox_050", "lv2_third_sibling_tests", "spu_dsync_051", "lv2_fourth_sibling_tests", "spu_fesd_052_driver", "spu_interrupt_mailbox_052", "lv2_fifth_sibling_tests", "ppu_stwx_055", "spu_printf_event_053", "lv2_thread_exit_wrap_tests", "lv2_zombie_master_tests", "spu_fesd_nan_056_driver", "spu_fesd_snan_057_driver", "large_user_arena_tests", "gcm_debug_output_tests", "lv2_detached_reuse_tests", "lv2_detached_pair_tests", "lv2_detached_trio_tests", "spu_addx_059", "spu_addx_carry_060", "gcm_tiled_pitch_tests", "lv2_detached_quartet_tests", "spu_fesd_negative_qnan_061_driver", "spu_fesd_negative_canonical_062_driver", "gcm_tile_info_tests", "gcm_bind_tile_tests", "lv2_joinable_wave_tests", "lv2_multi_mutex_tests", "spu_fesd_negative_snan_063_driver", "gcm_depth_tile_metadata_tests", "gcm_flip_handler_tests", "lv2_semaphore_tests", "lv2_semaphore_reuse_tests", "lv2_semaphore_detached_tests", "spu_sfh_066", "spu_sfx_067", "spu_sfx_carry_068", "lv2_semaphore_detached_pair_tests", "lv2_semaphore_detached_trio_tests", "spu_mpys_070", "spu_mpyhh_071", "sparse_image_tests", "mmapper_reservation_tests", "lv2_semaphore_poster_joinable_tests", "lv2_semaphore_poster_second_tests", "spu_mpyhha_072", "spu_mpyhhu_074")
+QA_CORE_TESTS = ("ram_output_tests", "rsx_resources_tests", "rsx_idle_context_tests", "spu_mul_ops", "spu_single_ops", "ppu_integer_tests", "ppu_fp_vmx_tests", "ppu_vmx_025_tests", "spu_fused_ops", "rsx_mapped_fifo_tests", "ppu_fpu_027_tests", "spu_convert_ops", "virtual_video_tests", "ppu_sqrt_030_tests", "ppu_vmx_madd_031_tests", "lv2_large_tty_tests", "sysutil_pending_tests", "flip_append_tests", "ppu_vmx_fp_032_tests", "raster_state_tests", "ppu_vmx_est_033_tests", "transform_state_tests", "shader_parameters_tests", "ppu_vmx_format_036_tests", "vertex_arrays_tests", "lv2_event_flags_tests", "ppu_vmx_fused_038_tests", "fragment_binding_tests", "surface_state_tests", "clear_state_tests", "primitive_state_tests", "lv2_event_immediate_tests", "ppu_vmx_layout_042_tests", "lv2_event_timed_tests", "point_bridge_tests", "ppu_vmx_cmp_043_tests", "lv2_event_cancel_tests", "ppu_vmx_align_044_tests", "spu_controls_045_tests", "ppu_worker_memory_tests", "lv2_thread_pair_tests", "spu_elf_tests", "spu_longjmp_ops", "lv2_pair_flags_tests", "spu_halfword_link_047", "lv2_pair_mutex_tests", "spu_dfm_048_driver", "spu_inbound_mailbox_049", "spu_frds_049_driver", "lv2_nested_thread_tests", "lv2_sibling_thread_tests", "spu_outbound_mailbox_050", "lv2_third_sibling_tests", "spu_dsync_051", "lv2_fourth_sibling_tests", "spu_fesd_052_driver", "spu_interrupt_mailbox_052", "lv2_fifth_sibling_tests", "ppu_stwx_055", "spu_printf_event_053", "lv2_thread_exit_wrap_tests", "lv2_zombie_master_tests", "spu_fesd_nan_056_driver", "spu_fesd_snan_057_driver", "large_user_arena_tests", "gcm_debug_output_tests", "lv2_detached_reuse_tests", "lv2_detached_pair_tests", "lv2_detached_trio_tests", "spu_addx_059", "spu_addx_carry_060", "gcm_tiled_pitch_tests", "lv2_detached_quartet_tests", "spu_fesd_negative_qnan_061_driver", "spu_fesd_negative_canonical_062_driver", "gcm_tile_info_tests", "gcm_bind_tile_tests", "lv2_joinable_wave_tests", "lv2_multi_mutex_tests", "spu_fesd_negative_snan_063_driver", "gcm_depth_tile_metadata_tests", "gcm_flip_handler_tests", "lv2_semaphore_tests", "lv2_semaphore_reuse_tests", "lv2_semaphore_detached_tests", "spu_sfh_066", "spu_sfx_067", "spu_sfx_carry_068", "lv2_semaphore_detached_pair_tests", "lv2_semaphore_detached_trio_tests", "spu_mpys_070", "spu_mpyhh_071", "sparse_image_tests", "mmapper_reservation_tests", "lv2_semaphore_poster_joinable_tests", "lv2_semaphore_poster_second_tests", "spu_mpyhha_072", "spu_mpyhhu_074", "spu_mpyhhau_075", "spu_ahi_076", "spu_sfhi_078", "ppu_mcrf_tests", "rsxtimestamp_ramfs_tests", "rsxtimestamp_chmod_tests", "lv2_semaphore_detached_final_tests")
 QA_RENDER_TESTS = ("owned_point_renderer_tests", "rsx_points_cpu_tests", "headless_flip_tests", "texture_reference_cpu_tests", "static_pair_cpu_reference")
 QA_MENU_TESTS = ("homebrew_test", "model_test")
 QA_OBSERVERS = (("gcm_first_segment_observer", "tests/optional/gcm_first_segment_observer.cpp"), ("inspect_ppu_thread_pair", "tools/inspect_ppu_thread_pair.cpp"), ("inspect_ppu_thread_tls", "tools/inspect_ppu_thread_tls.cpp"))
@@ -642,6 +642,35 @@ QA_FIXTURES = (
     ('make_lv2_semaphore_poster_second_fixture.py', 'lv2-semaphore-poster-second-second-bad-join-output.elf', ('--mode', 'second-bad-join-output')),
     ('make_lv2_semaphore_poster_second_fixture.py', 'lv2-semaphore-poster-second-second-wrong-join.elf', ('--mode', 'second-wrong-join')),
     ('make_lv2_semaphore_poster_second_fixture.py', 'lv2-semaphore-poster-second-second-deadlock.elf', ('--mode', 'second-deadlock')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-normal.elf', ('--mode', 'normal')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-overflow.elf', ('--mode', 'overflow')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-actual-boundary.elf', ('--mode', 'actual-boundary')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-capacity-live.elf', ('--mode', 'capacity-live')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-capacity-reaped.elf', ('--mode', 'capacity-reaped')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-before-second-join.elf', ('--mode', 'before-second-join')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-before-second-reap.elf', ('--mode', 'before-second-reap')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-wrong-time.elf', ('--mode', 'wrong-time')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-extra-sleep.elf', ('--mode', 'extra-sleep')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-wrong-arg.elf', ('--mode', 'wrong-arg')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-wrong-flags.elf', ('--mode', 'wrong-flags')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-bad-output.elf', ('--mode', 'bad-output')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-stale-first-join.elf', ('--mode', 'stale-first-join')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-stale-poster-join.elf', ('--mode', 'stale-poster-join')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-new-detached-join.elf', ('--mode', 'new-detached-join')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-raw-exit.elf', ('--mode', 'raw-exit')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-invalid-tp.elf', ('--mode', 'invalid-tp')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-deadlock.elf', ('--mode', 'deadlock')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-main-exit-live.elf', ('--mode', 'main-exit-live')),
+    ('make_lv2_semaphore_detached_final_fixture.py', 'lv2-semaphore-detached-final-main-timeout.elf', ('--mode', 'main-timeout')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-normal.elf', ('--mode', 'normal')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-wrong-argument.elf', ('--mode', 'wrong-argument')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-wrong-descriptor.elf', ('--mode', 'wrong-descriptor')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-bad-output.elf', ('--mode', 'bad-output')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-stale-join.elf', ('--mode', 'stale-join')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-duplicate-poster.elf', ('--mode', 'duplicate-poster')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-no-waiter.elf', ('--mode', 'no-waiter')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-raw-exit.elf', ('--mode', 'raw-exit')),
+    ('make_lv2_semaphore_poster_overflow_fixture.py', 'lv2-semaphore-poster-overflow-invalid-tp.elf', ('--mode', 'invalid-tp')),
 )
 
 
@@ -649,12 +678,12 @@ QA_FIXTURES = (
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
-    parser.add_argument("--build", type=Path, default=ROOT / "build-059")
+    parser.add_argument("--build", type=Path, default=ROOT / "build-060")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--target", choices=("native", "windows-x64"), default="native",
                         help="cross-build Windows x64 with Zig; do not execute foreign binaries")
     parser.add_argument("--menu", action="store_true", help="also build the Windows menu and RSX demo")
-    parser.add_argument("--qa", action="store_true", help="build focused 0.53 QA runner, binaries and synthetic fixtures")
+    parser.add_argument("--qa", action="store_true", help="build focused 0.60 QA runner, binaries and synthetic fixtures")
     parser.add_argument("--run-qa", action="store_true", help="run the just-built native QA suite (requires --qa)")
     parser.add_argument("-j", type=int, default=4)
     args = parser.parse_args()
@@ -764,11 +793,11 @@ def main():
                 "-o", build / ("inspect_public_fifth_sibling_sync" + suffix))
             run(*compiler, *flags, "tools/inspect_public_stwx_055.cpp", *core, *link,
                 "-o", build / ("inspect_public_stwx_055" + suffix))
-            for name in ("inspect_public_spu_printf_event_053", "inspect_public_spu_printf_events_054", "inspect_public_spu_fesd_nan_056", "inspect_public_spu_fesd_snan_057", "inspect_public_spu_printf_sink_058", "inspect_public_spu_addx_059", "inspect_public_spu_addx_carry_060", "inspect_public_spu_fesd_negative_qnan_061", "inspect_public_spu_fesd_negative_canonical_062", "inspect_public_spu_fesd_negative_snan_063", "inspect_public_spu_printf_sink_064", "inspect_public_spu_printf_drain_065", "inspect_public_spu_sfh_066", "inspect_public_spu_sfx_067", "inspect_public_spu_sfx_068", "inspect_public_spu_printf_drain_069", "inspect_public_spu_mpys_070", "inspect_public_spu_mpyhh_071", "inspect_public_spu_mpyhha_072", "inspect_public_spu_printf_drain_073", "inspect_public_spu_mpyhhu_074"):
+            for name in ("inspect_public_spu_printf_event_053", "inspect_public_spu_printf_events_054", "inspect_public_spu_fesd_nan_056", "inspect_public_spu_fesd_snan_057", "inspect_public_spu_printf_sink_058", "inspect_public_spu_addx_059", "inspect_public_spu_addx_carry_060", "inspect_public_spu_fesd_negative_qnan_061", "inspect_public_spu_fesd_negative_canonical_062", "inspect_public_spu_fesd_negative_snan_063", "inspect_public_spu_printf_sink_064", "inspect_public_spu_printf_drain_065", "inspect_public_spu_sfh_066", "inspect_public_spu_sfx_067", "inspect_public_spu_sfx_068", "inspect_public_spu_printf_drain_069", "inspect_public_spu_mpys_070", "inspect_public_spu_mpyhh_071", "inspect_public_spu_mpyhha_072", "inspect_public_spu_printf_drain_073", "inspect_public_spu_mpyhhu_074", "inspect_public_spu_mpyhhau_075", "inspect_public_spu_ahi_076", "inspect_public_spu_bare_decimal_077", "inspect_public_spu_sfhi_078"):
                 run(*compiler, *flags, f"tools/{name}.cpp", *core, *event_service, *link, "-o", build / (name + suffix))
-            for name in ("inspect_public_thread_exit_wrap", "inspect_public_zombie_master", "inspect_public_detached_reuse", "inspect_public_detached_pair", "inspect_public_detached_trio", "inspect_public_detached_quartet", "inspect_public_joinable_wave", "inspect_public_multi_mutex", "inspect_public_semaphore", "inspect_public_semaphore_reuse", "inspect_public_semaphore_detached", "inspect_public_semaphore_detached_pair", "inspect_public_semaphore_detached_trio", "inspect_public_semaphore_poster_joinable", "inspect_public_semaphore_poster_second"):
+            for name in ("inspect_public_thread_exit_wrap", "inspect_public_zombie_master", "inspect_public_detached_reuse", "inspect_public_detached_pair", "inspect_public_detached_trio", "inspect_public_detached_quartet", "inspect_public_joinable_wave", "inspect_public_multi_mutex", "inspect_public_semaphore", "inspect_public_semaphore_reuse", "inspect_public_semaphore_detached", "inspect_public_semaphore_detached_pair", "inspect_public_semaphore_detached_trio", "inspect_public_semaphore_poster_joinable", "inspect_public_semaphore_poster_second", "inspect_public_semaphore_detached_final", "inspect_public_semaphore_poster_overflow"):
                 run(*compiler, *flags, f"tools/{name}.cpp", *core, *link, "-o", build / (name + suffix))
-            for name in ("static1_guest_trace", "static1_process_params", "static1_live_fifo_validation", "psl1ght_sparse_public", "psl1ght_spinlock_init", "psl1ght_mmapper_reserve", "psl1ght_spinlock_lock", "psl1ght_spinlock_unlock", "psl1ght_initial_tls", "psl1ght_mmapper_object"):
+            for name in ("static1_guest_trace", "static1_process_params", "static1_live_fifo_validation", "psl1ght_sparse_public", "psl1ght_spinlock_init", "psl1ght_mmapper_reserve", "psl1ght_spinlock_lock", "psl1ght_spinlock_unlock", "psl1ght_initial_tls", "psl1ght_mmapper_object", "psl1ght_mmapper_map", "psl1ght_mapped_lwmutex", "psl1ght_rsxtimestamp_ramfs", "psl1ght_rsxtimestamp_chmod", "psl1ght_mapped_lwmutex_lock", "psl1ght_initial_tls_lwmutex"):
                 run(*compiler, *flags, f"tests/optional/{name}.cpp", *core, *link, "-o", build / (name + suffix))
             # Standalone CPU texture reference, no Vulkan library or external capture.
             run(*compiler, *flags, "-Iraster-seed/include", "-Irsxseed/include", "-Irsx-draw-seed/include",
@@ -786,7 +815,7 @@ def main():
             for generator, name, extra in QA_FIXTURES:
                 run(sys.executable, "-B", "tools/" + generator, qa / name, *extra)
             runner = build / ("Cellseed-QA" + suffix)
-            run(*compiler, *flags, "tools/qa_059.cpp", *link, "-o", runner)
+            run(*compiler, *flags, "tools/qa_060.cpp", *link, "-o", runner)
             if args.run_qa:
                 run(runner)
         if not args.test:
@@ -794,7 +823,7 @@ def main():
         run(*compiler, *flags, "tools/inspect_cpu_output.cpp", *core, *link,
             "-o", build / ("inspect_cpu_output" + suffix))
         tests = sorted((ROOT / "tests").glob("*_tests.cpp"))
-        tests += [ROOT / "tests" / (name + ".cpp") for name in ("ppu_022", "spu_022", "spu_mul_ops", "spu_single_ops", "spu_fused_ops", "spu_convert_ops", "spu_longjmp_ops", "spu_halfword_link_047", "spu_inbound_mailbox_049", "spu_outbound_mailbox_050", "spu_dsync_051", "spu_interrupt_mailbox_052", "ppu_stwx_055", "spu_printf_event_053", "spu_addx_059", "spu_addx_carry_060", "spu_sfh_066", "spu_sfx_067", "spu_sfx_carry_068", "spu_mpys_070", "spu_mpyhh_071", "spu_mpyhha_072", "spu_mpyhhu_074")]
+        tests += [ROOT / "tests" / (name + ".cpp") for name in ("ppu_022", "spu_022", "spu_mul_ops", "spu_single_ops", "spu_fused_ops", "spu_convert_ops", "spu_longjmp_ops", "spu_halfword_link_047", "spu_inbound_mailbox_049", "spu_outbound_mailbox_050", "spu_dsync_051", "spu_interrupt_mailbox_052", "ppu_stwx_055", "spu_printf_event_053", "spu_addx_059", "spu_addx_carry_060", "spu_sfh_066", "spu_sfx_067", "spu_sfx_carry_068", "spu_mpys_070", "spu_mpyhh_071", "spu_mpyhha_072", "spu_mpyhhu_074", "spu_mpyhhau_075", "spu_ahi_076", "spu_sfhi_078")]
         tests += sorted((ROOT / "launcher/tests").glob("*_test.cpp"))
 
         def link_test(src):

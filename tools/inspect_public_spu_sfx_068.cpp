@@ -73,6 +73,19 @@ int main(int argc,char** argv)try{
 #if defined(CELLSEED_SPU_OBSERVER_074_MPYHHU)
     unsigned mpyhhu=0;
 #endif
+#if defined(CELLSEED_SPU_OBSERVER_075_MPYHHAU)
+    unsigned mpyhhau=0;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_076_AHI)
+    unsigned ahi=0;
+    std::string refused_format_hex;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_078_SFHI)
+    unsigned sfhi=0;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
+    unsigned bare_decimal=0,bare_negative=0,bare_positive=0,bare_zero=0;
+#endif
     std::vector<std::uint8_t> chunk(262144,0xcc);
     std::string_view boundary="call-limit";
     std::uint32_t blocked_opcode=0;
@@ -96,9 +109,59 @@ int main(int argc,char** argv)try{
         run=channels.run(100);
         require(run.reason==Stop::channel_wait&&run.retired==0&&run.pc==pc&&run.detail==28);
         unchanged();
+#if defined(CELLSEED_SPU_OBSERVER_076_HISTORICAL_FORMAT)
+        // Explicit historical observer boundary before asking the upgraded
+        // host formatter to capture the first previously refused AHI record.
+        if(completed==50715&&ahi==1){
+            constexpr std::string_view expected="ahi     ([%02d],%d) -> %08x %08x %08x %08x\n";
+            const auto fmt=ls_word(event_arg);require(fmt<=Spu::local_size-256);
+            constexpr std::string_view digits="0123456789abcdef";
+            for(unsigned j=0;j<=expected.size();++j){
+                const auto ch=spu.local.read(fmt+j,1);
+                require(ch==(j<expected.size()?static_cast<unsigned char>(expected[j]):0u));
+                if(ch){refused_format_hex+=digits[ch/16];refused_format_hex+=digits[ch%16];}
+            }
+            const auto repeated=channels.run(1);
+            require(repeated.reason==Stop::channel_wait&&!repeated.retired&&repeated.pc==pc&&repeated.detail==28);
+            unchanged();require(host.produced_bytes()==previous_produced&&host.output().size()==previous&&
+                std::equal(before_output.begin(),before_output.end(),host.output().begin())&&channels.host_peek_outbound()==event_arg&&
+                channels.outbound_count()==1&&channels.inbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event()&&
+                channels.host_class2_mailbox_state()==Class2MailboxState{true,false,false,n});
+            boundary="historical-format-bound";break;
+        }
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
+        const auto fmt=ls_word(event_arg);
+        std::string guest_format;
+        if(fmt<=Spu::local_size-256){
+            for(unsigned j=0;j<256;++j){const auto ch=spu.local.read(fmt+j,1);if(!ch)break;guest_format+=static_cast<char>(ch);}
+        }
+        const bool bare_ahi_ai=guest_format=="ahi     ([%02d],%d) -> %08x %08x %08x %08x\n"||guest_format=="ai      ([%02d],%d) -> %08x %08x %08x %08x\n"
+#if defined(CELLSEED_SPU_OBSERVER_078_SFHI)
+            ||guest_format=="sfhi    ([%02d],%d) -> %08x %08x %08x %08x\n"||guest_format=="sfi     ([%02d],%d) -> %08x %08x %08x %08x\n"
+#endif
+        ;
+        const auto raw_bare=bare_ahi_ai?ls_word(event_arg+32):0u;
+#endif
         const auto capture=host.capture_arguments();
         if(capture!=SpuPrintfEventStatus::captured){
-            require((capture==SpuPrintfEventStatus::no_capacity||capture==SpuPrintfEventStatus::no_cumulative_capacity)&&channels.host_peek_outbound()==event_arg&&channels.outbound_count()==1&&
+            bool expected_refusal=capture==SpuPrintfEventStatus::no_capacity||capture==SpuPrintfEventStatus::no_cumulative_capacity;
+#if defined(CELLSEED_SPU_OBSERVER_076_AHI) && !defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
+            if(capture==SpuPrintfEventStatus::unsupported_format){
+                // Bound read of the actual refused format; do not call host formatter or repair guest state.
+                constexpr std::string_view expected="ahi     ([%02d],%d) -> %08x %08x %08x %08x\n";
+                const auto fmt=ls_word(event_arg);
+                require(fmt<=Spu::local_size-256);
+                constexpr std::string_view digits="0123456789abcdef";
+                for(unsigned j=0;j<=expected.size();++j){
+                    const auto ch=spu.local.read(fmt+j,1);
+                    require(ch==(j<expected.size()?static_cast<unsigned char>(expected[j]):0u));
+                    if(ch){refused_format_hex+=digits[ch/16];refused_format_hex+=digits[ch%16];}
+                }
+                expected_refusal=true;
+            }
+#endif
+            require(expected_refusal&&channels.host_peek_outbound()==event_arg&&channels.outbound_count()==1&&
                 channels.inbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event()&&
                 host.output().size()==previous&&std::equal(before_output.begin(),before_output.end(),host.output().begin())&&
                 channels.host_class2_mailbox_state()==Class2MailboxState{true,false,false,n});
@@ -109,7 +172,7 @@ int main(int argc,char** argv)try{
                 channels.inbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event()&&
                 host.output().size()==previous&&std::equal(before_output.begin(),before_output.end(),host.output().begin())&&
                 channels.host_class2_mailbox_state()==Class2MailboxState{true,false,false,n});
-            unchanged();require(host.produced_bytes()==previous_produced);boundary=capture==SpuPrintfEventStatus::no_cumulative_capacity?"cumulative-capacity":"sink-capacity";break;
+            unchanged();require(host.produced_bytes()==previous_produced);boundary=capture==SpuPrintfEventStatus::no_cumulative_capacity?"cumulative-capacity":capture==SpuPrintfEventStatus::unsupported_format?"unsupported-format":"sink-capacity";break;
         }
         require(host.output().size()==previous&&host.produced_bytes()==previous_produced&&!host.pending_event()&&channels.inbound_count()==0);
         unchanged();
@@ -137,6 +200,16 @@ int main(int argc,char** argv)try{
         // Every actual test call emits one complete newline-terminated record.
         // Length is computed from its actual output, not expected text.
         require(delta.back()=='\n'&&std::count(delta.begin(),delta.end(),'\n')==1);
+#if defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
+        if(bare_ahi_ai){
+            const auto signed_value=raw_bare>=0x80000000u?static_cast<std::int64_t>(raw_bare)-4294967296ll:static_cast<std::int64_t>(raw_bare);
+            const auto decimal=std::to_string(signed_value);
+            const std::string_view row(reinterpret_cast<const char*>(delta.data()),delta.size());
+            const auto start=row.find("],"),end=row.find(") -> ");
+            require(start!=std::string_view::npos&&end!=std::string_view::npos&&end>=start+2&&row.substr(start+2,end-start-2)==decimal);
+            ++bare_decimal;if(signed_value<0)++bare_negative;else if(signed_value>0)++bare_positive;else ++bare_zero;
+        }
+#endif
         const auto count=static_cast<std::uint32_t>(delta.size());gpr[3]={count,0,0,0};
         require(run.reason==Stop::budget&&run.retired==1&&spu.pc==pc+20&&channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0);
         unchanged();
@@ -359,6 +432,79 @@ int main(int argc,char** argv)try{
                 for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
                 require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
 #endif
+#if defined(CELLSEED_SPU_OBSERVER_075_MPYHHAU)
+            }else if(alu&&(code>>21)==0x34e){
+                const auto rb=(code>>14)&127u;
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                auto expected=before_regs;
+                // Independent unsigned 64-bit multiplication after selecting
+                // high halfwords via division and adding original full RT.
+                for(unsigned lane=0;lane<4;++lane)
+                    expected[rt][lane]=static_cast<std::uint32_t>(
+                        std::uint64_t{before_regs[ra][lane]/65536u}*std::uint64_t{before_regs[rb][lane]/65536u}+before_regs[rt][lane]);
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==Stop::budget&&run.retired==1&&spu.pc==before_pc+4&&spu.gpr==expected);
+                ++mpyhhau;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_076_AHI)
+            }else if(alu&&(code>>24)==0x1d){
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                auto expected=before_regs;
+                // Independent signed, widened modular arithmetic in each halfword.
+                const auto raw=static_cast<int>((code/16384u)%1024u);
+                const auto imm=raw>=512?raw-1024:raw;
+                const auto half=[imm](std::uint32_t x){return static_cast<std::uint32_t>((static_cast<int>(x)+imm+65536)%65536);};
+                for(unsigned lane=0;lane<4;++lane){
+                    const auto a=before_regs[ra][lane];
+                    expected[rt][lane]=half(a/65536u)*65536u+half(a%65536u);
+                }
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==Stop::budget&&run.retired==1&&spu.pc==before_pc+4&&spu.gpr==expected);
+                ++ahi;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_078_SFHI)
+            }else if(alu&&(code>>24)==0x0d){
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                auto expected=before_regs;
+                // Independent signed, widened modular immediate-minus-source arithmetic in each halfword.
+                const auto raw=static_cast<int>((code/16384u)%1024u);
+                const auto imm=raw>=512?raw-1024:raw;
+                const auto half=[imm](std::uint32_t x){return static_cast<std::uint32_t>((imm-static_cast<int>(x)+131072)%65536);};
+                for(unsigned lane=0;lane<4;++lane){
+                    const auto a=before_regs[ra][lane];
+                    expected[rt][lane]=half(a/65536u)*65536u+half(a%65536u);
+                }
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==Stop::budget&&run.retired==1&&spu.pc==before_pc+4&&spu.gpr==expected);
+                ++sfhi;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
             }else if(!special_case){
                 run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
             }else{
@@ -451,12 +597,27 @@ int main(int argc,char** argv)try{
 #if defined(CELLSEED_SPU_OBSERVER_074_MPYHHU)
     std::cout<<" mpyhhu="<<mpyhhu;
 #endif
+#if defined(CELLSEED_SPU_OBSERVER_075_MPYHHAU)
+    std::cout<<" mpyhhau="<<mpyhhau;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_076_AHI)
+    std::cout<<" ahi="<<ahi;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_078_SFHI)
+    std::cout<<" sfhi="<<sfhi;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
+    std::cout<<" bare_decimal="<<bare_decimal<<" bare_negative="<<bare_negative<<" bare_positive="<<bare_positive<<" bare_zero="<<bare_zero;
+#endif
     std::cout<<" pc=0x"<<std::hex<<spu.pc<<" boundary="<<boundary<<" blocked_opcode=0x"<<blocked_opcode<<" blocker_input=";
     auto print_quad=[&](const Spu::Quad& value){
         for(unsigned i=0;i<4;++i){if(i)std::cout<<",";std::cout<<std::setw(8)<<std::setfill('0')<<value[i];}
     };
     print_quad(blocker_input);std::cout<<" blocker_rhs=";print_quad(blocker_rhs);
     std::cout<<" blocker_dest=";print_quad(blocker_dest);
+#if defined(CELLSEED_SPU_OBSERVER_076_AHI)
+    if(!refused_format_hex.empty())std::cout<<" refused_format_hex="<<refused_format_hex;
+#endif
     std::cout<<" output_hex=";
     for(auto byte:host.output())std::cout<<std::setw(2)<<std::setfill('0')<<unsigned(byte);
     std::cout<<"\n";

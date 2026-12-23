@@ -106,14 +106,14 @@ int main()try{
         const auto rt=random()%128,ra=random()%128,rb=random()%128;
         check(rt,ra,rb,a,b,acc);
     }
-    // Neighboring unsigned multiply accumulate stays unsupported. Its
+    // Neighboring unimplemented opcode stays unsupported. Its
     // failure must not change any original destination or other state.
-    auto invalid=seed;invalid.pc=4;constexpr U other=(0x34eu<<21)|(3u<<14)|(4u<<7)|2u;
+    auto invalid=seed;invalid.pc=4;constexpr U other=(0x34fu<<21)|(3u<<14)|(4u<<7)|2u;
     invalid.local.write(4,4,other);
     auto before=invalid;const auto stop=invalid.step();
     CHECK(stop.reason==Stop::unsupported&&!stop.retired&&stop.pc==4&&stop.opcode==other&&
           invalid.pc==before.pc&&invalid.gpr==before.gpr&&invalid.floating_status()==before.floating_status()&&
           invalid.local.flat_bytes_equal(before.local));
-    std::cout<<"SPU MPYHHA: "<<cases<<" independent four-lane vectors, all accepted; exhaustive source high halves in both roles, all signed edge pairs, ignored low halves, original RT wraparound, every register identity and alias partition, complete GPR/FPSCR/PC/LS step/run; neighboring unsigned encoding atomic refusal\n";
+    std::cout<<"SPU MPYHHA: "<<cases<<" independent four-lane vectors, all accepted; exhaustive source high halves in both roles, all signed edge pairs, ignored low halves, original RT wraparound, every register identity and alias partition, complete GPR/FPSCR/PC/LS step/run; neighboring unimplemented encoding atomic refusal\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

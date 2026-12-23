@@ -21,7 +21,7 @@ bool exact_word(Memory& local,std::uint32_t pc,std::uint32_t expected) noexcept 
     return local.fetch32(pc,actual)&&actual==expected;
 }
 // Independent narrow formatter: only ASCII literals, %% and exact
-// %02d / %08x scalar conversions. No host printf/format string, no
+// %d / %02d / %08x scalar conversions. No host printf/format string, no
 // pointer reads from format or arguments except the checked LS record.
 bool format_owned(std::span<const std::uint8_t> arguments,
                   std::span<const std::uint8_t> format,
@@ -38,14 +38,19 @@ bool format_owned(std::span<const std::uint8_t> arguments,
         if(pos<format.size()&&format[pos]=='%'){
             ++pos;if(!put('%'))return false;continue;
         }
-        if(format.size()-pos<3||slot>=16||format[pos]!='0')return false;
-        const auto width=format[pos+1],conv=format[pos+2];pos+=3;
+        if(slot>=16||pos>=format.size())return false;
+        std::uint8_t width=0,conv=0;
+        if(format[pos]=='d'){conv='d';++pos;}
+        else{
+            if(format.size()-pos<3||format[pos]!='0')return false;
+            width=format[pos+1];conv=format[pos+2];pos+=3;
+        }
         const auto raw=be_word(arguments,slot_size*slot++);
         if(width=='8'&&conv=='x'){
             constexpr std::string_view digits="0123456789abcdef";
             for(unsigned n=0;n<8;++n)
                 if(!put(static_cast<std::uint8_t>(digits[(raw>>(28u-4u*n))&15u])))return false;
-        }else if(width=='2'&&conv=='d'){
+        }else if((width==0||width=='2')&&conv=='d'){
             // Interpret the 32-bit value in two's complement without signed
             // conversion overflow, including the minimum signed integer.
             const bool negative=(raw&0x80000000u)!=0;
@@ -54,7 +59,7 @@ bool format_owned(std::span<const std::uint8_t> arguments,
             unsigned digits=0;
             do{reversed[digits++]=static_cast<std::uint8_t>('0'+magnitude%10u);magnitude/=10u;}while(magnitude);
             if(negative&&!put('-'))return false;
-            if(digits+unsigned(negative)<2&&!put('0'))return false;
+            if(width=='2'&&digits+unsigned(negative)<2&&!put('0'))return false;
             while(digits)if(!put(reversed[--digits]))return false;
         }else return false;
     }

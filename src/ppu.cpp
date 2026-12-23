@@ -825,7 +825,14 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                 next = (w & 2u ? 0 : cia) + sext(w & 0x03fffffcu, 26);
                 if (rc) lr = cia + 4;
                 break;
-            case 19: { // bclr / bcctr
+            case 19: { // mcrf / bclr / bcctr
+                if(xo==0u){ // MCRF BF,BFA: exact CR nibble copy, no XER.SO injection.
+                    if(w&0x0063f801u)return unsupported;
+                    const auto src=28u-4u*((w>>18)&7u),dst=28u-4u*((w>>23)&7u);
+                    const auto field=(cr>>src)&15u;
+                    cr=(cr&~(15u<<dst))|(field<<dst);
+                    break;
+                }
                 if ((xo != 16u && xo != 528u) || (w & 0x0000e000u)) return unsupported;
                 if (xo == 528u && !(rt & 4u)) return unsupported;
                 const auto target = (xo == 16u ? lr : ctr) & ~std::uint64_t{3};

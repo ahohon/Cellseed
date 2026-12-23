@@ -18,8 +18,19 @@ constexpr bool fits(std::uint64_t start, std::uint64_t count, std::uint64_t limi
 }
 ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOptions opts) {
     const auto fail = [](const char* message) { return ElfResult{.error=message}; };
-    if (data.size() < 64 || data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F') {
-        return fail("expected a plaintext ELF file");
+    // Magic classification is not container validation and grants no access
+    // to embedded content. All non-ELF formats still fail before guest state.
+    if (data.size() < 4) {
+        return fail("truncated executable format signature; guest not started");
+    }
+    if (data[0] == 'S' && data[1] == 'C' && data[2] == 'E' && data[3] == 0) {
+        return fail("SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started");
+    }
+    if (data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F') {
+        return fail("unrecognized executable signature; expected a plaintext ELF file; guest not started");
+    }
+    if (data.size() < 64) {
+        return fail("incomplete or unsupported ELF64 header; guest not started");
     }
     if (data[4] != 2 || data[5] != 2 || data[6] != 1) {
         return fail("expected ELF64 big-endian v1");

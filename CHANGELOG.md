@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.60
+
+- Integrate separately tested SPU MPYHHAU, AHI, bounded signed decimal printf event and SFHI; retain prior output caps and replay boundaries. Original ALU 52,983 records / 3,356,640 bytes match both references at 8,095,039 retired; next actual ORX refused.
+- Add final detached semaphore waiter and third joinable poster profiles; preserve explicit fault/unsupported stops. Original semaphore 2,072/2,072 bytes exact at 195,399 retired, raw 988 unhandled.
+- Add diagnostic-only mapped memory ownership, lightweight mutex, MCRF, virtual append RAMFS and chmod, and first TLS mutex; original rsxtimestamp 4,680/37, next actual second TLS mutex refused; no graphics context or game frame claim.
+- Extend independent fragment-reference tests of admitted MUL, half MUL and ADD; ninth MAD disagreement remains refused, taint unchanged.
+- Signature-only SCE/SELF preflight refuses unsupported input before execution; no extraction or decryption.
+- Integrated full Linux Release, 770/770 native Linux QA, 5/5 package tests and all merged original public diagnostic proofs passed. The new QA registrations now preserve exact full-output expectations; the initial registration-only mismatch is documented in BUILD-060. Windows and CI validation are tracked separately.
+
 ## 0.59
 
 - Strict MPYHHA/MPYHHU and distinct 4MiB cumulative observer; actual ALU41,454/2,631,006 exact both refs, previous caps/replays preserved.

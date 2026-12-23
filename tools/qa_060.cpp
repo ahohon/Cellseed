@@ -1,5 +1,5 @@
 // Native local QA: no shell, scripts, installers, network or input-supplied commands.
-#include "qa_cases_059.hpp"
+#include "qa_cases_060.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -30,7 +30,7 @@ std::wstring wide(std::string_view s){return {s.begin(),s.end()};} // fixed ASCI
 fs::path self(){std::wstring b(32768,L'\0');DWORD n=GetModuleFileNameW(nullptr,b.data(),DWORD(b.size()));if(!n||n>=b.size())throw std::runtime_error("cannot locate QA executable");b.resize(n);return b;}
 unsigned long pid(){return GetCurrentProcessId();}
 constexpr const char* suffix=".exe";
-int launch(const fs::path& exe,const qa059::Case& c,const fs::path& root,const fs::path& log){
+int launch(const fs::path& exe,const qa060::Case& c,const fs::path& root,const fs::path& log){
     SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
     HANDLE out=CreateFileW(log.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(out==INVALID_HANDLE_VALUE)return -2;
@@ -53,7 +53,7 @@ int launch(const fs::path& exe,const qa059::Case& c,const fs::path& root,const f
 fs::path self(){return fs::read_symlink("/proc/self/exe");} // Linux native builds
 unsigned long pid(){return static_cast<unsigned long>(getpid());}
 constexpr const char* suffix="";
-int launch(const fs::path& exe,const qa059::Case& c,const fs::path& root,const fs::path& log){
+int launch(const fs::path& exe,const qa060::Case& c,const fs::path& root,const fs::path& log){
     int out=open(log.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);if(out<0)return -2;
     int in=open("/dev/null",O_RDONLY);if(in<0){close(out);return -2;}
     std::vector<std::string> strings{exe.string()};for(std::size_t i=1;i<c.args.size();++i)strings.emplace_back(c.args[i]);
@@ -81,7 +81,7 @@ int main(int argc,char**){
         const auto logs=logdir(root);std::ofstream summary(logs/"summary.txt",std::ios::out|std::ios::binary);
         if(!summary)throw std::runtime_error("cannot create summary log");
         std::size_t passed=0;
-        for(const auto& c:qa059::cases){
+        for(const auto& c:qa060::cases){
             auto exe=root/(std::string(c.args.front())+suffix);
             auto log=logs/(std::string(c.name)+".log");
             int code=-2;std::string why;
@@ -112,8 +112,8 @@ int main(int argc,char**){
             std::cout<<line<<'\n';summary<<line<<'\n';summary.flush();
             if(!summary)throw std::runtime_error("cannot write summary");
         }
-        auto total="PASS "+std::to_string(passed)+"/"+std::to_string(qa059::cases.size());
+        auto total="PASS "+std::to_string(passed)+"/"+std::to_string(qa060::cases.size());
         std::cout<<total<<'\n';summary<<total<<'\n';summary.flush();
-        return summary&&passed==qa059::cases.size()?0:1;
+        return summary&&passed==qa060::cases.size()?0:1;
     }catch(const std::exception& e){std::cerr<<"QA error: "<<e.what()<<'\n';return 2;}
 }

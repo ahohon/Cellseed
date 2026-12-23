@@ -281,7 +281,7 @@ struct EventFlagStats {
     std::uint64_t waits=0,trywaits=0,trywait_busy=0,timed_waits=0,timeouts=0,cancels=0;
 };
 struct SemaphoreState {std::uint32_t id,protocol;std::int32_t value,maximum;std::uint64_t name_be;};
-struct PpuSemaphoreStats {std::uint64_t creates=0,destroys=0,gets=0,acquired=0,try_busy=0,posts=0,enqueued=0,woken=0,timeouts=0,deadlocks=0,reaped=0,peak_waiters=0;};
+struct PpuSemaphoreStats {std::uint64_t creates=0,destroys=0,gets=0,acquired=0,try_busy=0,posts=0,enqueued=0,woken=0,timeouts=0,deadlocks=0,reaped=0,peak_waiters=0,post_busy=0,last_busy_caller=0,last_busy_amount=0;};
 // Read-only bounded scheduler observation; never creates or wakes a waiter.
 struct PpuSemaphoreWaitProbe {
     std::uint64_t thread_id,semaphore_id,timeout,sequence;
@@ -357,7 +357,8 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
-    bool mmapper_memory_object_enabled_=false;
+    bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false;
+    [[nodiscard]] Stop mmapper_search_map(Ppu&,Memory&) noexcept;
     std::optional<MmapperMemoryObject> mmapper_memory_object_;
     [[nodiscard]] Stop mmapper_allocate_memory(Ppu&,Memory&) noexcept;
     bool mmapper_address_reservation_enabled_=false;
@@ -449,6 +450,7 @@ private:
     std::uint32_t rsx_handle_=0; // only one live local-memory resource
     std::uint32_t rsx_generation_=0; // never recycle a handle during this process
     [[nodiscard]] Stop rsx_resource_syscall(std::uint64_t number,Ppu&,Memory&) noexcept;
+    bool rsxtimestamp_ram_output_enabled_=false;
     std::unique_ptr<RamOutput> ram_output_; // only allocated before execution in opt-in profile
     PrxImports imports_;
     std::uint64_t import_calls_=0, libc_bytes_=0;
@@ -469,7 +471,7 @@ private:
         std::array<std::optional<JoinWait>,11> joins{};
         std::array<std::uint8_t,Memory::worker_tls_limit> tls_image{};
         std::size_t context_limit=2,next_context=0;
-        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false,semaphore_detached_pair=false,semaphore_detached_trio=false,semaphore_poster_joinable=false,semaphore_poster_second=false;
+        bool initialized=false,event_queues=false,sync_services=false,exit_wrapper=false,zombie_master_exit=false,detached_reuse=false,master_reaped=false,joinable_wave=false,multi_mutex=false,semaphore_enabled=false,sequential_reuse=false,semaphore_detached_first=false,semaphore_detached_pair=false,semaphore_detached_trio=false,semaphore_poster_joinable=false,semaphore_poster_second=false,semaphore_detached_final=false,semaphore_poster_overflow=false;
         [[nodiscard]] static constexpr std::uint64_t original_id(std::size_t i) noexcept {
             return i?0x1000001ull+i:main_thread_id;
         }
@@ -525,7 +527,7 @@ private:
         PpuSequentialJoinStats sequential_stats{};
         static constexpr std::uint64_t reuse_limit=4;
         PpuThreadPairStats stats{};
-        std::optional<PpuCreateProbe> last_create,last_accepted;
+        std::optional<PpuCreateProbe> last_create,last_accepted,last_poster;
     };
     std::optional<PpuThreadPair> thread_pair_;
     [[nodiscard]] Lv2Result run_thread_pair(Ppu&,Memory&,std::uint64_t);
@@ -593,6 +595,22 @@ public:
     [[nodiscard]] bool enable_mmapper_memory_object() noexcept {
         if(main_cpu_ || thread_pair_ || !sparse_spinlock_unlock_enabled_ || mmapper_memory_object_enabled_)return false;
         mmapper_memory_object_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mmapper_search_map() noexcept {
+        if(main_cpu_ || thread_pair_ || !mmapper_memory_object_enabled_ || mmapper_search_map_enabled_)return false;
+        mmapper_search_map_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mapped_lwmutex_create() noexcept {
+        if(main_cpu_ || thread_pair_ || !mmapper_search_map_enabled_ || mapped_lwmutex_create_enabled_)return false;
+        mapped_lwmutex_create_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mapped_lwmutex_lock() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_lwmutex_create_enabled_ || mapped_lwmutex_lock_enabled_)return false;
+        mapped_lwmutex_lock_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_initial_tls_lwmutex_create() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_lwmutex_lock_enabled_ || tls_lwmutex_create_enabled_)return false;
+        tls_lwmutex_create_enabled_=true;return true;
     }
     [[nodiscard]] const std::optional<MmapperMemoryObject>& mmapper_memory_object() const noexcept {
         return mmapper_memory_object_;
@@ -696,11 +714,19 @@ public:
         if(!enable_thread_semaphore_poster_joinable())return false;
         thread_pair_->semaphore_poster_second=true;return true;
     }
+    [[nodiscard]] bool enable_thread_semaphore_detached_final() noexcept {
+        if(!enable_thread_semaphore_poster_second())return false;
+        thread_pair_->semaphore_detached_final=true;return true;
+    }
     [[nodiscard]] const PpuSequentialJoinStats* sequential_join_stats() const noexcept {
         return thread_pair_&&thread_pair_->sequential_reuse?&thread_pair_->sequential_stats:nullptr;
     }
     [[nodiscard]] bool sequential_join_live() const noexcept {
         return thread_pair_&&thread_pair_->sequential_reuse&&thread_pair_->children[0].sequential_joinable&&thread_pair_->live(1);
+    }
+    [[nodiscard]] bool enable_thread_semaphore_poster_overflow() noexcept {
+        if(!enable_thread_semaphore_detached_final())return false;
+        thread_pair_->semaphore_poster_overflow=true;return true;
     }
     [[nodiscard]] const PpuSemaphoreStats* semaphore_stats() const noexcept {
         return thread_pair_&&thread_pair_->semaphore_enabled?&thread_pair_->semaphore_stats:nullptr;
@@ -854,6 +880,15 @@ public:
     bool enable_ram_output(){
         if(main_cpu_ || thread_pair_ || ram_output_)return false;
         ram_output_=std::make_unique<RamOutput>();return true;
+    }
+    bool enable_rsxtimestamp_ram_output(){
+        if(main_cpu_ || thread_pair_ || ram_output_ || !mapped_lwmutex_create_enabled_)return false;
+        ram_output_=std::make_unique<RamOutput>(RamOutput::Profile::rsxtimestamp_append);
+        rsxtimestamp_ram_output_enabled_=true;return true;
+    }
+    bool enable_rsxtimestamp_virtual_chmod() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_)return false;
+        return ram_output_->enable_virtual_chmod();
     }
     bool enable_rsx_resources() noexcept {
         if(main_cpu_ || thread_pair_ || rsx_resources_)return false;

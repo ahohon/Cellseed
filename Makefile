@@ -2141,3 +2141,130 @@ $(BUILD)/psl1ght_mmapper_object: tests/optional/psl1ght_mmapper_object.cpp $(OBJ
 test-public-psl1ght-mmapper-object: $(BUILD)/psl1ght_mmapper_object
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
 	$(BUILD)/psl1ght_mmapper_object "$(PSL1GHT_ELF)"
+
+$(BUILD)/psl1ght_mmapper_map: tests/optional/psl1ght_mmapper_map.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-mmapper-map
+test-public-psl1ght-mmapper-map: $(BUILD)/psl1ght_mmapper_map
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_mmapper_map "$(PSL1GHT_ELF)"
+
+$(BUILD)/psl1ght_mapped_lwmutex: tests/optional/psl1ght_mapped_lwmutex.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-mapped-lwmutex
+test-public-psl1ght-mapped-lwmutex: $(BUILD)/psl1ght_mapped_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_mapped_lwmutex "$(PSL1GHT_ELF)"
+
+$(BUILD)/ppu_mcrf_tests: tests/ppu_mcrf_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-mcrf
+test-ppu-mcrf: $(BUILD)/ppu_mcrf_tests
+	$(BUILD)/ppu_mcrf_tests
+test: test-ppu-mcrf
+
+.PHONY: test-public-psl1ght-mcrf
+test-public-psl1ght-mcrf: $(BUILD)/psl1ght_mapped_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_mapped_lwmutex "$(PSL1GHT_ELF)" --advance-mcrf
+
+$(BUILD)/psl1ght_rsxtimestamp_ramfs: tests/optional/psl1ght_rsxtimestamp_ramfs.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtimestamp-ramfs
+test-public-psl1ght-rsxtimestamp-ramfs: $(BUILD)/psl1ght_rsxtimestamp_ramfs
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_rsxtimestamp_ramfs "$(PSL1GHT_ELF)"
+
+$(BUILD)/rsxtimestamp_ramfs_tests: tests/rsxtimestamp_ramfs_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-rsxtimestamp-ramfs
+test-rsxtimestamp-ramfs: $(BUILD)/rsxtimestamp_ramfs_tests
+	$(BUILD)/rsxtimestamp_ramfs_tests
+test: test-rsxtimestamp-ramfs
+
+$(BUILD)/psl1ght_rsxtimestamp_chmod: tests/optional/psl1ght_rsxtimestamp_chmod.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtimestamp-chmod
+test-public-psl1ght-rsxtimestamp-chmod: $(BUILD)/psl1ght_rsxtimestamp_chmod
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_rsxtimestamp_chmod "$(PSL1GHT_ELF)"
+
+$(BUILD)/rsxtimestamp_chmod_tests: tests/rsxtimestamp_chmod_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-rsxtimestamp-chmod
+test-rsxtimestamp-chmod: $(BUILD)/rsxtimestamp_chmod_tests
+	$(BUILD)/rsxtimestamp_chmod_tests
+test: test-rsxtimestamp-chmod
+
+$(BUILD)/psl1ght_mapped_lwmutex_lock: tests/optional/psl1ght_mapped_lwmutex_lock.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-mapped-lwmutex-lock
+test-public-psl1ght-mapped-lwmutex-lock: $(BUILD)/psl1ght_mapped_lwmutex_lock
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_mapped_lwmutex_lock "$(PSL1GHT_ELF)"
+
+$(BUILD)/psl1ght_initial_tls_lwmutex: tests/optional/psl1ght_initial_tls_lwmutex.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-initial-tls-lwmutex
+test-public-psl1ght-initial-tls-lwmutex: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)"
+.PHONY: test-public-semaphore-detached-final test-lv2-semaphore-detached-final test-public-semaphore-poster-overflow
+test: test-lv2-semaphore-detached-final
+$(BUILD)/inspect_public_semaphore_detached_final: tools/inspect_public_semaphore_detached_final.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-semaphore-detached-final: $(APP) $(BUILD)/inspect_public_semaphore_detached_final
+	$(PYTHON) -B tools/verify_public_semaphore_detached_final.py $(APP) $(BUILD)/inspect_public_semaphore_detached_final "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+$(BUILD)/lv2_semaphore_detached_final_tests: tests/lv2_semaphore_detached_final_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lv2-semaphore-detached-final: $(APP) $(BUILD)/lv2_semaphore_detached_final_tests
+	$(PYTHON) -B tests/test_lv2_semaphore_detached_final.py $(APP) $(BUILD)/lv2_semaphore_detached_final_tests
+$(BUILD)/inspect_public_semaphore_poster_overflow: tools/inspect_public_semaphore_poster_overflow.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-lv2-semaphore-poster-overflow
+test: test-lv2-semaphore-poster-overflow
+test-lv2-semaphore-poster-overflow: $(APP)
+	$(PYTHON) -B tests/test_lv2_semaphore_poster_overflow.py $(APP)
+test-public-semaphore-poster-overflow: $(APP) $(BUILD)/inspect_public_semaphore_poster_overflow
+	$(PYTHON) -B tools/verify_public_semaphore_poster_overflow.py $(APP) $(BUILD)/inspect_public_semaphore_poster_overflow "$(SEMAPHORE_ELF)" "$(SEMAPHORE_EXPECTED)"
+
+
+.PHONY: test-spu-mpyhhau-075
+test: test-spu-mpyhhau-075
+test-spu-mpyhhau-075: $(BUILD)/spu_mpyhhau_075
+	$(BUILD)/spu_mpyhhau_075
+$(BUILD)/spu_mpyhhau_075: tests/spu_mpyhhau_075.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_spu_mpyhhau_075: tools/inspect_public_spu_mpyhhau_075.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+
+.PHONY: test-spu-ahi-076
+test: test-spu-ahi-076
+test-spu-ahi-076: $(BUILD)/spu_ahi_076
+	$(BUILD)/spu_ahi_076
+$(BUILD)/spu_ahi_076: tests/spu_ahi_076.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_public_spu_ahi_076: tools/inspect_public_spu_ahi_076.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+
+.PHONY: test-spu-bare-decimal-077
+test: test-spu-bare-decimal-077
+test-spu-bare-decimal-077: $(BUILD)/spu_printf_event_053
+	$(BUILD)/spu_printf_event_053 --bare-decimal-077
+
+$(BUILD)/inspect_public_spu_bare_decimal_077: tools/inspect_public_spu_bare_decimal_077.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-sfhi-078
+test: test-spu-sfhi-078
+test-spu-sfhi-078: $(BUILD)/spu_sfhi_078
+	$(BUILD)/spu_sfhi_078
+$(BUILD)/spu_sfhi_078: tests/spu_sfhi_078.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_sfhi_078: tools/inspect_public_spu_sfhi_078.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@

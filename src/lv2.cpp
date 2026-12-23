@@ -144,6 +144,23 @@ void Lv2Process::close_event_flags() noexcept {
     event_flags_.fill({});event_flag_count_=0;
 }
 
+Stop Lv2Process::mmapper_search_map(Ppu& p,Memory& m) noexcept {
+    // PSL1GHT raw 337: reservation EA, object ID, flags, u32*.
+    // Model only the first RW 1MiB backing in the observed 256MiB VA reservation.
+    constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
+    const auto out=p.gpr[6];
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       !m.sparse_initial_tls_active() || !mmapper_address_reservation_ || !mmapper_memory_object_ ||
+       mmapper_address_reservation_->base!=base || mmapper_address_reservation_->size!=0x10000000 ||
+       mmapper_memory_object_->id!=0x08000001 || mmapper_memory_object_->size!=size ||
+       mmapper_memory_object_->alignment!=size || mmapper_memory_object_->flags!=0x400 ||
+       p.gpr[3]!=base || p.gpr[4]!=mmapper_memory_object_->id || p.gpr[5]!=0x40000 ||
+       (out&3) || out<m.main_stack_begin() || out>Memory::stack_end-4 || !m.valid_output(out,4))
+        return Stop::model_limit;
+    if(!m.map_mmapper_object(base))return Stop::model_limit;
+    m.write(out,4,base);p.gpr[3]=0; // CELL_OK
+    return Stop::running;
+}
 Stop Lv2Process::mmapper_allocate_memory(Ppu& p,Memory& m) noexcept {
     // SDK: s32 sysMMapperAllocateMemory(size_t,u64,sys_mem_id_t*).
     // Only the observed 1MiB-page request and aligned stack output
@@ -255,8 +272,22 @@ Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
     const auto target=p.gpr[3], attr=p.gpr[4];
     // All checks precede resource creation and guest writes. Require a whole,
     // aligned 24-byte control object, including its untouched padding word.
-    if ((target&7) || (attr&3) || m.data_prefix(target,24,true)!=24 ||
+    // Only the observed mapped startup control block and immutable
+    // attribute record get this explicit exception. HLE byte-buffer and
+    // regular output permissions remain unchanged for the whole mapping.
+    const bool mapped_control=mapped_lwmutex_create_enabled_ && main_cpu_==&p &&
+        main_memory_==&m && !thread_pair_ && tls_ready_ && mmapper_memory_object_ &&
+        m.mmapper_mapped() && target==Memory::mmapper_map_base+0xe0 && m.covers(target,24) &&
+        attr==0x10000300 && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true);
+    const bool tls_control=tls_lwmutex_create_enabled_ && main_cpu_==&p && main_memory_==&m &&
+        !thread_pair_ && tls_ready_ && p.gpr[13]==Memory::initial_tls_tp &&
+        target==Memory::initial_tls_data+0x5d8 && m.owned_initial_tls_range(target,24) && m.covers(target,24) &&
+        attr==0x10000300 && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true);
+    const bool owned_control=mapped_control||tls_control;
+    if ((target&7) || (attr&3) || (!owned_control && m.data_prefix(target,24,true)!=24) ||
         m.data_prefix(attr,16,false)!=16) return Stop::memory;
+    if(owned_control && (m.read(target,8) || m.read(target+8,8) || m.read(target+16,4) ||
+       m.read(attr,4)!=2 || m.read(attr+4,4)!=0x10 || m.read(attr+8,8)!=0))return Stop::model_limit;
     const auto policy=static_cast<std::uint32_t>(m.read(attr,4));
     const auto recursion=static_cast<std::uint32_t>(m.read(attr+4,4));
     if ((recursion!=0x10 && recursion!=0x20) || !policy || policy>4) {
@@ -283,12 +314,17 @@ Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
 
 Stop Lv2Process::change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept {
     const auto obj=p.gpr[3];
-    if ((obj&7) || m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)
+    const bool mapped_lock=mapped_lwmutex_lock_enabled_ && operation==PrxKind::lwmutex_lock &&
+        main_cpu_==&p && main_memory_==&m && !thread_pair_ && tls_ready_ && mmapper_memory_object_ &&
+        m.mmapper_mapped() && obj==Memory::mmapper_map_base+0xe0 && m.covers(obj,24);
+    if ((obj&7) || (!mapped_lock && (m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)))
         return Stop::memory;
     if (main_cpu_!=&p) return Stop::model_limit;
     const auto queues=lwmutex_queues();
     const auto q=std::find_if(queues.begin(),queues.end(),[&](const auto& v){return v.control==obj;});
     constexpr std::uint32_t dead_owner=0xfffffffeu;
+    if(mapped_lock && (p.gpr[4] || q==queues.end() || q->attribute!=0x12 || q->name_be ||
+       m.read(obj,8)!=0xffffffff00000000ull || m.read(obj+12,4)))return Stop::model_limit;
     if (q==queues.end()) {
         // The dead marker reports an error without looking up/releasing any ID.
         // Never let copied bytes create an object, or let an old queue ID target
@@ -2304,7 +2340,10 @@ Stop Lv2Process::pair_semaphore_syscall(std::uint64_t n,Ppu& main,Ppu& p,Memory&
     if(n!=94)return Stop::unhandled_syscall;
     const auto amount=s32(p.gpr[4]);if(amount<=0)return ret(invalid);
     // Signed public count plus actual waiter debt, with wide overflow check.
-    if(static_cast<std::uint64_t>(amount)>static_cast<std::uint64_t>(it->maximum-it->value)+count)return ret(busy);
+    if(static_cast<std::uint64_t>(amount)>static_cast<std::uint64_t>(it->maximum-it->value)+count){
+        ++st.post_busy;st.last_busy_caller=q.id(caller);st.last_busy_amount=static_cast<std::uint64_t>(amount);
+        return ret(busy);
+    }
     const auto wake=std::min<std::size_t>(count,static_cast<std::size_t>(amount));
     if(wake && count>1){
         if(it->protocol==2 && std::find(waiters.begin(),waiters.begin()+static_cast<std::ptrdiff_t>(count),0)!=waiters.begin()+static_cast<std::ptrdiff_t>(count))return Stop::model_limit;
@@ -2891,6 +2930,78 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                            q.last_accepted->priority==prio && q.last_accepted->stack_bytes==sz){
                             target=10;wave=true;
                         }
+                    }else if(flags==0 && q.semaphore_detached_final && !arg &&
+                             q.sequential_stats.joined==1 && q.reuse_stats.creates==3 && q.reuse_stats.reaped==3 &&
+                             q.reuse_stats.last_id==0x1000010 && q.reuse_stats.last_reaped_id==0x1000010 &&
+                             q.reuse_stats.last_reaped_slot==7 && q.wave_stats.creates==2 && q.wave_stats.joined==2 &&
+                             q.wave_stats.id==0x1000012 && q.wave_stats.slot==9 &&
+                             q.semaphore_stats.posts==2 && q.semaphore_stats.woken==3 &&
+                             q.semaphore_count==1 && q.semaphores[0].value==0 &&
+                             q.sleep_stats.enqueued==4 && q.sleep_stats.completed==4 &&
+                             !q.sleep_stats.immediate && q.sleep_stats.last_caller==q.id(0) &&
+                             q.sleep_stats.last_seconds==2 && q.sleep_stats.last_deadline==clock_us_){
+                        bool others_absent=true;
+                        for(std::size_t i=1;i<q.children.size();++i)
+                            if(i!=6 && i!=7 && i!=9 && q.children[i].state!=Child::absent)others_absent=false;
+                        bool no_pending=true;
+                        for(std::size_t i=0;i<q.context_limit;++i)
+                            if(q.joins[i] || q.flag_waits[i] || q.mutex_waits[i] || q.sleep_waits[i] || q.semaphore_waits[i])
+                                no_pending=false;
+                        const auto reaped_slot=[&](std::size_t index,std::uint64_t id){
+                            const auto& c=q.children[index-1];
+                            return c.state==Child::reaped && c.tid==id && c.parent==0 &&
+                                   c.creator_id==q.id(0) && c.tls_released &&
+                                   !mem.covers(Memory::worker_stack_at(index-1),1) && !mem.covers(Memory::worker_tls_at(index-1),1);
+                        };
+                        // Original final detached generation after two real poster
+                        // sleep/post/join cycles and all three previous waiter
+                        // wrappers have completed and reaped. There is no live
+                        // peer or pending request to replace; use only slot0.
+                        if(others_absent && no_pending && reaped_slot(1,0x100000e) && q.children[0].detached &&
+                           reaped_slot(7,0x100000f) && q.children[6].detached &&
+                           reaped_slot(8,0x1000010) && q.children[7].detached &&
+                           reaped_slot(10,0x1000012) && q.children[9].wave_joinable &&
+                           q.children[9].exit_value==q.wave_stats.exit_value){
+                            target=1;reuse=true;
+                        }
+                    }else if(flags==1 && q.semaphore_poster_overflow && arg==30 &&
+                             q.sequential_stats.joined==1 && q.reuse_stats.creates==4 &&
+                             q.reuse_stats.reaped==3 && q.reuse_stats.last_id==0x1000013 &&
+                             q.reuse_stats.last_slot==0 && q.reuse_stats.last_reaped_id==0x1000010 &&
+                             q.wave_stats.creates==2 && q.wave_stats.joined==2 &&
+                             q.wave_stats.id==0x1000012 && q.wave_stats.slot==9 &&
+                             q.semaphore_stats.posts==2 && q.semaphore_stats.woken==3 &&
+                             q.semaphore_count==1 && q.semaphores[0].value==0 &&
+                             q.sleep_stats.enqueued==4 && q.sleep_stats.completed==4 &&
+                             q.sleep_stats.last_deadline==clock_us_ &&
+                             q.last_poster && q.last_poster->caller==q.id(0) &&
+                             q.last_poster->flags==1 && q.last_poster->argument==2 &&
+                             q.last_poster->descriptor==desc &&
+                             q.last_poster->priority==prio && q.last_poster->stack_bytes==sz){
+                        // A fresh third poster may use only the genuinely reaped
+                        // poster slot, while the fourth detached waiter is intact.
+                        const auto& c=q.children[0];const auto& w=q.semaphore_waits[1];
+                        const auto& old_poster=q.children[9];
+                        bool no_other_wait=true;
+                        for(std::size_t i=0;i<q.context_limit;++i)
+                            if(q.joins[i] || q.flag_waits[i] || q.mutex_waits[i] || q.sleep_waits[i] ||
+                               (i!=1 && q.semaphore_waits[i]))no_other_wait=false;
+                        if(no_other_wait && c.state==Child::runnable && c.detached && c.tid==0x1000013 &&
+                           c.parent==0 && c.creator_id==q.id(0) && !c.tls_released && w &&
+                           w->id==q.semaphores[0].id && !w->timeout && !w->deadline &&
+                           validate_pair_semaphore_wait(1,main) &&
+                           mem.covers(Memory::worker_stack_at(0),Memory::worker_stack_bytes) &&
+                           mem.covers(Memory::worker_tls_at(0),1) &&
+                           !Memory::worker_address(out,0) && !Memory::worker_address(desc,0) &&
+                           !Memory::worker_address(name,0) &&
+                           old_poster.state==Child::reaped && old_poster.tid==0x1000012 &&
+                           old_poster.parent==0 && old_poster.creator_id==q.id(0) &&
+                           old_poster.wave_joinable && old_poster.tls_released &&
+                           old_poster.exit_value==q.wave_stats.exit_value &&
+                           !mem.covers(Memory::worker_stack_at(9),1) &&
+                           !mem.covers(Memory::worker_tls_at(9),1)){
+                            target=10;wave=true;
+                        }
                     }
                 }else if(!current && q.detached_reuse && q.master_reaped){
                     const bool allow_detached=flags==0 && q.reuse_stats.creates<PpuThreadPair::reuse_limit;
@@ -2921,9 +3032,9 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
                 child.cpu.gpr[1]=Memory::worker_stack_at(target-1)+Memory::worker_stack_bytes-0x70;
                 child.cpu.gpr[2]=toc;child.cpu.gpr[3]=arg;child.cpu.gpr[13]=Memory::worker_tp_at(target-1);
                 child.parent=current;child.creator_id=q.id(current);child.priority=static_cast<std::uint32_t>(prio);
-                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?0x100000eull+q.reuse_stats.creates:0x1000008ull+q.reuse_stats.creates):wave?(q.semaphore_poster_joinable?0x1000011ull+q.wave_stats.creates:0x100000cull):sequential?0x100000dull:PpuThreadPair::original_id(target);
+                child.detached=reuse;child.wave_joinable=wave;child.sequential_joinable=sequential;child.tid=reuse?(q.semaphore_detached_first?(q.semaphore_detached_final&&q.reuse_stats.creates==3?0x1000013ull:0x100000eull+q.reuse_stats.creates):0x1000008ull+q.reuse_stats.creates):wave?(q.semaphore_poster_joinable?(q.semaphore_poster_overflow&&q.wave_stats.creates==2?0x1000014ull:0x1000011ull+q.wave_stats.creates):0x100000cull):sequential?0x100000dull:PpuThreadPair::original_id(target);
                 if(reuse){++q.reuse_stats.creates;q.reuse_stats.last_id=child.tid;q.reuse_stats.last_slot=target-1;}
-                if(wave){++q.wave_stats.creates;q.wave_stats.id=child.tid;q.wave_stats.slot=target-1;}
+                if(wave){q.last_poster=q.last_create;++q.wave_stats.creates;q.wave_stats.id=child.tid;q.wave_stats.slot=target-1;}
                 if(sequential){++q.sequential_stats.creates;q.sequential_stats.id=child.tid;}
                 child.state=Child::runnable;mem.write(out,8,q.id(target));p.gpr[3]=0;q.last_accepted=q.last_create;++q.stats.creates;
                 continue;
@@ -3275,6 +3386,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
+        case 337: {
+            const auto outcome=mmapper_search_map_enabled_
+                ?mmapper_search_map(ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 348: case 352: { // process-private allocation and quota query
             if(const auto outcome=query_or_allocate_memory(number,ppu,memory);outcome!=Stop::running){
                 trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
@@ -3308,11 +3425,13 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             break;
         }
-        case 801: case 803: case 804: {
+        case 801: case 803: case 804: case 834: {
             auto stop=Stop::unhandled_syscall;
             if(ram_output_){
-                stop=(main_cpu_==&ppu && main_memory_==&memory)
-                    ? ram_output_->syscall(number,ppu,memory) : Stop::model_limit;
+                const bool admitted=main_cpu_==&ppu && main_memory_==&memory &&
+                    (!rsxtimestamp_ram_output_enabled_ || (!thread_pair_ && tls_ready_ &&
+                      mmapper_memory_object_ && memory.mmapper_mapped()));
+                stop=admitted ? ram_output_->syscall(number,ppu,memory) : Stop::model_limit;
             }
             if(stop!=Stop::running){
                 trap.reason=stop;terminal_=Lv2Result{trap,number};return *terminal_;
@@ -3320,6 +3439,20 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             break;
         }
         case process_exit:
+            // Drop this explicitly mapped control record before its backing
+            // disappears; legacy queue retirement policy is unchanged.
+            if(mapped_lwmutex_create_enabled_ && memory.mmapper_mapped()){
+                for(std::size_t i=0;i<mutex_count_;++i)
+                    if(mutexes_[i].control==Memory::mmapper_map_base+0xe0){
+                        mutexes_[i]=mutexes_[--mutex_count_];mutexes_[mutex_count_]={};break;
+                    }
+            }
+            if(tls_lwmutex_create_enabled_ && memory.sparse_initial_tls_active()){
+                for(std::size_t i=0;i<mutex_count_;++i)
+                    if(mutexes_[i].control==Memory::initial_tls_data+0x5d8){
+                        mutexes_[i]=mutexes_[--mutex_count_];mutexes_[mutex_count_]={};break;
+                    }
+            }
             if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();}
             mmapper_address_reservation_.reset();
             sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
