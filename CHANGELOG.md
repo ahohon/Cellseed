@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version sequential guest-buffer proof
+
+- Integrate the independently verified bounded wait-enqueue, virtual sleep-only, completion-event, logical report and two-buffer lifecycle profiles. All remain explicit opt-ins; no general guest/physical completion or hardware timing is claimed.
+- The unchanged pinned public ELF executes 24,566 instructions / 126 imports; two genuine guest PUT publications (57 and 60 words). The first captured 1280×720 guest backing remains unchanged while the second registered buffer captures `fd0200`; reports 4/6, label 255=2, PUT=GET `0x11d4`; second flip still WAITING. The observer stops after the actual second PUT, not program exit.
+- Cumulative actual observation 13,415,881 checks with RGB and raw XRGB/depth export; second FIFO SHA-256 `6ce3eb2894aeada1eecd88cce649bf311d9cda9420d0242d01f3ab479793c183`. Retain explicit taint and first-publish strict rollback. No game files, Windows package, version bump or FPS claim. See [sequential guest buffers](docs/RSXTIMESTAMP-XRGB-SEQUENTIAL-FRAMES.md).
+
 ### Authentic first FIFO publication / explicit XRGB model readback (unchanged project version)
 
 - Add validated GCM label address and graphics handler registration, old disconnected-pad info, and explicit SDK enqueue-only flip model. The real public ELF builds its first 55-word FIFO and appends the two flip words before the guest itself writes PUT. No simulated full flush, interrupt or guest DONE.

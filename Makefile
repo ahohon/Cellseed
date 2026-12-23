@@ -2498,3 +2498,50 @@ test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-readback: $(BUILD)/psl1ght_initia
 # Owned model regressions run without the separately supplied public ELF.
 .PHONY: test-xrgb-headless-readback
 test: test-xrgb-preserve-storage-model test-xrgb-backend-label-model test-xrgb-headless-readback
+
+.PHONY: test-xrgb-wait-flip-enqueue
+$(BUILD)/xrgb_wait_flip_enqueue_tests: tests/xrgb_wait_flip_enqueue_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/wait-flip-fixtures/complete.stamp: tools/make_xrgb_wait_flip_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) $< $(BUILD)/wait-flip-fixtures
+test-xrgb-wait-flip-enqueue: $(BUILD)/xrgb_wait_flip_enqueue_tests $(BUILD)/wait-flip-fixtures/complete.stamp
+	$(BUILD)/xrgb_wait_flip_enqueue_tests $(BUILD)/wait-flip-fixtures
+
+.PHONY: test-xrgb-poll-sleep
+$(BUILD)/xrgb_poll_sleep_tests: tests/xrgb_poll_sleep_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/poll-sleep-fixtures/complete.stamp: tools/make_xrgb_poll_sleep_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) $< $(BUILD)/poll-sleep-fixtures
+test-xrgb-poll-sleep: $(BUILD)/xrgb_poll_sleep_tests $(BUILD)/poll-sleep-fixtures/complete.stamp
+	$(BUILD)/xrgb_poll_sleep_tests $(BUILD)/poll-sleep-fixtures
+
+.PHONY: test-xrgb-completion-model
+$(BUILD)/xrgb_completion_model_tests: tests/xrgb_completion_model_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/completion-fixtures/complete.stamp: tools/make_xrgb_completion_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) $< $(BUILD)/completion-fixtures
+test-xrgb-completion-model: $(BUILD)/xrgb_completion_model_tests $(BUILD)/completion-fixtures/complete.stamp
+	$(BUILD)/xrgb_completion_model_tests $(BUILD)/completion-fixtures
+
+.PHONY: test-xrgb-logical-timestamp
+$(BUILD)/xrgb_logical_timestamp_tests: tests/xrgb_logical_timestamp_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/logical-timestamp-fixtures/complete.stamp: tools/make_xrgb_logical_timestamp_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) $< $(BUILD)/logical-timestamp-fixtures
+test-xrgb-logical-timestamp: $(BUILD)/xrgb_logical_timestamp_tests $(BUILD)/logical-timestamp-fixtures/complete.stamp
+	$(BUILD)/xrgb_logical_timestamp_tests $(BUILD)/logical-timestamp-fixtures
+
+.PHONY: test-xrgb-sequential-frames
+$(BUILD)/xrgb_sequential_frames_tests: tests/xrgb_sequential_frames_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/sequential-frames-fixtures/complete.stamp: tools/make_xrgb_two_frame_fixtures.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	$(PYTHON) $< $(BUILD)/sequential-frames-fixtures
+test-xrgb-sequential-frames: $(BUILD)/xrgb_sequential_frames_tests $(BUILD)/sequential-frames-fixtures/complete.stamp
+	$(BUILD)/xrgb_sequential_frames_tests $(BUILD)/sequential-frames-fixtures
+
+# Verified opt-in lifecycle tests run under the normal developer suite; external ELF remains separate.
+test: test-xrgb-wait-flip-enqueue test-xrgb-poll-sleep test-xrgb-completion-model test-xrgb-logical-timestamp test-xrgb-sequential-frames
+.PHONY: test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-two-frame
+test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-two-frame: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --sdk-flip-xrgb-two-frame

@@ -152,6 +152,25 @@ struct SysutilPendingQueue {
         return {commands.data(),pending};
     }
 };
+// Explicit host-scheduled logical event, not physical scanout or vblank.
+struct RsxXrgbCompletionEvent {
+    std::uint32_t context_id,buffer_id,flip_io,guest_put;
+    std::uint64_t due;
+    bool logical_timing_only=true,raw_x_uncalibrated=true;
+};
+struct RsxXrgbLogicalTimestampReads {
+    std::array<std::uint64_t,2> counts{};
+    bool logical_timing_only=true;
+};
+struct RsxXrgbCompletionModel {
+    std::optional<RsxXrgbCompletionEvent> pending,completed;
+};
+struct RsxXrgbPollSleep {
+    std::optional<std::uint64_t> pending_pc;
+    std::uint64_t deadline=0;
+    std::array<std::uint32_t,4> reserved_slot{};
+    unsigned requested=0,completed=0;
+};
 struct FlipWaitingState {
     bool status_known=false; // no inferred initial completed status
     bool done=false;
@@ -307,6 +326,17 @@ struct RsxLocalReportModel {
     std::array<std::optional<std::uint64_t>,2> ticks{};
     std::uint64_t committed_events=0;
     std::uint32_t committed_depth_clears=0;
+};
+// Explicitly bounded two-frame extension; keep the first capture and its
+// committed model witnesses intact even when the second publication fails.
+struct RsxXrgbPriorFrame {
+    RsxLocalReportModel reports;
+    RsxXrgbPreserveStorageModel storage;
+    RsxBackendLabelRelease label;
+};
+struct RsxXrgbSequentialFrames {
+    RsxXrgbHeadlessReadback second;
+    std::optional<RsxXrgbPriorFrame> first_history;
 };
 struct RsxPrimitiveState {
     std::optional<std::uint32_t> point_size,line_width,line_smooth,line_stipple,line_stipple_pattern,
@@ -468,6 +498,12 @@ private:
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
     bool gcm_sdk_flip_enqueue_enabled_=false;
+    bool gcm_xrgb_wait_flip_enqueue_enabled_=false;
+    std::optional<std::uint32_t> gcm_xrgb_wait_flip_ea_;
+    std::optional<RsxXrgbPollSleep> rsx_xrgb_poll_sleep_;
+    std::optional<RsxXrgbCompletionModel> rsx_xrgb_completion_model_;
+    std::optional<RsxXrgbLogicalTimestampReads> rsx_xrgb_logical_timestamp_reads_;
+    std::optional<RsxXrgbSequentialFrames> rsx_xrgb_sequential_frames_;
     std::optional<HeadlessFlipState> headless_flip_;
     std::optional<GcmDebugOutputState> gcm_debug_output_;
     bool gcm_tiled_pitch_enabled_=false;
@@ -504,6 +540,11 @@ private:
     std::optional<RsxStateReject> rsx_state_reject_;
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_sdk_flip_enqueue_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_xrgb_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool valid_xrgb_poll_sleep(const Memory&,bool completed=false) const noexcept;
+    [[nodiscard]] bool valid_xrgb_completion_frame(const Memory&) const noexcept;
+    [[nodiscard]] bool ready_xrgb_second_frame(const Memory&) const noexcept;
+    [[nodiscard]] Stop gcm_xrgb_logical_timestamp_import(Ppu&, Memory&) noexcept;
     [[nodiscard]] Stop flip_waiting_import(std::uint32_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_poll_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop sysutil_registry_import(std::uint32_t,Ppu&,Memory&) noexcept;
@@ -1210,6 +1251,43 @@ public:
         if(!enable_rsx_xrgb_backend_label_model(owned_index))return false;
         rsx_xrgb_headless_readback_.emplace(std::move(capture));return true;
     }
+    // Explicit reference-model enqueue, only after the single accepted
+    // and captured XRGB frame. This cannot complete or consume the wait.
+    [[nodiscard]] bool enable_gcm_xrgb_wait_flip_enqueue() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_xrgb_headless_readback_ || gcm_xrgb_wait_flip_enqueue_enabled_)return false;
+        gcm_xrgb_wait_flip_enqueue_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& gcm_xrgb_wait_flip_ea() const noexcept {return gcm_xrgb_wait_flip_ea_;}
+    [[nodiscard]] bool enable_rsx_xrgb_poll_sleep() noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_xrgb_wait_flip_enqueue_enabled_ || rsx_xrgb_poll_sleep_)return false;
+        rsx_xrgb_poll_sleep_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_xrgb_poll_sleep() const noexcept {return rsx_xrgb_poll_sleep_;}
+    [[nodiscard]] bool enable_rsx_xrgb_completion_model() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_xrgb_poll_sleep_ || rsx_xrgb_completion_model_)return false;
+        rsx_xrgb_completion_model_.emplace();return true;
+    }
+    [[nodiscard]] bool schedule_rsx_xrgb_completion(Ppu&, Memory&, std::uint32_t buffer_id,
+        std::uint32_t flip_io,std::uint64_t due) noexcept;
+    [[nodiscard]] bool deliver_rsx_xrgb_completion(Ppu&, Memory&) noexcept;
+    [[nodiscard]] const auto& rsx_xrgb_completion_model() const noexcept {return rsx_xrgb_completion_model_;}
+    [[nodiscard]] bool enable_rsx_xrgb_logical_timestamp_reads() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_xrgb_completion_model_ || rsx_xrgb_logical_timestamp_reads_)return false;
+        rsx_xrgb_logical_timestamp_reads_.emplace();return true;
+    }
+    [[nodiscard]] const auto& rsx_xrgb_logical_timestamp_reads() const noexcept {return rsx_xrgb_logical_timestamp_reads_;}
+    [[nodiscard]] bool enable_rsx_xrgb_sequential_frames() {
+        if(main_cpu_ || thread_pair_ || !rsx_xrgb_logical_timestamp_reads_ || rsx_xrgb_sequential_frames_)return false;
+        RsxXrgbSequentialFrames model;
+        try{model.second.reserved_pixels.resize(RsxXrgbHeadlessReadback::max_rgb_bytes);}
+        catch(const std::bad_alloc&){return false;}
+        rsx_xrgb_sequential_frames_.emplace(std::move(model));return true;
+    }
+    [[nodiscard]] const auto& rsx_xrgb_sequential_frames() const noexcept {return rsx_xrgb_sequential_frames_;}
+
+
+
+
     [[nodiscard]] bool latch_rsx_xrgb_readback(Memory&) noexcept;
     [[nodiscard]] const auto& rsx_xrgb_headless_readback() const noexcept {return rsx_xrgb_headless_readback_;}
     bool enable_rsx_primitive_state() noexcept {
@@ -1322,8 +1400,8 @@ public:
     }
     // Virtual time is supplied by the harness. No use of the host's clock or sleep.
     [[nodiscard]] bool advance_to(std::uint64_t t) noexcept {
-        if (t < clock_us_ || ((thread_pair_ && thread_pair_->event_queues) && t!=clock_us_) ||
-            (rsx_context_ && t!=clock_us_ && !(experimental_flip_sleep_pc_ && blocked_ && t<=wake_us_))) return false;
+        if ((rsx_xrgb_completion_model_ && rsx_xrgb_completion_model_->pending && t>rsx_xrgb_completion_model_->pending->due) || t < clock_us_ || ((thread_pair_ && thread_pair_->event_queues) && t!=clock_us_) ||
+            (rsx_context_ && t!=clock_us_ && !((experimental_flip_sleep_pc_ || (rsx_xrgb_poll_sleep_ && rsx_xrgb_poll_sleep_->pending_pc)) && blocked_ && t<=wake_us_))) return false;
         clock_us_ = t;
         return true;
     }

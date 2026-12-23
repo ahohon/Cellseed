@@ -55,6 +55,8 @@ struct PrxImport {
     [[nodiscard]] bool gcm_tile_info() const noexcept {return library=="cellGcmSys" && nid==0xbd100dbc;}
     [[nodiscard]] bool gcm_tiled_pitch() const noexcept {return library=="cellGcmSys" && nid==0x055bd74d;}
     [[nodiscard]] bool gcm_debug_output() const noexcept {return library=="cellGcmSys" && nid==0x51c9d62b;}
+    [[nodiscard]] bool gcm_timestamp() const noexcept {return library=="cellGcmSys" && nid==0x5a41c10f;}
+    [[nodiscard]] bool gcm_wait_flip() const noexcept {return library=="cellGcmSys" && nid==0x983fb9aa;}
     [[nodiscard]] bool gcm_sdk_flip() const noexcept {return library=="cellGcmSys" && nid==0xdc09357e;}
     [[nodiscard]] bool flip_append() const noexcept {return library=="cellGcmSys" && nid==0x21397818;}
     [[nodiscard]] bool flip_waiting() const noexcept {return library=="cellGcmSys" && (nid==0xb2e761d4 || nid==0x72a577ce);}

@@ -732,7 +732,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(published==ctx.fifo_get)return true;
     // The host-only XRGB model supports one complete first batch. No
     // subsequent consumption, even while the selected RGB is pending.
-    if(rsx_xrgb_headless_readback_ && (rsx_xrgb_headless_readback_->pending || rsx_xrgb_headless_readback_->captured))return false;
+    const bool xrgb_second=rsx_xrgb_sequential_frames_ && rsx_xrgb_headless_readback_ &&
+        rsx_xrgb_headless_readback_->captured && !rsx_xrgb_headless_readback_->pending;
+    if(rsx_xrgb_headless_readback_ && (rsx_xrgb_headless_readback_->pending || rsx_xrgb_headless_readback_->captured) &&
+       (!xrgb_second || !ready_xrgb_second_frame(m)))return false;
     if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return false;
     if(!rsx_mapped_fifo_ || !ctx.fifo_ready || (published&3) || published<ctx.fifo_get ||
        published>Memory::rsx_io_limit || published-ctx.fifo_get>0x10000) return false;
@@ -772,6 +775,15 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto report_model=rsx_local_report_model_;
     auto preserve_model=rsx_xrgb_preserve_storage_model_;
     auto backend_model=rsx_xrgb_backend_label_model_;
+    const std::uint64_t xrgb_event_base=xrgb_second?report_model->committed_events:0;
+    const std::uint32_t xrgb_clear_base=xrgb_second?report_model->committed_depth_clears:0;
+    std::optional<RsxXrgbPriorFrame> xrgb_first_history;
+    if(xrgb_second){
+        xrgb_first_history=RsxXrgbPriorFrame{*report_model,*preserve_model,*backend_model->committed_release};
+        report_model->ticks={};
+        preserve_model->committed_clear.reset();
+        backend_model->committed_release.reset();
+    }
     bool new_backend_release=false;
     auto clear=rsx_clear_state_;
     auto primitive=rsx_primitive_state_;
@@ -839,6 +851,14 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations};
         return false;
     };
+    if(xrgb_second){
+        // Consume the prior real wait only as part of this entire new
+        // transaction: slot1 zero, offset/acquire exact, no partial GET advance.
+        if(published-next_get<12 || m.read_rsx_io_word(next_get)!=0x00080064u ||
+           m.read_rsx_io_word(next_get+4)!=0x10u || m.read_rsx_io_word(next_get+8)!=0u)
+            return reject(0,0x64,0);
+        next_get+=12;
+    }
     if(report_model){
         if((report_model->context_id && *report_model->context_id!=ctx.id) ||
            m.read(driver+0x34,4)!=0x1400u)return reject(0,0x1800,0);
@@ -848,9 +868,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // use an arbitrary guest-selected DMA/report destination.
         for(unsigned i=0;i<2;++i){
             const auto entry=report_base+16*i;
+            const auto prior=xrgb_second?xrgb_first_history->reports.ticks[i]:report_model->ticks[i];
             if(m.data_prefix(entry,16,false)!=16 || m.data_prefix(entry,16,true)!=16 ||
-               m.read(entry,8)!=report_model->ticks[i].value_or(UINT64_MAX) ||
-               m.read(entry+8,4)!=0 || m.read(entry+12,4)!=(report_model->ticks[i]?0u:UINT32_MAX))
+               m.read(entry,8)!=prior.value_or(UINT64_MAX) ||
+               m.read(entry+8,4)!=0 || m.read(entry+12,4)!=(prior?0u:UINT32_MAX))
                 return reject(0,0x1800,0);
         }
     }
@@ -924,7 +945,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // Inactive B/C/D remain placeholders, never writable surfaces. The
         // explicit XRGB first-frame profile requires the source-level
         // rsxtimestamp alias to active A; the old offset0 profile is intact.
-        const auto inactive_offset=rsx_xrgb_clear_probe_?*state.offset[0]:0u;
+        const auto inactive_offset=rsx_xrgb_clear_probe_?(xrgb_second?
+            rsx_xrgb_headless_readback_->captured->selected.descriptor.offset:*state.offset[0]):0u;
         for(unsigned i=1;i<4;++i)
             if(*state.pitch[i]!=64 || *state.offset[i]!=inactive_offset || !backed(i,4))return false;
         if(*state.pitch[0]<width*4 || *state.pitch[4]<width*4)return false;
@@ -993,7 +1015,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(*word!=0x00041d6cu || (offset&15u) || offset>=0x1000u ||
                offset/16u!=backend_model->owned_index || backend_model->owned_index==1 ||
                backend_model->committed_release || !report_model || report_model->context_id!=ctx.id ||
-               report_model->committed_events!=3 || !report_model->ticks[1] || !preserve_model ||
+               report_model->committed_events!=xrgb_event_base+3 || !report_model->ticks[1] || !preserve_model ||
                !preserve_model->committed_clear || !preserve_model->raw_x_uncalibrated || published-next_get<16)
                 return reject(*word,0x1d6c,offset);
             const auto release_header=m.read_rsx_io_word(next_get+8);
@@ -1006,6 +1028,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             // PSL1GHT's backend-label encoding swaps logical byte 0 and
             // byte 2. This permutation is its own inverse.
             const auto value=(*encoded&0xff00ff00u)|((*encoded>>16)&0xffu)|((*encoded&0xffu)<<16);
+            if(xrgb_second && (m.read(destination,4)!=xrgb_first_history->label.value || value==xrgb_first_history->label.value))
+                return reject(*word,0x1d6c,offset);
             backend_model->committed_release=RsxBackendLabelRelease{backend_model->owned_index,*encoded,
                 static_cast<std::uint32_t>(m.read(destination,4)),value};
             new_backend_release=true;
@@ -1019,18 +1043,18 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             std::optional<std::uint32_t> arg;
             if(published-next_get>=8)arg=m.read_rsx_io_word(next_get+4);
             const auto buffer_id=arg.value_or(UINT32_MAX);
-            const auto& capture=*rsx_xrgb_headless_readback_;
+            const auto& capture=xrgb_second?rsx_xrgb_sequential_frames_->second:*rsx_xrgb_headless_readback_;
             if(*word!=0x0004feacu || !arg || published-next_get!=8 || queued_xrgb_readback ||
                capture.pending || capture.captured || !capture.rgb_pixels.empty() ||
                capture.reserved_pixels.size()!=RsxXrgbHeadlessReadback::max_rgb_bytes ||
                !new_backend_release || !backend_model || !backend_model->committed_release ||
-               !report_model || report_model->context_id!=ctx.id || report_model->ticks[0]!=1 ||
-               report_model->ticks[1]!=3 || report_model->committed_events!=3 || model_work_count!=3 ||
+               !report_model || report_model->context_id!=ctx.id || report_model->ticks[0]!=xrgb_event_base+1 ||
+               report_model->ticks[1]!=xrgb_event_base+3 || report_model->committed_events!=xrgb_event_base+3 || model_work_count!=3 ||
                plan_count!=1 || !preserve_model || !preserve_model->committed_clear || !preserve_model->raw_x_uncalibrated ||
                point_scopes || point_phase!=PointPhase::none || !surface || !surface->complete ||
                !surface->format || (*surface->format&0xffffu)!=0x145u || !surface->offset[0] || !surface->pitch[0] ||
                !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || !flip_append_ ||
-               flip_append_->commands!=1 || !gcm_first_segment_ ||
+               flip_append_->commands!=(xrgb_second?2u:1u) || !gcm_first_segment_ ||
                flip_append_->last_ea!=gcm_first_segment_->io+next_get || flip_append_->last_id!=buffer_id ||
                !display_setup_ || buffer_id>=display_setup_->buffers.size() || !display_setup_->buffers[buffer_id])
                 return reject(*word,0xfeac,arg.value_or(0));
@@ -1048,6 +1072,14 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                w.color_offset!=d.offset || w.color_pitch!=d.pitch || w.rgb_mask!=0xffffffu || w.zmask!=UINT32_MAX ||
                preserve_model->committed_rgb_pixels!=static_cast<std::uint64_t>(d.width)*d.height)
                 return reject(*word,0xfeac,buffer_id);
+            if(xrgb_second){
+                const auto& first=rsx_xrgb_headless_readback_->captured->selected;
+                const auto& a=first.descriptor;
+                const auto aspan=static_cast<std::uint64_t>(a.pitch)*(a.height-1u)+static_cast<std::uint64_t>(a.width)*4u;
+                const auto overlap=[&](std::uint64_t off,std::uint64_t n){return off<a.offset+aspan && a.offset<off+n;};
+                if(buffer_id==first.id || overlap(d.offset,span) || overlap(w.depth_offset,surface->depth_span))
+                    return reject(*word,0xfeac,buffer_id);
+            }
             queued_xrgb_readback=RsxXrgbReadbackFrame{HeadlessFlipBuffer{buffer_id,d},next_get,published,published,next_ref,
                 label.index,label.value,*report_model->ticks[0],*report_model->ticks[1],true,true};
             next_get+=8;continue;
@@ -1193,9 +1225,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                model_work_count==model_work.size())return reject(*word,method,value.value_or(0));
             const std::uint32_t index=(*value&0x10u)?1u:0u;
             if((index==0 && (report_model->ticks[0] || report_model->ticks[1] ||
-                             report_model->committed_events || report_model->committed_depth_clears)) ||
+                             report_model->committed_events!=xrgb_event_base || report_model->committed_depth_clears!=xrgb_clear_base)) ||
                (index==1 && (!report_model->ticks[0] || report_model->ticks[1] ||
-                             report_model->committed_events!=2 || report_model->committed_depth_clears!=1)))
+                             report_model->committed_events!=xrgb_event_base+2 || report_model->committed_depth_clears!=xrgb_clear_base+1)))
                 return reject(*word,method,*value);
             report_model->ticks[index]=++report_model->committed_events;
             model_work[model_work_count++]={true,index};
@@ -1433,7 +1465,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                         // one validated clear after report0. Full RGB is
                         // possible only via the separate preserve-X policy.
                         if((*value!=3u && !preserve_x_clear) || !report_model->ticks[0] || report_model->ticks[1] ||
-                           report_model->committed_events!=1 || report_model->committed_depth_clears ||
+                           report_model->committed_events!=xrgb_event_base+1 || report_model->committed_depth_clears!=xrgb_clear_base ||
                            model_work_count==model_work.size())return reject(*word,method,*value);
                         ++report_model->committed_depth_clears;
                         ++report_model->committed_events;
@@ -1505,6 +1537,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         ++state_packets;state_writes+=count;next_get+=4+4*count;
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
+    if(xrgb_second && !queued_xrgb_readback)return reject(0,0xfeac,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
     if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
     if(point_phase==PointPhase::closed){
@@ -1769,18 +1802,24 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(report_model)rsx_local_report_model_=*report_model;
     if(preserve_model)rsx_xrgb_preserve_storage_model_=*preserve_model;
     if(backend_model)rsx_xrgb_backend_label_model_=*backend_model;
-    if(queued_xrgb_readback)rsx_xrgb_headless_readback_->pending=queued_xrgb_readback;
+    if(queued_xrgb_readback){
+        if(xrgb_second){
+            rsx_xrgb_sequential_frames_->first_history=xrgb_first_history;
+            rsx_xrgb_sequential_frames_->second.pending=queued_xrgb_readback;
+        }else rsx_xrgb_headless_readback_->pending=queued_xrgb_readback;
+    }
     rsx_fifo_stats_.nops+=nops;rsx_fifo_stats_.set_refs+=refs;++rsx_fifo_stats_.publishes;
     return true;
 }
 bool Lv2Process::latch_rsx_xrgb_readback(Memory& m) noexcept {
-    if(main_memory_!=&m || terminal_ || !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->pending ||
+    const bool second=rsx_xrgb_sequential_frames_ && rsx_xrgb_sequential_frames_->second.pending;
+    if(main_memory_!=&m || terminal_ || !rsx_xrgb_headless_readback_ || (!second && !rsx_xrgb_headless_readback_->pending) ||
        !rsx_context_ || !gcm_first_segment_ || !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
        !display_setup_ || !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_xrgb_preserve_storage_model_ ||
        !rsx_xrgb_preserve_storage_model_->committed_clear || !rsx_xrgb_preserve_storage_model_->raw_x_uncalibrated ||
        !rsx_local_report_model_ || !rsx_xrgb_backend_label_model_ || !rsx_xrgb_backend_label_model_->committed_release ||
        !m.has_rsx_context() || !m.has_rsx_device() || !m.rsx_local_size())return false;
-    auto& h=*rsx_xrgb_headless_readback_;
+    auto& h=second?rsx_xrgb_sequential_frames_->second:*rsx_xrgb_headless_readback_;
     const auto frame=*h.pending;
     const auto& d=frame.selected.descriptor;
     const auto& s=*rsx_surface_state_;
@@ -1795,7 +1834,7 @@ bool Lv2Process::latch_rsx_xrgb_readback(Memory& m) noexcept {
     const auto depth_ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+w.depth_offset;
     const auto rgb_bytes=static_cast<std::size_t>(d.width)*d.height*3;
     if(h.captured || !h.rgb_pixels.empty() || h.reserved_pixels.size()!=RsxXrgbHeadlessReadback::max_rgb_bytes ||
-       !frame.raw_x_uncalibrated || !frame.logical_timing_only || frame.begin_tick!=1 || frame.end_tick!=3 ||
+       !frame.raw_x_uncalibrated || !frame.logical_timing_only || frame.begin_tick!=(second?4u:1u) || frame.end_tick!=(second?6u:3u) ||
        !d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
        rgb_bytes>h.reserved_pixels.size() || d.pitch<d.width*4u || w.depth_pitch<d.width*4u ||
        d.offset>=local || span>local-d.offset || w.depth_offset>=local || depth_span>local-w.depth_offset ||
@@ -1811,7 +1850,7 @@ bool Lv2Process::latch_rsx_xrgb_readback(Memory& m) noexcept {
        m.read(put,4)!=frame.guest_put || m.read(get,4)!=frame.guest_get || m.read(ref,4)!=frame.guest_ref ||
        m.read(gcm_first_segment_->context+8,4)!=gcm_first_segment_->io+frame.guest_put ||
        m.read_rsx_io_word(frame.flip_io)!=0x0004feacu || m.read_rsx_io_word(frame.flip_io+4)!=frame.selected.id ||
-       report.context_id!=rsx_context_->id || report.committed_events!=3 || report.ticks[0]!=frame.begin_tick ||
+       report.context_id!=rsx_context_->id || report.committed_events!=frame.end_tick || report.ticks[0]!=frame.begin_tick ||
        report.ticks[1]!=frame.end_tick || m.read(report_base,8)!=frame.begin_tick || m.read(report_base+16,8)!=frame.end_tick ||
        m.read(report_base+8,8)!=0 || m.read(report_base+24,8)!=0 ||
        label.index!=frame.backend_index || label.value!=frame.backend_value || label.index>=256 ||
@@ -1903,6 +1942,51 @@ bool Lv2Process::latch_experimental_prefix_flip(Memory& m) noexcept {
     flip_waiting_->done=true;
     return true;
 }
+bool Lv2Process::ready_xrgb_second_frame(const Memory& m) const noexcept {
+    if(!rsx_xrgb_sequential_frames_ || rsx_xrgb_sequential_frames_->first_history ||
+       rsx_xrgb_sequential_frames_->second.pending || rsx_xrgb_sequential_frames_->second.captured ||
+       !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->captured ||
+       rsx_xrgb_headless_readback_->pending || !rsx_xrgb_completion_model_ || !rsx_xrgb_completion_model_->completed ||
+       !rsx_xrgb_logical_timestamp_reads_ || !rsx_xrgb_logical_timestamp_reads_->counts[0] || !rsx_xrgb_logical_timestamp_reads_->counts[1] ||
+       !rsx_xrgb_logical_timestamp_reads_->logical_timing_only || !rsx_xrgb_poll_sleep_ || rsx_xrgb_poll_sleep_->completed!=1 ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || flip_waiting_->completed_queries!=1 || flip_waiting_->resets!=2 ||
+       !gcm_xrgb_wait_flip_ea_ || !gcm_first_segment_ || !rsx_context_ || !display_setup_ ||
+       !rsx_local_report_model_ || !rsx_xrgb_preserve_storage_model_ || !rsx_xrgb_preserve_storage_model_->committed_clear ||
+       !rsx_xrgb_backend_label_model_ || !rsx_xrgb_backend_label_model_->committed_release ||
+       !m.has_rsx_context() || !m.has_rsx_device())return false;
+    const auto& first=*rsx_xrgb_headless_readback_->captured;
+    const auto& d=first.selected.descriptor;
+    const auto& event=*rsx_xrgb_completion_model_->completed;
+    const auto& report=*rsx_local_report_model_;
+    const auto& store=*rsx_xrgb_preserve_storage_model_;
+    const auto& release=*rsx_xrgb_backend_label_model_->committed_release;
+    const auto& g=*gcm_first_segment_;
+    constexpr auto rb=reports+0x1400;
+    if(!first.logical_timing_only || !first.raw_x_uncalibrated || !event.logical_timing_only || !event.raw_x_uncalibrated ||
+       event.context_id!=rsx_context_->id || event.guest_put!=first.guest_put || event.flip_io!=first.flip_io ||
+       event.buffer_id!=first.selected.id || event.due>clock_us_ || first.selected.id>=display_setup_->buffers.size() ||
+       !display_setup_->buffers[first.selected.id] || *display_setup_->buffers[first.selected.id]!=d ||
+       first.guest_put!=first.guest_get || rsx_context_->fifo_get!=first.guest_get || rsx_context_->fifo_ref!=first.guest_ref ||
+       m.read(get,4)!=first.guest_get || m.read(ref,4)!=first.guest_ref ||
+       *gcm_xrgb_wait_flip_ea_!=g.io+first.guest_put || m.read_rsx_io_word(first.guest_put)!=0x00080064 ||
+       m.read_rsx_io_word(first.guest_put+4)!=0x10 || m.read_rsx_io_word(first.guest_put+8)!=0 ||
+       m.read_rsx_io_word(first.flip_io)!=0x0004feacu || m.read_rsx_io_word(first.flip_io+4)!=first.selected.id ||
+       report.context_id!=rsx_context_->id || report.committed_events!=first.end_tick || report.committed_depth_clears!=1 ||
+       report.ticks[0]!=first.begin_tick || report.ticks[1]!=first.end_tick || !store.raw_x_uncalibrated ||
+       m.read(rb,8)!=first.begin_tick || m.read(rb+16,8)!=first.end_tick || m.read(rb+8,8)!=0 || m.read(rb+24,8)!=0 ||
+       release.index!=first.backend_index || release.value!=first.backend_value || release.index>=256 || release.index==1 ||
+       m.read(reports+16u*release.index,4)!=release.value || m.read(reports+0x10,8)!=0 || m.read(reports+0x18,8)!=0)
+       return false;
+    const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+    const auto ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+    const auto& rgb=rsx_xrgb_headless_readback_->rgb_pixels;
+    if(!d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
+       d.pitch<d.width*4u || m.data_prefix(ea,span,false)!=span || rgb.size()!=static_cast<std::size_t>(d.width)*d.height*3)
+        return false;
+    for(std::uint32_t y=0;y<d.height;++y)for(std::uint32_t x=0;x<d.width;++x)
+        for(unsigned c=0;c<3;++c)if(m.read(ea+static_cast<std::uint64_t>(y)*d.pitch+4*x+1+c,1)!=rgb[(static_cast<std::size_t>(y)*d.width+x)*3+c])return false;
+    return true;
+}
 Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     // Explicit SDK enqueue-only model of s32 gcmSetFlip(context,u8).
     // Unlike the separately modeled reference modern default-context PUT
@@ -1917,7 +2001,9 @@ Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     const auto id=p.gpr[4];
     if(id>255 || p.gpr[3]!=g.context)return Stop::model_limit;
     if(id>7){p.gpr[3]=signed_result(0x802100ffu);return Stop::running;}
-    if(!display_setup_->buffers[static_cast<std::size_t>(id)] || flip_append_->commands ||
+    const bool second=flip_append_->commands==1 && rsx_xrgb_sequential_frames_ && ready_xrgb_second_frame(m) &&
+        id!=rsx_xrgb_headless_readback_->captured->selected.id;
+    if(!display_setup_->buffers[static_cast<std::size_t>(id)] || (flip_append_->commands && !second) ||
        !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) || !m.covers(g.context,16))return Stop::model_limit;
     const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
     const auto ctrl_put=m.read(put,4),ctrl_get=m.read(get,4);
@@ -1933,12 +2019,167 @@ Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     append.last_ea=static_cast<std::uint32_t>(current);append.last_id=static_cast<std::uint32_t>(id);
     p.gpr[3]=0;return Stop::running;
 }
+bool Lv2Process::valid_xrgb_poll_sleep(const Memory& m,bool completed) const noexcept {
+    if(!rsx_xrgb_poll_sleep_ || !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->captured ||
+       rsx_xrgb_headless_readback_->pending || !gcm_xrgb_wait_flip_ea_ || !gcm_first_segment_ ||
+       !rsx_context_ || !m.has_rsx_context() || !m.has_rsx_device() || !flip_waiting_ ||
+       !flip_waiting_->status_known || flip_waiting_->done!=completed || flip_waiting_->waiting_queries!=1 ||
+       flip_waiting_->completed_queries || !rsx_xrgb_backend_label_model_ ||
+       !rsx_xrgb_backend_label_model_->committed_release)return false;
+    const auto& f=*rsx_xrgb_headless_readback_->captured;
+    const auto& g=*gcm_first_segment_;
+    const auto& label=*rsx_xrgb_backend_label_model_->committed_release;
+    return f.guest_put==f.guest_get && rsx_context_->fifo_get==f.guest_get && rsx_context_->fifo_ref==f.guest_ref &&
+        m.read(put,4)==f.guest_put && m.read(get,4)==f.guest_get && m.read(ref,4)==f.guest_ref &&
+        *gcm_xrgb_wait_flip_ea_==static_cast<std::uint64_t>(g.io)+f.guest_put &&
+        m.read(g.context+8,4)==static_cast<std::uint64_t>(*gcm_xrgb_wait_flip_ea_)+12 &&
+        m.read_rsx_io_word(f.guest_put)==0x00080064u && m.read_rsx_io_word(f.guest_put+4)==0x10u &&
+        m.read_rsx_io_word(f.guest_put+8)==0u && label.index<256 && label.index!=1 &&
+        label.index==f.backend_index && label.value==f.backend_value && m.read(reports+label.index*16u,4)==label.value &&
+        m.data_prefix(reports+0x10,16,false)==16;
+}
+bool Lv2Process::valid_xrgb_completion_frame(const Memory& m) const noexcept {
+    if(!valid_xrgb_poll_sleep(m) || !rsx_surface_state_ || !rsx_surface_state_->complete || !display_setup_ ||
+       !rsx_xrgb_preserve_storage_model_ || !rsx_xrgb_preserve_storage_model_->raw_x_uncalibrated ||
+       !rsx_xrgb_preserve_storage_model_->committed_clear || !rsx_local_report_model_)return false;
+    const auto& h=*rsx_xrgb_headless_readback_;
+    const auto& f=*h.captured;
+    const auto& d=f.selected.descriptor;
+    const auto& c=*rsx_xrgb_preserve_storage_model_->committed_clear;
+    const auto& s=*rsx_surface_state_;
+    const auto& r=*rsx_local_report_model_;
+    const auto local=m.rsx_local_size();
+    const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+    const auto zspan=static_cast<std::uint64_t>(c.depth_pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+    const auto color=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+    const auto depth=static_cast<std::uint64_t>(Memory::rsx_local_base)+c.depth_offset;
+    constexpr auto rb=reports+0x1400;
+    if(!f.logical_timing_only || !f.raw_x_uncalibrated || f.selected.id>=display_setup_->buffers.size() ||
+       !display_setup_->buffers[f.selected.id] || *display_setup_->buffers[f.selected.id]!=d ||
+       !d.width || !d.height || d.width>RsxXrgbHeadlessReadback::max_width || d.height>RsxXrgbHeadlessReadback::max_height ||
+       d.pitch<d.width*4u || c.depth_pitch<d.width*4u || d.offset>=local || span>local-d.offset ||
+       c.depth_offset>=local || zspan>local-c.depth_offset || s.color_span!=span || s.depth_span!=zspan ||
+       !s.offset[0] || !s.pitch[0] || *s.offset[0]!=d.offset || *s.pitch[0]!=d.pitch ||
+       !s.format || (*s.format&0xffffu)!=0x145u || !s.offset[4] || !s.pitch[4] ||
+       *s.offset[4]!=c.depth_offset || *s.pitch[4]!=c.depth_pitch || s.width!=d.width || s.height!=d.height ||
+       m.read_rsx_io_word(f.flip_io)!=0x0004feacu || m.read_rsx_io_word(f.flip_io+4)!=f.selected.id ||
+       m.read(gcm_first_segment_->context+12,4)!=gcm_first_segment_->callback ||
+       c.color_offset!=d.offset || c.color_pitch!=d.pitch || c.width!=d.width || c.height!=d.height ||
+       !c.x_storage_unknown || c.rgb_mask!=0xffffffu || c.zmask!=UINT32_MAX ||
+       m.data_prefix(color,span,false)!=span || m.data_prefix(depth,zspan,false)!=zspan ||
+       h.rgb_pixels.size()!=static_cast<std::size_t>(d.width)*d.height*3 ||
+       r.context_id!=rsx_context_->id || r.committed_events!=3 || r.ticks[0]!=f.begin_tick || r.ticks[1]!=f.end_tick ||
+       m.read(rb,8)!=f.begin_tick || m.read(rb+16,8)!=f.end_tick || m.read(rb+8,8)!=0 || m.read(rb+24,8)!=0)
+        return false;
+    for(std::uint32_t y=0;y<d.height;++y)for(std::uint32_t x=0;x<d.width;++x){
+        const auto ea=color+static_cast<std::uint64_t>(y)*d.pitch+4*x;
+        if((m.read(ea,4)&0xffffffu)!=c.rgb || m.read(depth+static_cast<std::uint64_t>(y)*c.depth_pitch+4*x,4)!=c.zstencil)return false;
+        const auto at=(static_cast<std::size_t>(y)*d.width+x)*3;
+        for(unsigned k=0;k<3;++k)if(m.read(ea+1+k,1)!=h.rgb_pixels[at+k])return false;
+    }
+    return true;
+}
+bool Lv2Process::schedule_rsx_xrgb_completion(Ppu& p,Memory& m,std::uint32_t buffer_id,
+    std::uint32_t flip_io,std::uint64_t due) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || terminal_ || !blocked_ || blocked_->cpu.reason!=Stop::timer_wait ||
+       !rsx_xrgb_completion_model_ || rsx_xrgb_completion_model_->pending || rsx_xrgb_completion_model_->completed ||
+       !rsx_xrgb_poll_sleep_ || !rsx_xrgb_poll_sleep_->pending_pc || p.pc!=*rsx_xrgb_poll_sleep_->pending_pc ||
+       p.gpr[3]!=200 || p.gpr[11]!=141 || due<=clock_us_ || due>wake_us_ || !valid_xrgb_completion_frame(m))return false;
+    const auto& f=*rsx_xrgb_headless_readback_->captured;
+    if(buffer_id!=f.selected.id || flip_io!=f.flip_io || m.data_prefix(reports+0x10,16,true)!=16)return false;
+    for(unsigned i=0;i<4;++i)if(m.read(reports+0x10+4*i,4)!=rsx_xrgb_poll_sleep_->reserved_slot[i])return false;
+    rsx_xrgb_completion_model_->pending=RsxXrgbCompletionEvent{rsx_context_->id,buffer_id,flip_io,f.guest_put,due,true,true};
+    return true;
+}
+bool Lv2Process::deliver_rsx_xrgb_completion(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || terminal_ || !blocked_ || blocked_->cpu.reason!=Stop::timer_wait ||
+       !rsx_xrgb_completion_model_ || !rsx_xrgb_completion_model_->pending || rsx_xrgb_completion_model_->completed ||
+       !rsx_xrgb_poll_sleep_ || !rsx_xrgb_poll_sleep_->pending_pc || p.pc!=*rsx_xrgb_poll_sleep_->pending_pc ||
+       p.gpr[3]!=200 || p.gpr[11]!=141 || !valid_xrgb_completion_frame(m))return false;
+    auto& model=*rsx_xrgb_completion_model_;
+    const auto e=*model.pending;
+    const auto& f=*rsx_xrgb_headless_readback_->captured;
+    if(clock_us_!=e.due || clock_us_>wake_us_ || e.context_id!=rsx_context_->id || e.buffer_id!=f.selected.id ||
+       e.flip_io!=f.flip_io || e.guest_put!=f.guest_put || !e.logical_timing_only || !e.raw_x_uncalibrated ||
+       m.data_prefix(reports+0x10,16,true)!=16)return false;
+    for(unsigned i=0;i<4;++i)if(m.read(reports+0x10+4*i,4)!=rsx_xrgb_poll_sleep_->reserved_slot[i])return false;
+    // Explicit reference-model event. Device-owned wait slot only; separate
+    // CPU sleep remains pending. No PPU callback, IRQ, present or physical time.
+    for(unsigned i=0;i<4;++i)m.write(reports+0x10+4*i,4,0);
+    flip_waiting_->done=true;model.completed=e;model.pending.reset();
+    return true;
+}
+Stop Lv2Process::gcm_xrgb_logical_timestamp_import(Ppu& p,Memory& m) noexcept {
+    // Separate opt-in: read actual BE64 report timer, but values are model
+    // partial-order ordinals, not physical nanoseconds. No manufactured time.
+    const auto index=p.gpr[3];
+    if(main_cpu_!=&p || main_memory_!=&m || terminal_ || thread_pair_ || index>=2 ||
+       !rsx_xrgb_logical_timestamp_reads_ || !rsx_xrgb_logical_timestamp_reads_->logical_timing_only ||
+       !rsx_xrgb_completion_model_ || !rsx_xrgb_completion_model_->completed || rsx_xrgb_completion_model_->pending ||
+       !rsx_xrgb_headless_readback_ || !rsx_xrgb_headless_readback_->captured ||
+       !rsx_local_report_model_ || !rsx_context_ || !m.has_rsx_context() || !m.has_rsx_device() ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+       flip_waiting_->completed_queries!=1 || flip_waiting_->resets!=2)return Stop::model_limit;
+    const auto& frame=*rsx_xrgb_headless_readback_->captured;
+    const auto& event=*rsx_xrgb_completion_model_->completed;
+    const auto& report=*rsx_local_report_model_;
+    const auto at=reports+0x1400+16*index;
+    auto& count=rsx_xrgb_logical_timestamp_reads_->counts[static_cast<std::size_t>(index)];
+    if(!frame.raw_x_uncalibrated || !frame.logical_timing_only || !event.raw_x_uncalibrated || !event.logical_timing_only ||
+       event.context_id!=rsx_context_->id || event.guest_put!=frame.guest_put || event.buffer_id!=frame.selected.id ||
+       event.flip_io!=frame.flip_io || event.due>clock_us_ || report.context_id!=rsx_context_->id ||
+       report.committed_events!=3 || !report.ticks[index] || m.data_prefix(at,16,false)!=16 ||
+       rsx_context_->fifo_get!=frame.guest_get || m.read(put,4)!=frame.guest_put || m.read(get,4)!=frame.guest_get ||
+       m.read(ref,4)!=frame.guest_ref || count==UINT64_MAX)return Stop::model_limit;
+    const auto live=m.read(at,8);
+    if(live!=*report.ticks[index] || live!=(index==0?frame.begin_tick:frame.end_tick) || m.read(at+8,8)!=0)
+        return Stop::model_limit;
+    p.gpr[3]=live;++count;return Stop::running;
+}
+Stop Lv2Process::gcm_xrgb_wait_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
+    // Explicit reference-model void enqueue of contiguous offset/acquire
+    // registers. Strict/default and other profiles still refuse this import.
+    // No implicit service, reserved label write, status transition, callback,
+    // rollover, PPU block, or publication.
+    if(main_cpu_!=&p || main_memory_!=&m || terminal_ || thread_pair_ ||
+       gcm_xrgb_wait_flip_ea_ || !rsx_xrgb_headless_readback_ ||
+       !rsx_xrgb_headless_readback_->captured || rsx_xrgb_headless_readback_->pending ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+       !flip_append_ || flip_append_->commands!=1 || !gcm_first_segment_ ||
+       !rsx_context_ || !rsx_context_->fifo_ready || !m.has_rsx_context() || !m.has_rsx_device())
+        return Stop::model_limit;
+    const auto& g=*gcm_first_segment_;
+    const auto& frame=*rsx_xrgb_headless_readback_->captured;
+    const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
+    if(p.gpr[3]!=g.context || m.data_prefix(g.context,16,true)!=16 ||
+       begin!=g.io+GcmFirstSegment::first_begin || end!=g.io+GcmFirstSegment::first_end ||
+       m.read(g.context+12,4)!=g.callback || current<begin || current>end || end-current<12u ||
+       (current&3u) || current!=static_cast<std::uint64_t>(g.io)+frame.guest_put ||
+       frame.guest_get!=frame.guest_put || frame.guest_get!=frame.flip_io+8 ||
+       rsx_context_->fifo_get!=frame.guest_get || rsx_context_->fifo_ref!=frame.guest_ref ||
+       m.read(put,4)!=frame.guest_put || m.read(get,4)!=frame.guest_get || m.read(ref,4)!=frame.guest_ref ||
+       flip_append_->last_ea!=g.io+frame.flip_io || flip_append_->last_id!=frame.selected.id ||
+       m.read_rsx_io_word(frame.flip_io)!=0x0004feacu || m.read_rsx_io_word(frame.flip_io+4)!=frame.selected.id ||
+       (m.data_prefix(current,12,true)!=12 &&
+        !(m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) && m.covers(current,12))) ||
+       m.rsx_io_offset(current)!=current-g.io ||
+       m.rsx_io_offset(current+4)!=current+4-g.io || m.rsx_io_offset(current+8)!=current+8-g.io)
+        return Stop::model_limit;
+    m.write(current,4,0x00080064u); // incrementing count=2, offset/acquire
+    m.write(current+4,4,0x10u);     // reserved flip slot1 (not released here)
+    m.write(current+8,4,0u);
+    m.write(g.context+8,4,current+12);
+    gcm_xrgb_wait_flip_ea_=static_cast<std::uint32_t>(current);
+    return Stop::running; // void: all argument registers unchanged
+}
 Stop Lv2Process::flip_append_import(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || !flip_append_ ||
        !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || !display_setup_ ||
        !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
     const auto& g=*gcm_first_segment_;
     const auto id=static_cast<std::uint32_t>(p.gpr[4]);
+    if(rsx_xrgb_sequential_frames_ && flip_append_->commands &&
+       (flip_append_->commands!=1 || !ready_xrgb_second_frame(m) || id==rsx_xrgb_headless_readback_->captured->selected.id))return Stop::model_limit;
     if(p.gpr[3]!=g.context || id>=display_setup_->buffers.size() ||
        !display_setup_->buffers[id])return Stop::model_limit;
     const auto current=m.read(g.context+8,4),end=m.read(g.context+4,4);
@@ -3670,7 +3911,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     if (blocked_) {
         // A zero-instruction poll may still complete a wait. Never let a
         // different CPU or address space consume the pending event result.
-        if((pending_flag_wait_ || experimental_flip_sleep_pc_) && (main_cpu_!=&ppu || main_memory_!=&memory))
+        if((pending_flag_wait_ || experimental_flip_sleep_pc_ || (rsx_xrgb_poll_sleep_ && rsx_xrgb_poll_sleep_->pending_pc)) && (main_cpu_!=&ppu || main_memory_!=&memory))
             return {{Stop::model_limit,0,ppu.pc,0}};
         if (clock_us_ < wake_us_) {
             auto result = *blocked_;
@@ -3690,6 +3931,21 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(pending.out)memory.write(pending.out,8,flag->pattern);
             ppu.gpr[3]=signed_result(0x8001000b); // CELL_ETIMEDOUT
             ++event_flag_stats_.timeouts;pending_flag_wait_.reset();
+        }else if(rsx_xrgb_poll_sleep_ && rsx_xrgb_poll_sleep_->pending_pc){
+            auto& w=*rsx_xrgb_poll_sleep_;
+            const bool delivered=rsx_xrgb_completion_model_ && rsx_xrgb_completion_model_->completed;
+            if(rsx_xrgb_completion_model_ && rsx_xrgb_completion_model_->pending){
+                auto result=*blocked_;result.cpu.retired=0;return result;
+            }
+            bool valid=ppu.pc==*w.pending_pc && ppu.gpr[3]==200u && ppu.gpr[11]==141u && w.requested==1 && !w.completed &&
+                w.deadline==clock_us_ && valid_xrgb_poll_sleep(memory,delivered);
+            for(unsigned i=0;i<4;++i)valid=valid && memory.read(reports+0x10+4*i,4)==(delivered?0u:w.reserved_slot[i]);
+            if(!valid){
+                auto result=*blocked_;result.cpu.reason=Stop::model_limit;result.cpu.retired=0;
+                terminal_=result;w.pending_pc.reset();blocked_.reset();return result;
+            }
+            // Only the PPU sleep returns. No flip or reserved label signal.
+            ppu.gpr[3]=0;++w.completed;w.pending_pc.reset();
         }else if(experimental_flip_sleep_pc_){
             // Exactly the observed guest flip-poll usleep, with explicit
             // virtual wake on this process only. Neither waking nor time
@@ -3763,6 +4019,10 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 ?gcm_tiled_pitch_import(ppu,memory)
                 :gcm_debug_output_ && imp->gcm_debug_output()
                 ?gcm_debug_output_import(ppu,memory)
+                :rsx_xrgb_logical_timestamp_reads_ && imp->gcm_timestamp()
+                ?gcm_xrgb_logical_timestamp_import(ppu,memory)
+                :gcm_xrgb_wait_flip_enqueue_enabled_ && imp->gcm_wait_flip()
+                ?gcm_xrgb_wait_flip_enqueue_import(ppu,memory)
                 :gcm_sdk_flip_enqueue_enabled_ && imp->gcm_sdk_flip()
                 ?gcm_sdk_flip_enqueue_import(ppu,memory)
                 :flip_append_ && imp->flip_append()
@@ -3815,7 +4075,15 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 return *terminal_;
             }
             if (!arg) { ppu.gpr[3] = 0; break; }
-            if(rsx_context_){
+            if(rsx_context_ && rsx_xrgb_poll_sleep_){
+                auto& w=*rsx_xrgb_poll_sleep_;
+                if(number!=141 || arg!=200 || w.requested || w.completed || w.pending_pc ||
+                   !valid_xrgb_poll_sleep(memory)){
+                    trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+                }
+                w.pending_pc=ppu.pc;w.deadline=clock_us_+arg;++w.requested;
+                for(unsigned i=0;i<4;++i)w.reserved_slot[i]=static_cast<std::uint32_t>(memory.read(reports+0x10+4*i,4));
+            }else if(rsx_context_){
                 // Preserve the historical RSX timer guard except for the
                 // explicitly enabled one-shot experimental headless profile
                 // and exact observed polling syscall after a real latch.

@@ -1220,12 +1220,12 @@ void gcm_sdk_flip_direct(const std::vector<std::uint8_t>& b){
     std::cout<<"bounded private SDK flip enqueue cumulative direct checks="<<checks<<"\n";
 }
 
-void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper,bool gcm_label,bool gcm_graphics,bool pad_info,bool sdk_flip,bool xrgb_model,bool backend_model,bool readback_model,const char* capture_path){
+void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recursive,bool release,bool stat,bool seek,bool final_unlock,bool tls_lock,bool stdout_error,bool lwax,bool tls_recursive,bool mapped_tty,bool mapped_ramfs,bool pad_init,bool extra_object,bool second_map,bool gcm_mmapper,bool gcm_label,bool gcm_graphics,bool pad_info,bool sdk_flip,bool xrgb_model,bool backend_model,bool readback_model,bool post_observe,bool post_wait_model,bool post_sleep_model,bool post_completion_model,bool post_timestamp_model,bool post_two_frame_model,const char* capture_path){
     constexpr bool advance_chmod=true;
     constexpr bool advance=true;
     Memory m(1u<<25);auto e=load_elf(b,m,options);CHECK(e && e.tls);
     CHECK(m.enable_large_user_arena());if(extra_object)CHECK(m.enable_extended_mmapper_quota());if(gcm_mmapper)CHECK(m.enable_second_mmapper_rsx_io());Lv2Process proc(e.tls);
-    CHECK(readback_model?proc.enable_rsx_xrgb_headless_readback(255):backend_model?proc.enable_rsx_xrgb_backend_label_model(255):xrgb_model?proc.enable_rsx_xrgb_preserve_storage_model():proc.enable_rsx_clear_state());CHECK(proc.enable_sparse_spinlock_initialize());
+    CHECK(readback_model?proc.enable_rsx_xrgb_headless_readback(255):backend_model?proc.enable_rsx_xrgb_backend_label_model(255):xrgb_model?proc.enable_rsx_xrgb_preserve_storage_model():proc.enable_rsx_clear_state());if(post_wait_model)CHECK(proc.enable_gcm_xrgb_wait_flip_enqueue());if(post_sleep_model)CHECK(proc.enable_rsx_xrgb_poll_sleep());if(post_completion_model)CHECK(proc.enable_rsx_xrgb_completion_model());if(post_timestamp_model)CHECK(proc.enable_rsx_xrgb_logical_timestamp_reads());if(post_two_frame_model)CHECK(proc.enable_rsx_xrgb_sequential_frames());CHECK(proc.enable_sparse_spinlock_initialize());
     CHECK(proc.enable_mmapper_address_reservation());CHECK(proc.enable_sparse_spinlock_lock());
     CHECK(proc.enable_sparse_spinlock_unlock());CHECK(proc.enable_mmapper_memory_object());CHECK(proc.enable_mmapper_search_map());CHECK(proc.enable_mapped_lwmutex_create());CHECK(proc.enable_mapped_lwmutex_lock());CHECK(proc.enable_initial_tls_lwmutex_create());CHECK(proc.enable_rsxtimestamp_ram_output());CHECK(proc.enable_rsxtimestamp_virtual_chmod());
     if(second)CHECK(proc.enable_initial_tls_second_lwmutex_create());
@@ -1979,12 +1979,155 @@ void actual(const std::vector<std::uint8_t>& b,bool second,bool third,bool recur
     std::cout<<(readback_model?"OBSERVER halt-after-accepted-PUT=":prior_lwax_checkpoint?"PRIOR checkpoint-before-LWAX=":advance?"NATURAL stop=":"PRIOR milestone=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<std::dec
         <<" retired="<<retired<<" imports="<<proc.import_calls()<<" initialized="<<proc.sparse_spinlock_initializations()
         <<" acquired="<<proc.sparse_spinlock_locks()<<" released="<<proc.sparse_spinlock_unlocks()<<" GCMcontext="<<bool(proc.gcm_first_segment())<<" accepted_publications="<<proc.rsx_fifo_stats().publishes<<"\n";
+    if(post_observe){
+        CHECK(proc.rsx_xrgb_headless_readback()->captured&&!proc.flip_waiting()->done);
+        const auto& g=*proc.gcm_first_segment();
+        constexpr U ctrl=Memory::rsx_context_base+0x40,bank=Memory::rsx_context_base+2*Memory::rsx_device_bytes;
+        std::vector<std::uint32_t> first_live_raw;
+        if(post_two_frame_model){
+            const auto& d=proc.rsx_xrgb_headless_readback()->captured->selected.descriptor;
+            const auto color_base=U(Memory::rsx_local_base)+d.offset;
+            first_live_raw.reserve(static_cast<std::size_t>(d.width)*d.height);
+            for(unsigned y=0;y<d.height;++y)for(unsigned x=0;x<d.width;++x)first_live_raw.push_back(static_cast<std::uint32_t>(m.read(color_base+U(y)*d.pitch+4*x,4)));
+        }
+
+        for(unsigned n=0;n<(post_timestamp_model?12000u:2048u);++n){
+            const auto pc=p.pc;std::uint32_t w=0;const auto* imp=proc.imports().at_trap(pc);const bool fetched=m.fetch32(pc,w);CHECK(imp||fetched);
+            std::cout<<"POST before pc=0x"<<std::hex<<pc<<" opcode=0x"<<w<<" r3=0x"<<p.gpr[3]<<" r4=0x"<<p.gpr[4]<<" r11=0x"<<p.gpr[11];
+            if(imp)std::cout<<" import="<<imp->library<<":0x"<<imp->nid;
+            std::cout<<std::dec<<" after="<<retired<<"\n";
+            if(imp&&imp->gcm_wait_flip()){
+                const auto current=m.read(g.context+8,4);
+                std::cout<<"WAIT guard gcm ctx prefix="<<m.data_prefix(g.context,16,true)<<" current prefix="<<m.data_prefix(current,12,true)<<" covers="<<m.covers(current,12)
+                    <<" io="<<std::hex<<g.io<<" begin="<<m.read(g.context,4)<<" end="<<m.read(g.context+4,4)<<" callback="<<m.read(g.context+12,4)<<" actual_cb="<<g.callback
+                    <<" offsets="<<m.rsx_io_offset(current).value_or(UINT32_MAX)<<","<<m.rsx_io_offset(current+4).value_or(UINT32_MAX)<<","<<m.rsx_io_offset(current+8).value_or(UINT32_MAX)<<std::dec<<"\n";
+            }
+            r=proc.run(p,m,1);retired+=r.cpu.retired;
+            if(imp&&imp->gcm_timestamp()&&r.cpu.reason==Stop::budget){
+                CHECK(post_timestamp_model&&proc.rsx_xrgb_logical_timestamp_reads()->logical_timing_only);
+                CHECK(p.gpr[3]==1u||p.gpr[3]==3u);
+                std::cout<<"POST timestamp getter actual committed ordinal "<<p.gpr[3]<<" (not physical ns)\n";
+            }
+            if(imp&&imp->gcm_wait_flip()&&r.cpu.reason==Stop::budget){
+                CHECK(proc.gcm_xrgb_wait_flip_ea()==g.io+0x10e4&&m.read(g.context+8,4)==g.io+0x10f0);
+                CHECK(m.read_rsx_io_word(0x10e4)==0x00080064&&m.read_rsx_io_word(0x10e8)==0x10&&m.read_rsx_io_word(0x10ec)==0);
+                CHECK(m.read(bank+0x10,4)==0x1337c0d3&&p.gpr[3]==g.context);
+                std::cout<<"POST reference wait enqueue 3 words, no publication or completion\n";
+            }
+            if(!post_completion_model || !proc.rsx_xrgb_completion_model()->completed)CHECK(!proc.flip_waiting()->done&&!proc.flip_waiting()->completed_queries);
+            if(post_two_frame_model&&proc.rsx_xrgb_sequential_frames()->second.pending){
+                const auto& seq=*proc.rsx_xrgb_sequential_frames();
+                CHECK(proc.rsx_fifo_stats().publishes==2&&r.cpu.reason==Stop::budget&&r.cpu.retired==1&&seq.first_history);
+                CHECK(retired==24566&&proc.import_calls()==126&&pc==0x11790&&w==0x913f0000u&&p.pc==0x11794);
+                CHECK(seq.first_history->reports.ticks[0]==1&&seq.first_history->reports.ticks[1]==3&&seq.first_history->reports.committed_events==3&&seq.first_history->label.value==1);
+                CHECK(proc.rsx_local_report_model()->ticks[0]==4&&proc.rsx_local_report_model()->ticks[1]==6&&proc.rsx_local_report_model()->committed_events==6&&proc.rsx_local_report_model()->committed_depth_clears==2);
+
+                const auto& f=*seq.second.pending;
+                CHECK(f.selected.id==1&&f.selected.descriptor.offset==0x0f1f6f80u&&f.selected.descriptor.width==1280&&f.selected.descriptor.height==720);
+                CHECK(f.begin_tick==4&&f.end_tick==6&&f.backend_index==255&&f.backend_value==2&&f.raw_x_uncalibrated&&f.logical_timing_only);
+                CHECK(!proc.flip_waiting()->done&&proc.flip_waiting()->completed_queries==1&&!proc.rsx_xrgb_completion_model()->pending);
+                CHECK(m.read(ctrl,4)==f.guest_put&&m.read(ctrl+4,4)==f.guest_get&&m.read(ctrl+8,4)==UINT32_MAX&&m.read(bank+0xff0,4)==2&&m.read(bank+0x10,8)==0&&m.read(bank+0x18,8)==0);
+                CHECK(proc.latch_rsx_xrgb_readback(m)&&seq.second.captured&&!seq.second.pending&&seq.second.rgb_pixels.size()==2764800);
+                const auto& d=seq.second.captured->selected.descriptor;
+                const auto& first=proc.rsx_xrgb_headless_readback()->captured->selected.descriptor;
+                const auto color_base=U(Memory::rsx_local_base)+d.offset,first_base=U(Memory::rsx_local_base)+first.offset;
+                const auto zbase=U(Memory::rsx_local_base)+proc.rsx_xrgb_preserve_storage_model()->committed_clear->depth_offset;
+                std::vector<std::uint8_t> second_raw,z;
+                if(capture_path){second_raw.reserve(3686400);z.reserve(3686400);}
+                for(unsigned y=0;y<d.height;++y)for(unsigned x=0;x<d.width;++x){
+                    const auto i=y*d.width+x;const auto at=color_base+U(y)*d.pitch+4*x,first_at=first_base+U(y)*first.pitch+4*x;
+                    CHECK(m.read(first_at,4)==first_live_raw[i]&&(m.read(at,4)&0xffffffu)==0x00fd0200u&&m.read(zbase+U(y)*d.pitch+4*x,4)==0xffffff00u);
+                    for(unsigned c=0;c<3;++c)CHECK(seq.second.rgb_pixels[3*i+c]==m.read(at+1+c,1));
+                    if(capture_path)for(unsigned c=0;c<4;++c){second_raw.push_back(static_cast<std::uint8_t>(m.read(at+c,1)));z.push_back(static_cast<std::uint8_t>(m.read(zbase+U(y)*d.pitch+4*x+c,1)));}
+                }
+                CHECK(model_before.size()==3*921600+0x9400/4);
+                for(const auto& [address,word]:model_before){
+                    U expected_word=word;
+                    if(address>=first_base&&address<first_base+3686400)expected_word=(word&0xff000000u)|0x00fe0100u;
+                    else if(address>=color_base&&address<color_base+3686400)expected_word=(word&0xff000000u)|0x00fd0200u;
+                    else if(address>=zbase&&address<zbase+3686400)expected_word=0xffffff00u;
+                    else if(address>=bank+0x10&&address<bank+0x20)expected_word=0;
+                    else if(address==bank+0xff0)expected_word=2;
+                    else if(address>=bank+0x1400&&address<bank+0x1420){const U rel=address-(bank+0x1400);expected_word=(rel==4)?4:(rel==20)?6:0;}
+                    CHECK(m.read(address,4)==expected_word);
+                }
+                std::cout<<"SECOND full backing comparison checked "<<model_before.size()<<" original words; both raw X bytes preserved, report bank changes only declared fields\n";
+                CHECK(!proc.latch_rsx_xrgb_readback(m)&&!proc.flip_waiting()->done);
+                if(capture_path){
+                    const auto write=[&](const std::string& path,const auto& bytes){CHECK(!std::filesystem::exists(path));std::ofstream fstream(path,std::ios::binary);CHECK(fstream);fstream.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));CHECK(fstream);};
+                    const std::string prefix=std::string(capture_path)+".second";
+                    write(prefix+".rgb",seq.second.rgb_pixels);write(prefix+".xrgb-be",second_raw);write(prefix+".z24s8",z);
+                }
+                for(U at=0x10e4;at<f.guest_put;at+=4){const auto packet_word=m.read_rsx_io_word(at);CHECK(packet_word&&*packet_word==m.read(g.io+at,4));std::cout<<"SECOND published word io=0x"<<std::hex<<at<<" value=0x"<<*packet_word<<std::dec<<"\n";}
+                std::cout<<"SECOND accepted actual guest PUT; distinct registered buffer1, 1280x720 RGBfd0200, preserved first capture, report ordinals4/6, label255=2, WAITING; no guest completion or physical present\n";
+                break;
+            }
+            CHECK(proc.rsx_fifo_stats().publishes==1);
+            if(!post_two_frame_model || r.cpu.reason==Stop::budget)CHECK(m.read(ctrl,4)==0x10e4);
+            CHECK(m.read(ctrl+4,4)==0x10e4&&m.read(ctrl+8,4)==UINT32_MAX&&m.read(bank+0xff0,4)==1);
+
+            if(post_sleep_model&&r.cpu.reason==Stop::timer_wait){
+                CHECK(retired==22140&&proc.import_calls()==117&&r.syscall==141&&r.cpu.pc==0x214a4&&p.gpr[3]==200);
+                CHECK(proc.wake_us()==200&&proc.clock_us()==0&&proc.flip_waiting()->waiting_queries==1&&!proc.flip_waiting()->done);
+                const auto before=p.gpr;const auto resume_pc=p.pc;
+                if(post_completion_model){
+                    const auto& f=*proc.rsx_xrgb_headless_readback()->captured;
+                    constexpr U due=137; // arbitrary explicitly supplied diagnostic time, not measured vsync
+                    CHECK(proc.schedule_rsx_xrgb_completion(p,m,f.selected.id,f.flip_io,due));
+                    CHECK(!proc.advance_to(200)&&proc.advance_to(due-1)&&!proc.deliver_rsx_xrgb_completion(p,m));
+                    CHECK(!proc.flip_waiting()->done&&m.read(bank+0x10,4)==0x1337c0d3&&proc.advance_to(due));
+                    CHECK(proc.deliver_rsx_xrgb_completion(p,m)&&proc.flip_waiting()->done&&proc.clock_us()==due&&proc.wake_us()==200);
+                    CHECK(!proc.deliver_rsx_xrgb_completion(p,m)&&proc.rsx_xrgb_completion_model()->completed->logical_timing_only&&proc.rsx_xrgb_completion_model()->completed->raw_x_uncalibrated);
+                    for(unsigned i=0;i<4;++i)CHECK(!m.read(bank+0x10+4*i,4));
+                    std::cout<<"POST explicit caller-chosen logical completion at virtual137us, slot1 reset, no physical vblank/IRQ/present\n";
+                }
+                CHECK(!proc.advance_to(201)&&proc.advance_to(199)&&!proc.advance_to(198));
+                CHECK(proc.run(p,m,0).cpu.reason==Stop::timer_wait&&p.gpr==before&&p.pc==resume_pc);
+                CHECK(proc.advance_to(200));r=proc.run(p,m,0);
+                auto expected_regs=before;expected_regs[3]=0;
+                CHECK(r.cpu.reason==Stop::budget&&!r.cpu.retired&&p.gpr==expected_regs&&p.pc==resume_pc&&!proc.wake_us());
+                CHECK(proc.rsx_xrgb_poll_sleep()->requested==1&&proc.rsx_xrgb_poll_sleep()->completed==1&&proc.flip_waiting()->done==post_completion_model&&m.read(bank+0x10,4)==(post_completion_model?0u:0x1337c0d3u));
+                std::cout<<"POST first virtual sleep actually waits, host advances to 200us, PPU wake only; no additional signal\n";
+            }
+            if(r.cpu.reason!=Stop::budget)break;
+        }
+        if(post_two_frame_model){
+            CHECK(proc.rsx_xrgb_logical_timestamp_reads()->counts[0]==1&&proc.rsx_xrgb_logical_timestamp_reads()->counts[1]==1);
+            CHECK(proc.clock_us()==200&&proc.flip_waiting()->completed_queries==1&&proc.flip_waiting()->resets==2&&!proc.flip_waiting()->done);
+        }else if(post_timestamp_model){
+            CHECK(proc.rsx_xrgb_logical_timestamp_reads()->counts[0]==1&&proc.rsx_xrgb_logical_timestamp_reads()->counts[1]==1);
+            CHECK(proc.clock_us()==200&&proc.flip_waiting()->completed_queries==1&&proc.flip_waiting()->resets==2&&!proc.flip_waiting()->done);
+            CHECK(retired==24502&&proc.import_calls()==124&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x1ff0398&&r.cpu.opcode==0x44000002&&r.cpu.detail==0xdc09357e&&p.gpr[3]==g.context&&p.gpr[4]==1);
+            CHECK(m.read(g.context+8,4)==g.io+0x11cc&&m.read(bank+0x10,4)==0&&m.read(bank+0xff0,4)==1);
+            for(U at=0x10e4;at<0x11cc;at+=4){const auto w=m.read_rsx_io_word(at);CHECK(w&&*w==m.read(g.io+at,4));std::cout<<"SECOND queued word io=0x"<<std::hex<<at<<" value=0x"<<*w<<std::dec<<"\n";}
+
+        }else if(post_completion_model){
+            CHECK(proc.rsx_xrgb_completion_model()->completed&&!proc.rsx_xrgb_completion_model()->pending&&proc.rsx_xrgb_poll_sleep()->completed==1&&proc.clock_us()==200);
+            CHECK(proc.flip_waiting()->completed_queries==1&&proc.flip_waiting()->resets==2&&!proc.flip_waiting()->done);
+            CHECK(retired==22232&&proc.import_calls()==120&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff0218&&r.cpu.opcode==0x44000002&&r.cpu.detail==0x5a41c10f&&p.gpr[3]==0);
+            CHECK(m.read(bank+0x10,4)==0&&m.read(bank+0xff0,4)==1&&m.read(g.context+8,4)==g.io+0x10f0);
+        }else if(post_sleep_model){
+            CHECK(retired==22254&&proc.import_calls()==119&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x214a4&&p.gpr[11]==141&&p.gpr[3]==200);
+            CHECK(proc.clock_us()==200&&proc.flip_waiting()->waiting_queries==2&&!proc.flip_waiting()->done&&proc.rsx_xrgb_poll_sleep()->completed==1);
+        }else if(post_wait_model){
+            CHECK(retired==22140&&proc.import_calls()==117&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x214a4&&r.cpu.opcode==0x44000002&&p.gpr[11]==141&&p.gpr[3]==200);
+            CHECK(proc.gcm_xrgb_wait_flip_ea()==g.io+0x10e4&&m.read(g.context+8,4)==g.io+0x10f0&&proc.flip_waiting()->waiting_queries==1&&!proc.clock_us());
+            CHECK(m.read_rsx_io_word(0x10e4)==0x00080064&&m.read_rsx_io_word(0x10e8)==0x10&&m.read_rsx_io_word(0x10ec)==0);
+        }else{
+            CHECK(retired==21972&&proc.import_calls()==112&&r.cpu.reason==Stop::unhandled_import&&r.cpu.pc==0x1ff04c8&&r.cpu.opcode==0x44000002&&r.cpu.detail==0x983fb9aa&&p.gpr[3]==g.context);
+            CHECK(!proc.gcm_xrgb_wait_flip_ea()&&m.read(g.context+8,4)==g.io+0x10e4&&!proc.flip_waiting()->waiting_queries&&!proc.clock_us());
+        }
+        std::cout<<(post_two_frame_model&&proc.rsx_fifo_stats().publishes==2?"POST observer halt-after-second-accepted-PUT=":"POST natural stop=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail
+            <<" r3=0x"<<p.gpr[3]<<" r4=0x"<<p.gpr[4]<<" current=0x"<<m.read(g.context+8,4)<<" label1=0x"<<m.read(bank+0x10,4)
+            <<" label255=0x"<<m.read(bank+0xff0,4)<<" PUT=0x"<<m.read(ctrl,4)<<" GET=0x"<<m.read(ctrl+4,4)<<" REF=0x"<<m.read(ctrl+8,4)
+            <<std::dec<<" retired="<<retired<<" imports="<<proc.import_calls()<<" waiting_queries="<<proc.flip_waiting()->waiting_queries<<" clock_us="<<proc.clock_us()<<" done="<<proc.flip_waiting()->done<<"\n";
+    }
     std::cout<<"public mmapper mapping checks="<<checks<<" no game or physical render claim\n";
 }
 int main(int argc,char** argv){
-    CHECK(argc==2 || ((argc==3||argc==4) && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper"||std::string_view(argv[2])=="--gcm-label"||std::string_view(argv[2])=="--gcm-graphics"||std::string_view(argv[2])=="--pad-info"||std::string_view(argv[2])=="--sdk-flip"||std::string_view(argv[2])=="--sdk-flip-xrgb-model"||std::string_view(argv[2])=="--sdk-flip-backend-model"||std::string_view(argv[2])=="--sdk-flip-xrgb-readback")));
-    CHECK(argc!=4||std::string_view(argv[2])=="--sdk-flip-xrgb-readback");
-    auto b=file(argv[1]);direct(b);const bool second=argc>=3,readback_model=second&&std::string_view(argv[2])=="--sdk-flip-xrgb-readback",backend_model=readback_model||(second&&std::string_view(argv[2])=="--sdk-flip-backend-model"),xrgb_model=backend_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-model"),sdk_flip=xrgb_model||(second&&std::string_view(argv[2])=="--sdk-flip"),pad_info=sdk_flip||(second&&std::string_view(argv[2])=="--pad-info"),gcm_graphics=pad_info||(second&&std::string_view(argv[2])=="--gcm-graphics"),gcm_label=gcm_graphics||(second&&std::string_view(argv[2])=="--gcm-label"),gcm_mmapper=gcm_label||(second&&std::string_view(argv[2])=="--gcm-mmapper"),second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
+    CHECK(argc==2 || ((argc==3||argc==4) && (std::string_view(argv[2])=="--second"||std::string_view(argv[2])=="--third"||std::string_view(argv[2])=="--recursive"||std::string_view(argv[2])=="--recursive-unlock"||std::string_view(argv[2])=="--fstat"||std::string_view(argv[2])=="--lseek"||std::string_view(argv[2])=="--final-unlock"||std::string_view(argv[2])=="--tls-second-lock"||std::string_view(argv[2])=="--stdout-fstat-error"||std::string_view(argv[2])=="--lwax"||std::string_view(argv[2])=="--tls-owned-operations"||std::string_view(argv[2])=="--mapped-tty"||std::string_view(argv[2])=="--mapped-ramfs"||std::string_view(argv[2])=="--pad-init"||std::string_view(argv[2])=="--extended-mmapper"||std::string_view(argv[2])=="--second-map"||std::string_view(argv[2])=="--gcm-mmapper"||std::string_view(argv[2])=="--gcm-label"||std::string_view(argv[2])=="--gcm-graphics"||std::string_view(argv[2])=="--pad-info"||std::string_view(argv[2])=="--sdk-flip"||std::string_view(argv[2])=="--sdk-flip-xrgb-model"||std::string_view(argv[2])=="--sdk-flip-backend-model"||std::string_view(argv[2])=="--sdk-flip-xrgb-readback"||std::string_view(argv[2])=="--sdk-flip-xrgb-post-put"||std::string_view(argv[2])=="--sdk-flip-xrgb-wait-enqueue"||std::string_view(argv[2])=="--sdk-flip-xrgb-poll-sleep"||std::string_view(argv[2])=="--sdk-flip-xrgb-completion"||std::string_view(argv[2])=="--sdk-flip-xrgb-logical-timestamp"||std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame")));
+    CHECK(argc!=4||std::string_view(argv[2])=="--sdk-flip-xrgb-readback"||std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame");
+    auto b=file(argv[1]);direct(b);const bool second=argc>=3,post_two_frame_model=second&&std::string_view(argv[2])=="--sdk-flip-xrgb-two-frame",post_timestamp_model=post_two_frame_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-logical-timestamp"),post_completion_model=post_timestamp_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-completion"),post_sleep_model=post_completion_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-poll-sleep"),post_wait_model=post_sleep_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-wait-enqueue"),post_observe=post_wait_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-post-put"),readback_model=post_observe||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-readback"),backend_model=readback_model||(second&&std::string_view(argv[2])=="--sdk-flip-backend-model"),xrgb_model=backend_model||(second&&std::string_view(argv[2])=="--sdk-flip-xrgb-model"),sdk_flip=xrgb_model||(second&&std::string_view(argv[2])=="--sdk-flip"),pad_info=sdk_flip||(second&&std::string_view(argv[2])=="--pad-info"),gcm_graphics=pad_info||(second&&std::string_view(argv[2])=="--gcm-graphics"),gcm_label=gcm_graphics||(second&&std::string_view(argv[2])=="--gcm-label"),gcm_mmapper=gcm_label||(second&&std::string_view(argv[2])=="--gcm-mmapper"),second_map=gcm_mmapper||(second&&std::string_view(argv[2])=="--second-map"),extra_object=second_map||(second&&std::string_view(argv[2])=="--extended-mmapper"),pad_init=extra_object||(second&&std::string_view(argv[2])=="--pad-init"),mapped_ramfs=pad_init||(second&&std::string_view(argv[2])=="--mapped-ramfs"),mapped_tty=mapped_ramfs||(second&&std::string_view(argv[2])=="--mapped-tty"),tls_recursive=mapped_tty||(second&&std::string_view(argv[2])=="--tls-owned-operations"),lwax=tls_recursive||(second&&std::string_view(argv[2])=="--lwax"),stdout_error=lwax||(second&&std::string_view(argv[2])=="--stdout-fstat-error"),tls_lock=stdout_error||(second&&std::string_view(argv[2])=="--tls-second-lock"),final_unlock=tls_lock||(second&&std::string_view(argv[2])=="--final-unlock"),seek=final_unlock||(second&&std::string_view(argv[2])=="--lseek"),stat=seek||(second&&std::string_view(argv[2])=="--fstat"),release=stat||(second&&std::string_view(argv[2])=="--recursive-unlock"),recursive=release||(second&&std::string_view(argv[2])=="--recursive"),third=recursive||(second&&std::string_view(argv[2])=="--third");
     if(second)second_direct(b);
     if(third)third_direct(b);
     if(recursive)recursive_direct(b,release,final_unlock);
@@ -2003,5 +2146,5 @@ int main(int argc,char** argv){
     if(gcm_graphics)gcm_graphics_handler_direct(b);
     if(pad_info)disconnected_pad_info_direct(b);
     if(sdk_flip)gcm_sdk_flip_direct(b);
-    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper,gcm_label,gcm_graphics,pad_info,sdk_flip,xrgb_model,backend_model,readback_model,argc==4?argv[3]:nullptr);
+    actual(b,second,third,recursive,release,stat,seek,final_unlock,tls_lock,stdout_error,lwax,tls_recursive,mapped_tty,mapped_ramfs,pad_init,extra_object,second_map,gcm_mmapper,gcm_label,gcm_graphics,pad_info,sdk_flip,xrgb_model,backend_model,readback_model,post_observe,post_wait_model,post_sleep_model,post_completion_model,post_timestamp_model,post_two_frame_model,argc==4?argv[3]:nullptr);
 }

@@ -28,3 +28,5 @@ For the initial 0.61 release, merged Linux Release, all actual public fixture pr
 ## Authentic first guest FIFO / explicit model capture checkpoint
 
 The later `--gcm-label`, `--gcm-graphics`, `--pad-info`, `--sdk-flip`, `--sdk-flip-xrgb-model`, `--sdk-flip-backend-model`, and `--sdk-flip-xrgb-readback` observer options retain the independent progressive proofs. The last three model variants are explicit, not selected by default. See [first actual FIFO/readback](RSXTIMESTAMP-FIRST-ACTUAL-FIFO-READBACK.md) for exact commands and limitations. The developer suite additionally runs the owned XRGB, report, backend-label and readback fixture tests, without the separately supplied ELF. No new portable QA run or Windows package is claimed.
+
+The later same-version sequential guest-buffer checkpoint retains this strict and first-readback proof; see [two-buffer model](RSXTIMESTAMP-XRGB-SEQUENTIAL-FRAMES.md).

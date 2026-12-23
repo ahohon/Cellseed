@@ -24,3 +24,5 @@ make -j2 test-public-psl1ght-rsxtimestamp-sdk-flip-xrgb-readback PSL1GHT_ELF=/ab
 ```
 
 Optional explicit output prefix passed only to the headless observer (ensure all three output paths do not already exist): `build/psl1ght_initial_tls_lwmutex /absolute/path/rsxtimestamp.elf --sdk-flip-xrgb-readback /absolute/new/output-prefix`. The host observer emits `.rgb` (row-major RGB24, 2,764,800 bytes), `.xrgb-be` (actual guest 32-bit backing, 3,686,400 bytes) and `.z24s8` (depth backing, 3,686,400 bytes) after verified genuine publication and capture checks. RGB may be converted losslessly to PNG; no guest data is extracted from protected files. Source-only distributions include neither capture nor external input.
+
+The later same-version sequential guest-buffer checkpoint retains this strict and first-readback proof; see [two-buffer model](RSXTIMESTAMP-XRGB-SEQUENTIAL-FRAMES.md).
