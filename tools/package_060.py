@@ -268,6 +268,16 @@ def write_windows_archives(out, prefix, files, max_bytes=ARCHIVE_LIMIT):
         else:
             qa = {n: p for n, p in files.items() if n.startswith("qa/") or n == "Cellseed-QA.exe"}
             main = {n: p for n, p in files.items() if n not in qa}
+            if estimate(main, "SHA256SUMS.txt") > max_bytes:
+                # Growing standalone observers can exceed the direct-upload cap.
+                # Retain the launcher/runtime/demo/docs in the main archive;
+                # optional observers keep their original root paths in overlays.
+                essential_names = {"cellseed.exe", "CellseedMenu.exe", "rsx-draw.exe",
+                                   "synthetic-fifo.bin", "synthetic-positions.bin", "README.md", "MENU.md"}
+                optional = {n: p for n, p in main.items()
+                            if n not in essential_names}
+                main = {n: p for n, p in main.items() if n in essential_names}
+                qa.update(optional)
             emit(prefix, main, "SHA256SUMS.txt", compressed=True)
             if estimate(qa, "SHA256SUMS-QA.txt") <= max_bytes:
                 emit(prefix + "-QA", qa, "SHA256SUMS-QA.txt", compressed=True)

@@ -133,6 +133,58 @@ class Packaging(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "collide"):
                 validate_windows_union(parts + parts[:1], "Release", files, cap)
 
+    def test_windows_oversized_main_relocates_diagnostics(self):
+        import random
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rng = random.Random(6001)
+            names = ("cellseed.exe", "CellseedMenu.exe", "inspect_cpu_output.exe",
+                     "psl1ght_initial_tls_lwmutex.exe", "qa/owned.elf", "Cellseed-QA.exe")
+            files = {}
+            for i, name in enumerate(names):
+                path = root / str(i)
+                path.write_bytes(bytes(rng.getrandbits(8) for _ in range(1200)))
+                files[name] = path
+            dirs = (root / "a", root / "b")
+            for out in dirs:
+                out.mkdir()
+            cap = 4096
+            reports = [write_windows_archives(out, "Release", files, cap) for out in dirs]
+            self.assertEqual(*reports)
+            seen = set()
+            for name, checksum, count in reports[0]:
+                archive = dirs[0] / name
+                self.assertEqual(digest(archive.read_bytes()), checksum)
+                self.assertEqual(archive.read_bytes(), (dirs[1] / name).read_bytes())
+                self.assertLessEqual(archive.stat().st_size, cap)
+                with zipfile.ZipFile(archive) as z:
+                    payload = {n.removeprefix("Release/") for n in z.namelist()
+                               if not n.startswith("Release/SHA256SUMS")}
+                    self.assertEqual(len(payload), count)
+                    self.assertFalse(seen.intersection(payload))
+                    seen.update(payload)
+                    if name == "Release.zip":
+                        self.assertEqual(payload, {"cellseed.exe", "CellseedMenu.exe"})
+                    else:
+                        self.assertTrue(payload.isdisjoint({"cellseed.exe", "CellseedMenu.exe"}))
+            self.assertEqual(seen, set(files))
+
+    def test_windows_essential_main_overflow_refused(self):
+        import random
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rng = random.Random(6002)
+            files = {}
+            for name in ("cellseed.exe", "CellseedMenu.exe", "inspect_cpu_output.exe"):
+                path = root / name
+                path.write_bytes(bytes(rng.getrandbits(8) for _ in range(2500)))
+                files[name] = path
+            out = root / "output"
+            out.mkdir()
+            with self.assertRaisesRegex(ValueError, "predicted archive exceeds cap"):
+                write_windows_archives(out, "Release", files, 4096)
+            self.assertEqual(list(out.iterdir()), [])
+
     def test_windows_allowlist_and_headers(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

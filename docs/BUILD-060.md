@@ -13,7 +13,7 @@ python3 -B tools/package_060.py --out ../delivery-060 --windows-build build-060
 python3 -B tools/repository_hygiene.py ../delivery-060/Cellseed-0.60-source.zip --release 60
 ```
 
-Omit `--windows-build` for source-only packaging; the output directory must be new. Verify archive SHA-256 values and extract the main Windows archive **and all its numbered QA overlay archives** into the same empty destination. Run `Cellseed-QA.exe` without arguments. The runner creates a new log folder, launches only packaged executable and fixture names, requires specified exit codes, and checks documented required/forbidden output markers.
+Omit `--windows-build` for source-only packaging; the output directory must be new. Verify archive SHA-256 values and extract the main Windows archive **and all its numbered QA overlay archives** into the same empty destination. If growing standalone diagnostic observers exceed the main archive size budget, they retain their original root-level paths inside the QA overlays; the main archive keeps the launcher, runtime, demo, owned menu captures, and documentation. No individual archive may exceed 20 MiB. Run `Cellseed-QA.exe` without arguments. The runner creates a new log folder, launches only packaged executable and fixture names, requires specified exit codes, and checks documented required/forbidden output markers.
 
 This release retains 733 cases from the 0.59 QA and adds 37 new cases (770 total):
 
