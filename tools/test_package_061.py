@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 import zipfile
-from package_060 import SOURCE_ROOTS, SOURCE_TOP, WINDOWS_BUILD_FILES, source_entries, windows_entries, write_zip, digest, generate_owned_fixtures, ROOT, write_windows_archives, validate_windows_union
+from package_061 import SOURCE_ROOTS, SOURCE_TOP, WINDOWS_BUILD_FILES, source_entries, windows_entries, write_zip, digest, generate_owned_fixtures, ROOT, write_windows_archives, validate_windows_union
 
 
 class Packaging(unittest.TestCase):
@@ -69,7 +69,7 @@ class Packaging(unittest.TestCase):
 
     def test_measured_zip_size_exact(self):
         import random
-        from package_060 import measure_windows_members, measured_zip_size
+        from package_061 import measure_windows_members, measured_zip_size
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rng = random.Random(42)
@@ -190,7 +190,7 @@ class Packaging(unittest.TestCase):
             root = Path(tmp)
             build = root / "build"
             build.mkdir()
-            for d, name in (("docs", "BUILD-060.md"), ("launcher", "README.md")):
+            for d, name in (("docs", "BUILD-061.md"), ("launcher", "README.md")):
                 (root / d).mkdir()
                 (root / d / name).write_text("docs")
             pe = bytearray(90)
@@ -227,7 +227,7 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(root_arg, root)
                 shutil.copytree(golden, dest, dirs_exist_ok=True)
             def cached_probe():
-                with mock.patch("package_060.generate_owned_fixtures", side_effect=replay_golden) as regeneration:
+                with mock.patch("package_061.generate_owned_fixtures", side_effect=replay_golden) as regeneration:
                     try:
                         return windows_entries(root, build)
                     finally:

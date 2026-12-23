@@ -122,6 +122,12 @@ Result Spu::step_with_channels(MfcChannels* channels) {
         case 0x04: // ori (lr is the zero-immediate assembler alias)
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] | i10;
             break;
+        case 0x05: { // orhi: OR each halfword with sign-extended I10 (ISA 1.2 p.105)
+            const auto imm=i10&0xffffu;
+            const auto pattern=(imm<<16)|imm;
+            for(unsigned i=0;i<4;++i)gpr[rt][i]=gpr[ra][i]|pattern;
+            break;
+        }
         case 0x0c: // sfi: immediate minus RA in each unsigned word (modulo 2^32)
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = i10 - gpr[ra][i];
             break;
@@ -138,6 +144,12 @@ Result Spu::step_with_channels(MfcChannels* channels) {
         case 0x14: // andi with sign-extended 10-bit immediate
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] & i10;
             break;
+        case 0x15: { // andhi: AND each halfword with sign-extended I10 (ISA 1.2 p.100)
+            const auto imm=i10&0xffffu;
+            const auto pattern=(imm<<16)|imm;
+            for(unsigned i=0;i<4;++i)gpr[rt][i]=gpr[ra][i]&pattern;
+            break;
+        }
         case 0x1c: // ai
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] + i10;
             break;
@@ -574,9 +586,19 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x2c9: // orc: OR RA with the bitwise complement of RB (ISA v1.2 p.103)
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] | ~gpr[rb][i];
                 break;
+            case 0x0c9: // nand: complement of corresponding AND bits (ISA 1.2 p.112)
+                for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = ~(gpr[ra][i] & gpr[rb][i]);
+                break;
             case 0x049: // nor: complement of the bitwise OR across all 128 bits
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = ~(gpr[ra][i] | gpr[rb][i]);
                 break;
+            case 0x1f0: { // orx: reduce four words to preferred word (ISA 1.2 p.107)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
+                const auto &a = gpr[ra];
+                const auto word = a[0] | a[1] | a[2] | a[3];
+                gpr[rt] = {word, 0, 0, 0}; // consume RA before RT alias write
+                break;
+            }
             case 0x041: // or: combine corresponding bits across all four words
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] | gpr[rb][i];
                 break;
@@ -600,6 +622,9 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 gpr[rt] = make_bytes([&](unsigned i) {
                     return byte_at(gpr[ra], i) == byte_at(gpr[rb], i) ? 0xffu : 0u;
                 });
+                break;
+            case 0x249: // eqv: result bit is one iff corresponding source bits are equal (ISA 1.2 p.114)
+                for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = ~(gpr[ra][i] ^ gpr[rb][i]);
                 break;
             case 0x241: // xor
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] ^ gpr[rb][i];

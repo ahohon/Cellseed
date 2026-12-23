@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.61
+
+- Integrate SPU ORX, NAND, EQV, ANDHI and ORHI checkpoints and their exact independent tests. Merged replay of latest original ALU: 55,293 records / 3,491,880 bytes, both reference streams exact; next opcode `0x45404102` remains unsupported.
+- Integrate the second and third initial TLS mutex, recursive mapped lightweight-mutex lock and unlock, and virtual file metadata checkpoints. Merged replay of latest original rsxtimestamp: 6,028 instructions / 46 imports, raw 818 remains unsupported; no GCM context or publications.
+- Add image-only compact/sparse CELL_LV2 validation and explicitly pinned versioned sparse startup diagnostic, preserving the original 0.82 observer stop. No decryption, arbitrary SELF execution or game support.
+- Include the deterministic Windows 20 MiB main/overlay packaging correction; the full seven-case package suite passed. Carry forward the native/implicit-Windows-suffix test-program lookup correction in two semaphore fixture scripts, with native and Linux ELF `.exe` path reproduction passing. No guest behavior changed.
+- Integrated full Linux Release, 775/775 native Linux QA and all merged actual public proofs passed. No native Windows or public CI validation is claimed for this release.
+
 ## 0.60
 
 - Integrate separately tested SPU MPYHHAU, AHI, bounded signed decimal printf event and SFHI; retain prior output caps and replay boundaries. Original ALU 52,983 records / 3,356,640 bytes match both references at 8,095,039 retired; next actual ORX refused.

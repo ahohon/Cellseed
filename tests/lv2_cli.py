@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the actual CLI with self-generated plaintext ELF fixtures."""
+import hashlib
 import struct
 import subprocess
 import sys
@@ -88,6 +89,141 @@ class Lv2CliTests(unittest.TestCase):
                 "ppu.main_tls_initialized=1",
                 "lv2.exit_status=0",
             ])
+
+    def test_explicit_cell_image_preflight(self):
+        # Owned compact ELF with low code/data, high static RO/RW loads,
+        # a compact high RO entry descriptor and pure-NOBITS TLS extent.
+        # Only the image is inspected; no instruction/import can execute.
+        sparse = bytearray(0x40004)
+        sparse[:16] = b"\x7fELF\x02\x02\x01\x66".ljust(16, b"\0")
+        struct.pack_into(">HHIQQQIHHHHHH", sparse, 16, 2, 21, 1, 0x10000000,
+                         64, 0, 0, 64, 56, 6, 0, 0, 0)
+        for i, ph in enumerate((
+            (1, 5, 0x10000, 0x10000, 0x10000, 8, 8, 0x10000),
+            (1, 6, 0x20000, 0x20000, 0x20000, 16, 16, 0x10000),
+            (1, 0x00400004, 0x30000, 0x10000000, 0x10000000, 8, 16, 0x10000),
+            (1, 0x00600006, 0x40000, 0x10010000, 0x10010000, 4, 32, 0x10000),
+            (7, 4, 0x20010, 0x20010, 0x20010, 0, 16, 8),
+            (0x60000001, 0, 0, 0, 0, 0, 0, 8),
+        )):
+            struct.pack_into(">IIQQQQQQ", sparse, 64 + i * 56, *ph)
+        struct.pack_into(">II", sparse, 0x10000, 0x3860002a, 0x44000002)
+        struct.pack_into(">II", sparse, 0x30000, 0x10000, 0x20000)
+        struct.pack_into(">I", sparse, 0x40000, 0x12345678)
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(profile, data, *extra):
+                file = Path(tmp, "owned image.bin")
+                file.write_bytes(data)
+                return subprocess.run([BIN, "--elf-preflight-" + profile, file, *extra],
+                                      text=True, capture_output=True, timeout=10, check=False)
+
+            def status(profile, result):
+                return (f"preflight.profile={profile} stage=elf-image status={result} "
+                        "guest_started=0 retired=0\n")
+
+            def reject(profile, data, error):
+                r = run(profile, data)
+                self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                 (1, status(profile, "rejected"), error + "\n"))
+
+            compact = cell_thread_image()
+            r = run("cell", compact)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0,
+                status("cell", "validated-image-only") +
+                "preflight.entry=0x18000 toc=0x1354 tls_va=0x23020 tls_filesz=4 tls_memsz=12 sparse_image=0\n", ""))
+            r = run("cell-sparse", sparse)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0,
+                status("cell-sparse", "validated-image-only") +
+                "preflight.entry=0x10000 toc=0x20000 tls_va=0x20010 tls_filesz=0 tls_memsz=16 sparse_image=1\n", ""))
+            reject("cell", sparse, "invalid PT_LOAD file or guest memory range")
+            reject("cell-sparse", compact, "sparse image profile requires high data")
+            reject("cell-sparse", b"SCE\0", "SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started")
+            reject("cell", b"\x7fELF", "incomplete or unsupported ELF64 header; guest not started")
+            bounds = "invalid PT_LOAD file or guest memory range"
+            for i, (offset, fmt, value, error) in enumerate((
+                (64+2*56+4, ">I", 0x00400005, bounds), # executable high image
+                (64+2*56+8, ">Q", 0x30001, "invalid PT_LOAD alignment"),
+                (64+2*56+24, ">Q", 0x10000008, bounds), # changed physical address
+                (64+2*56+40, ">Q", 7, bounds), # memsz < filesz
+                (64+3*56+40, ">Q", 0x01000001, "sparse image backing exceeds bounded profile"),
+                (64+4*56+32, ">Q", 1, "TLS template not inside one readable PT_LOAD"),
+                (64+5*56+48, ">Q", 2, "unsupported CELL_LV2 primary process parameters"),
+                (0x30000, ">I", 0x10008, "entry is not a file-backed executable instruction"),
+                (64+2*56, ">I", 2, "PT_DYNAMIC/PT_INTERP dynamic linking is not supported"),
+            )):
+                with self.subTest(mutation=i):
+                    changed = bytearray(sparse)
+                    struct.pack_into(fmt, changed, offset, value)
+                    reject("cell-sparse", changed, error)
+            missing = Path(tmp, "missing.elf")
+            r = subprocess.run([BIN, "--elf-preflight-cell-sparse", missing], text=True,
+                               capture_output=True, timeout=10, check=False)
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (1, status("cell-sparse", "rejected"), "cannot open input\n"))
+            too_large = Path(tmp, "too large.elf")
+            with too_large.open("wb") as f:
+                f.truncate(64 * 1024 * 1024 + 1)
+            r = subprocess.run([BIN, "--elf-preflight-cell-sparse", too_large], text=True,
+                               capture_output=True, timeout=10, check=False)
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (1, status("cell-sparse", "rejected"), "input size outside allowed range\n"))
+            r = run("cell-sparse", sparse, "1000")
+            self.assertEqual((r.returncode, r.stdout), (2, ""))
+            self.assertIn("validate image only; no guest execution", r.stderr)
+
+    def test_pinned_sparse_startup_082(self):
+        # Owned compact ELF plus one exact high RO descriptor load. The
+        # guest verifies its pre-entry TLS word before issuing real exit.
+        owned = bytearray(cell_thread_image())
+        owned.extend(bytes(0x10008-len(owned)))
+        ph = struct.unpack_from(">Q", owned, 32)[0]
+        count = struct.unpack_from(">H", owned, 56)[0]
+        struct.pack_into(">H", owned, 56, count+1)
+        struct.pack_into(">IIQQQQQQ", owned, ph+56*count, 1, 0x00400004,
+                         0x10000, 0x10000000, 0x10000000, 8, 8, 0x10000)
+        struct.pack_into(">Q", owned, 24, 0x10000000)
+        struct.pack_into(">II", owned, 0x10000, 0x18000, 0x1354)
+        struct.pack_into(">8I", owned, 0x800, 0x806d9000, 0x2c031357, 0x4082000c,
+                         0x38600000, 0x48000008, 0x38600009, 0x39600003, 0x44000002)
+        self.assertEqual(hashlib.sha256(owned).hexdigest(),
+                         "ebc2d307b5780872201208b2cb220e2e2e6cfaf362cf9d962cad556738813d62")
+        mode = "--lv2-cell-sparse-startup-082"
+        with tempfile.TemporaryDirectory() as tmp:
+            sample=Path(tmp,"owned startup.bin")
+            def run(blob, *args):
+                sample.write_bytes(blob)
+                return subprocess.run([BIN,mode,sample,*args],text=True,capture_output=True,timeout=10,check=False)
+            status="startup.profile=cell-sparse-082 fixture=owned-regression status=running guest_started=1 budget="
+            final="startup.imports_bound=3 calls=0 tls_ready=1 gcm_context=0 accepted_publications=0\n"
+            r=run(owned)
+            self.assertEqual((r.returncode,r.stdout,r.stderr),(0,status+"100000\n"+
+                "stop=guest-exit pc=0x1801c opcode=0x44000002 retired=7\n"+final+"lv2.exit_status=0\n",""))
+            for budget in (1,3,6):
+                r=run(owned,str(budget))
+                self.assertEqual((r.returncode,r.stdout,r.stderr),(1,status+str(budget)+"\n"+
+                    f"stop=budget pc=0x{(0x18004 if budget==1 else 0x1800c if budget==3 else 0x1801c):x} opcode=0x00000000 retired={budget}\n"+final,""))
+            # Exact digest pin: mutation in both code and nonloaded data is
+            # refused before any guest process setup. No extension fallback.
+            mutated=[]
+            for offset in (0x800,0x10000,0x5000):
+                changed=bytearray(owned);changed[offset]^=1;mutated.append(changed)
+            for blob in (*mutated,owned+b"\0",owned[:-1],cell_thread_image(),b"SCE\0"):
+                r=run(blob)
+                self.assertEqual((r.returncode,r.stdout,r.stderr),(1,
+                    "startup.profile=cell-sparse-082 status=rejected guest_started=0 retired=0\n",
+                    "not a pinned plaintext sparse startup fixture\n"))
+            for budget in ("0","-1","100001","bogus","18446744073709551616"):
+                r=run(owned,budget)
+                self.assertEqual((r.returncode,r.stdout),(2,""))
+                self.assertIn("pinned plaintext diagnostic only; max 100000",r.stderr)
+            # The normal run route still refuses sparse high data. Explicit
+            # image preflight still performs validation alone, not execution.
+            sample.write_bytes(owned)
+            r=subprocess.run([BIN,"--lv2-cell-page-ramfs-summary",sample,"100000"],text=True,capture_output=True,timeout=10)
+            self.assertEqual((r.returncode,r.stdout,r.stderr),(1,"","invalid PT_LOAD file or guest memory range\n"))
+            r=subprocess.run([BIN,"--elf-preflight-cell-sparse",sample],text=True,capture_output=True,timeout=10)
+            self.assertEqual((r.returncode,r.stderr),(0,""))
+            self.assertIn("status=validated-image-only guest_started=0 retired=0",r.stdout)
 
     def test_virtual_clock_read_from_elf(self):
         for mode in ("--lv2", "--lv2-v1"):

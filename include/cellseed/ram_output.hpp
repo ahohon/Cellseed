@@ -20,8 +20,9 @@ private:
     // instance needs only metadata on the stack.
     const std::unique_ptr<std::uint8_t[]> content_=std::make_unique<std::uint8_t[]>(capacity);
     std::size_t size_=0;
-    bool exists_=false,live_=false,virtual_chmod_=false;
-    std::uint64_t opens_=0,writes_=0,closes_=0,chmods_=0;
+    bool exists_=false,live_=false,virtual_chmod_=false,virtual_fstat_=false;
+    std::uint64_t opens_=0,writes_=0,closes_=0,chmods_=0,fstats_=0;
+    std::uint64_t atime_=0,mtime_=0,ctime_=0;
     std::uint32_t mode_=0;
 public:
     explicit RamOutput(Profile profile=Profile::output_txt_truncate):profile_(profile){}
@@ -29,13 +30,18 @@ public:
         if(profile_!=Profile::rsxtimestamp_append || exists_ || virtual_chmod_)return false;
         virtual_chmod_=true;return true;
     }
-    [[nodiscard]] Stop syscall(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool enable_virtual_fstat() noexcept {
+        if(profile_!=Profile::rsxtimestamp_append || exists_ || !virtual_chmod_ || virtual_fstat_)return false;
+        virtual_fstat_=true;return true;
+    }
+    [[nodiscard]] Stop syscall(std::uint64_t,Ppu&,Memory&,std::uint64_t virtual_us=0) noexcept;
     [[nodiscard]] bool exists() const {return exists_;}
     [[nodiscard]] bool live() const {return live_;}
     [[nodiscard]] auto opens() const {return opens_;}
     [[nodiscard]] auto writes() const {return writes_;}
     [[nodiscard]] auto closes() const {return closes_;}
     [[nodiscard]] auto chmods() const {return chmods_;}
+    [[nodiscard]] auto fstats() const {return fstats_;}
     [[nodiscard]] auto mode() const {return mode_;}
     [[nodiscard]] std::span<const std::uint8_t> bytes() const {return {content_.get(),size_};}
     void process_terminated() noexcept {live_=false;}

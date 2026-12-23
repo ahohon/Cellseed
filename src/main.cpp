@@ -4,6 +4,8 @@
 #include "cellseed/elf.hpp"
 #include "cellseed/gcm_user_fifo.hpp"
 #include "cellseed/lv2.hpp"
+#include "cellseed/sha256.hpp"
+#include "cellseed/sparse_startup.hpp"
 #include "cellseed/mfc.hpp"
 #include "cellseed/spu_elf.hpp"
 
@@ -106,6 +108,85 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path, std::size
     return data;
 }
 
+// Image-only diagnostic. The same loader runs in a private bounded Memory;
+// no CPU, process, PRX binding, stack, startup TLS, imports or work queue.
+int preflight_cell_elf(const char* path, bool sparse) {
+    const auto report = [&](const char* status) {
+        std::cout << "preflight.profile=" << (sparse ? "cell-sparse" : "cell")
+                  << " stage=elf-image status=" << status
+                  << " guest_started=0 retired=0\n";
+    };
+    try {
+        const auto data=read_file(input_path(path), 64u*1024u*1024u);
+        Memory image(ppu_ram);
+        const auto elf=load_elf(data,image,{.cell_thread=true,.cell_sparse_image=sparse});
+        if(!elf) {
+            report("rejected");
+            std::cerr << elf.error << '\n';
+            return 1;
+        }
+        if(!elf.tls) {
+            report("rejected");
+            std::cerr << "missing validated CELL_LV2 TLS template\n";
+            return 1;
+        }
+        report("validated-image-only");
+        std::cout << "preflight.entry=0x" << std::hex << elf.entry
+                  << " toc=0x" << elf.toc << " tls_va=0x" << elf.tls->va << std::dec
+                  << " tls_filesz=" << elf.tls->filesz << " tls_memsz=" << elf.tls->memsz
+                  << " sparse_image=" << image.has_sparse_image() << '\n';
+        return 0;
+    } catch (const std::exception& e) {
+        report("rejected");
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+
+// Diagnostic execution only of two explicitly pinned plaintext fixtures.
+// This is the existing 0.82 observer profile, not a generic sparse fallback.
+int run_sparse_startup_082(const char* name_arg,std::uint64_t budget) {
+    const auto reject=[](std::string_view why) {
+        std::cout << "startup.profile=cell-sparse-082 status=rejected guest_started=0 retired=0\n";
+        std::cerr << why << '\n';return 1;
+    };
+    const auto path=input_path(name_arg);
+    std::vector<std::uint8_t> data;
+    try {data=read_file(path,64u*1024u*1024u);}
+    catch(const std::exception& e){return reject(e.what());}
+    // Same exact external content pin as test-public-psl1ght-mmapper-object,
+    // plus one in-tree-generated startup regression. Nothing is decrypted.
+    const auto digest=sha256_hex(data);
+    constexpr std::string_view public_digest="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4";
+    constexpr std::string_view owned_digest="ebc2d307b5780872201208b2cb220e2e2e6cfaf362cf9d962cad556738813d62";
+    if(digest!=public_digest && digest!=owned_digest)return reject("not a pinned plaintext sparse startup fixture");
+    Memory memory(ppu_ram);Ppu p;
+    const auto image=load_elf(data,memory,{.cell_thread=true,.cell_sparse_image=true});
+    if(!image)return reject(image.error);
+    Lv2Process process(image.tls);
+    const auto basename=path.filename().u8string();
+    const std::string filename(basename.begin(),basename.end());
+    if(const auto error=prepare_sparse_startup_082(data,image,memory,process,p,filename);!error.empty())return reject(error);
+    std::cout << "startup.profile=cell-sparse-082 fixture=" << (digest==public_digest ? "public-rsxtimestamp" : "owned-regression")
+              << " status=running guest_started=1 budget=" << budget << '\n';
+    std::uint64_t retired=0;Lv2Result r{};
+    do {
+        r=process.run(p,memory,1);retired+=r.cpu.retired;
+        if(r.cpu.reason!=Stop::budget || !r.cpu.retired)break;
+    } while(retired<budget);
+    r.cpu.retired=retired;print(r.cpu);
+    std::cout << "startup.imports_bound=" << process.imports().count() << " calls=" << process.import_calls()
+              << " tls_ready=" << process.tls_ready() << " gcm_context=" << bool(process.gcm_first_segment())
+              << " accepted_publications=" << process.rsx_fifo_stats().publishes << '\n';
+    if(r.cpu.reason==Stop::unhandled_syscall)std::cout << "lv2.unhandled_id=" << r.syscall << '\n';
+    if(const auto* imp=process.imports().at_trap(r.cpu.pc);
+        imp && r.cpu.opcode==0x44000002 && imp->nid==r.cpu.detail &&
+        (r.cpu.reason==Stop::unhandled_import || r.cpu.reason==Stop::model_limit || r.cpu.reason==Stop::memory))
+        std::cout << "startup.import_stop=" << imp->library << ":0x" << std::hex << imp->nid << std::dec << '\n';
+    if(r.cpu.reason==Stop::guest_exit){std::cout << "lv2.exit_status=" << r.exit_status << '\n';return r.exit_status==0?0:1;}
+    return 1;
+}
+
 int usage() {
     std::cerr << "usage: cellseed --demo-ppu | --demo-spu | --demo-dma | --demo-mfc | --cpu-bench [iterations]\n"
               << "       cellseed --lv2-ramfs FILE [budget] (opt-in RAM output, no host filesystem)\n"
@@ -123,6 +204,8 @@ int usage() {
               << "       cellseed --gcm-user-fifo FILE [budget] (isolated custom homebrew fixture)\n"
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
+              << "       cellseed --elf-preflight-cell FILE | --elf-preflight-cell-sparse FILE (validate image only; no guest execution)\n"
+              << "       cellseed --lv2-cell-sparse-startup-082 FILE [budget] (pinned plaintext diagnostic only; max 100000)\n"
               << "       cellseed --lv2-cell-page-thread-multi-mutex FILE [budget] (opt-in ordered multiple lightweight mutex waiters)\n"
               << "       cellseed --lv2-cell-page-thread-joinable-wave FILE [budget] (opt-in final joinable guest worker)\n"
               << "       cellseed --lv2-cell-page-thread-detached-quartet FILE [budget] (opt-in four concurrent detached slots)\n"
@@ -292,7 +375,16 @@ int main(int argc, char** argv) {
             if ((argc == 3 && !parse(argv[2], iterations)) || iterations > 1'000'000'000) return usage();
             return demo_ppu(true, iterations);
         }
+        if (command=="--elf-preflight-cell" || command=="--elf-preflight-cell-sparse") {
+            if(argc!=3) return usage();
+            return preflight_cell_elf(argv[2], command=="--elf-preflight-cell-sparse");
+        }
         if (argc < 3 || argc > 4) return usage();
+        if(command=="--lv2-cell-sparse-startup-082") {
+            std::uint64_t limit=100000;
+            if((argc==4 && !parse(argv[3],limit)) || limit>100000)return usage();
+            return run_sparse_startup_082(argv[2],limit);
+        }
         auto budget = default_budget;
         if (argc == 4 && !parse(argv[3], budget)) return usage();
         if (command=="--gcm-user-fifo") {

@@ -1,5 +1,6 @@
 #include "cellseed/cpu.hpp"
 #include "cellseed/elf.hpp"
+#include "cellseed/sha256.hpp"
 
 #include <algorithm>
 #include <array>
@@ -340,6 +341,33 @@ void elf_cell_lv2_empty_loads() {
     EXPECT(!stopped && stopped.error=="PT_TLS thread-local storage is not supported: phdr=2 filesz=0 memsz=4");
     EXPECT(mem.read(0x400,8)==u64_max && mem.valid_output(0x300,8));
 }
+void sha256_fixture_pins() {
+    EXPECT(sha256_hex({})=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const std::array<std::uint8_t,3> abc{'a','b','c'};
+    EXPECT(sha256_hex(abc)=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const std::vector<std::uint8_t> million(1'000'000,'a');
+    EXPECT(sha256_hex(million)=="cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    const std::array<std::pair<std::size_t,const char*>,12> padding{{
+        {1,"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"},
+        {55,"463eb28e72f82e0a96c0a4cc53690c571281131f672aa229e0d45ae59b598b59"},
+        {56,"da2ae4d6b36748f2a318f23e7ab1dfdf45acdc9d049bd80e59de82a60895f562"},
+        {57,"2fe741af801cc238602ac0ec6a7b0c3a8a87c7fc7d7f02a3fe03d1c12eac4d8f"},
+        {63,"29af2686fd53374a36b0846694cc342177e428d1647515f078784d69cdb9e488"},
+        {64,"fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"},
+        {65,"4bfd2c8b6f1eec7a2afeb48b934ee4b2694182027e6d0fc075074f2fabb31781"},
+        {119,"da18797ed7c3a777f0847f429724a2d8cd5138e6ed2895c3fa1a6d39d18f7ec6"},
+        {120,"f52b23db1fbb6ded89ef42a23ce0c8922c45f25c50b568a93bf1c075420bbb7c"},
+        {127,"92ca0fa6651ee2f97b884b7246a562fa71250fedefe5ebf270d31c546bfea976"},
+        {128,"471fb943aa23c511f6f72f8d1652d9c880cfa392ad80503120547703e56a2be5"},
+        {256,"40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"},
+    }};
+    for(const auto& [size,expected]:padding){
+        std::vector<std::uint8_t> input(size);
+        for(std::size_t i=0;i<size;++i)input[i]=static_cast<std::uint8_t>(i);
+        EXPECT(sha256_hex(input)==expected);
+    }
+}
+
 void elf_overlap_and_v1_descriptor() {
     Memory m(4096);
     auto img = sample_elf();
@@ -379,6 +407,7 @@ int main() {
         Case{"ELF/format refusal no mutation", elf_format_refusals},
         Case{"ELF/CELL_LV2 empty headers vs real TLS", elf_cell_lv2_empty_loads},
         Case{"ELF/overlap and ELFv1 entry", elf_overlap_and_v1_descriptor},
+        Case{"SHA-256/fixture identity", sha256_fixture_pins},
     };
     std::size_t passed = 0;
     for (const auto& [title, test] : cases) {

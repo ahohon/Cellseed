@@ -2268,3 +2268,73 @@ $(BUILD)/spu_sfhi_078: tests/spu_sfhi_078.cpp $(BUILD)/spu.o $(BUILD)/memory.o $
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
 $(BUILD)/inspect_public_spu_sfhi_078: tools/inspect_public_spu_sfhi_078.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-orx-079
+test: test-spu-orx-079
+test-spu-orx-079: $(BUILD)/spu_orx_079
+	$(BUILD)/spu_orx_079
+$(BUILD)/spu_orx_079: tests/spu_orx_079.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_orx_079: tools/inspect_public_spu_orx_079.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-nand-080
+test: test-spu-nand-080
+test-spu-nand-080: $(BUILD)/spu_nand_080
+	$(BUILD)/spu_nand_080
+$(BUILD)/spu_nand_080: tests/spu_nand_080.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_nand_080: tools/inspect_public_spu_nand_080.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-eqv-081
+test: test-spu-eqv-081
+test-spu-eqv-081: $(BUILD)/spu_eqv_081
+	$(BUILD)/spu_eqv_081
+$(BUILD)/spu_eqv_081: tests/spu_eqv_081.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_eqv_081: tools/inspect_public_spu_eqv_081.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-andhi-082
+test: test-spu-andhi-082
+test-spu-andhi-082: $(BUILD)/spu_andhi_082
+	$(BUILD)/spu_andhi_082
+$(BUILD)/spu_andhi_082: tests/spu_andhi_082.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_andhi_082: tools/inspect_public_spu_andhi_082.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-orhi-083
+test: test-spu-orhi-083
+test-spu-orhi-083: $(BUILD)/spu_orhi_083
+	$(BUILD)/spu_orhi_083
+$(BUILD)/spu_orhi_083: tests/spu_orhi_083.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_orhi_083: tools/inspect_public_spu_orhi_083.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-public-psl1ght-second-initial-tls-lwmutex
+test-public-psl1ght-second-initial-tls-lwmutex: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --second
+
+.PHONY: test-public-psl1ght-third-initial-tls-lwmutex
+test-public-psl1ght-third-initial-tls-lwmutex: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --third
+
+.PHONY: test-public-psl1ght-mapped-recursive-lwmutex-lock
+test-public-psl1ght-mapped-recursive-lwmutex-lock: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --recursive
+
+.PHONY: test-public-psl1ght-mapped-recursive-lwmutex-unlock
+test-public-psl1ght-mapped-recursive-lwmutex-unlock: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --recursive-unlock
+
+.PHONY: test-public-psl1ght-rsxtimestamp-fstat
+test-public-psl1ght-rsxtimestamp-fstat: $(BUILD)/psl1ght_initial_tls_lwmutex
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a1915ef7de3b60178d40cc9b50acd2decf0a62649e5f43dbb300571098ce9fc4"' "$(PSL1GHT_ELF)"
+	$(BUILD)/psl1ght_initial_tls_lwmutex "$(PSL1GHT_ELF)" --fstat

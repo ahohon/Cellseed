@@ -279,9 +279,27 @@ Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
         main_memory_==&m && !thread_pair_ && tls_ready_ && mmapper_memory_object_ &&
         m.mmapper_mapped() && target==Memory::mmapper_map_base+0xe0 && m.covers(target,24) &&
         attr==0x10000300 && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true);
+    constexpr auto initial_tls_first_control=Memory::initial_tls_data+0x5d8;
+    constexpr auto initial_tls_second_control=Memory::initial_tls_data+0x698;
+    constexpr auto initial_tls_third_control=Memory::initial_tls_data+0x758;
+    // The second observed control has a separate pre-start gate; reusing the
+    // first profile must still stop here. Require prior owned queue creation,
+    // not merely copied TLS bytes or a guest-supplied queue identifier.
+    const auto queues=lwmutex_queues();
+    const auto owned_queue=[&](auto control){
+        return std::any_of(queues.begin(),queues.end(),[&](const auto& q){
+            return q.control==control && q.attribute==0x12 && !q.name_be;});
+    };
+    const bool second_control=tls_second_lwmutex_create_enabled_ &&
+        target==initial_tls_second_control && owned_queue(initial_tls_first_control);
+    // Third and final observed control remains separately opt-in, with both
+    // earlier real queue records required. No offset interval is admitted.
+    const bool third_control=tls_third_lwmutex_create_enabled_ &&
+        target==initial_tls_third_control && owned_queue(initial_tls_first_control) &&
+        owned_queue(initial_tls_second_control);
     const bool tls_control=tls_lwmutex_create_enabled_ && main_cpu_==&p && main_memory_==&m &&
         !thread_pair_ && tls_ready_ && p.gpr[13]==Memory::initial_tls_tp &&
-        target==Memory::initial_tls_data+0x5d8 && m.owned_initial_tls_range(target,24) && m.covers(target,24) &&
+        (target==initial_tls_first_control || second_control || third_control) && m.owned_initial_tls_range(target,24) && m.covers(target,24) &&
         attr==0x10000300 && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true);
     const bool owned_control=mapped_control||tls_control;
     if ((target&7) || (attr&3) || (!owned_control && m.data_prefix(target,24,true)!=24) ||
@@ -314,17 +332,37 @@ Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
 
 Stop Lv2Process::change_lwmutex(Ppu& p,Memory& m,PrxKind operation) noexcept {
     const auto obj=p.gpr[3];
-    const bool mapped_lock=mapped_lwmutex_lock_enabled_ && operation==PrxKind::lwmutex_lock &&
-        main_cpu_==&p && main_memory_==&m && !thread_pair_ && tls_ready_ && mmapper_memory_object_ &&
+    const bool mapped_control=main_cpu_==&p && main_memory_==&m && !thread_pair_ && tls_ready_ && mmapper_memory_object_ &&
         m.mmapper_mapped() && obj==Memory::mmapper_map_base+0xe0 && m.covers(obj,24);
-    if ((obj&7) || (!mapped_lock && (m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)))
+    const bool mapped_lock=mapped_control && mapped_lwmutex_lock_enabled_ && operation==PrxKind::lwmutex_lock;
+    const bool mapped_recursive_unlock=mapped_control && mapped_lwmutex_recursive_unlock_enabled_ && operation==PrxKind::lwmutex_unlock;
+    if ((obj&7) || (!mapped_lock && !mapped_recursive_unlock && (m.data_prefix(obj,24,false)!=24 || m.data_prefix(obj,24,true)!=24)))
         return Stop::memory;
     if (main_cpu_!=&p) return Stop::model_limit;
     const auto queues=lwmutex_queues();
     const auto q=std::find_if(queues.begin(),queues.end(),[&](const auto& v){return v.control==obj;});
     constexpr std::uint32_t dead_owner=0xfffffffeu;
-    if(mapped_lock && (p.gpr[4] || q==queues.end() || q->attribute!=0x12 || q->name_be ||
-       m.read(obj,8)!=0xffffffff00000000ull || m.read(obj+12,4)))return Stop::model_limit;
+    if(mapped_lock || mapped_recursive_unlock){
+        // Unlock has only a control pointer argument; do not treat r4 as a timeout.
+        if((mapped_lock && p.gpr[4]) || q==queues.end() || q->attribute!=0x12 || q->name_be)return Stop::model_limit;
+        const bool free=m.read(obj,8)==0xffffffff00000000ull && !m.read(obj+12,4);
+        const auto owned_tls_queue=[&](auto offset){
+            const auto control=Memory::initial_tls_data+offset;
+            return m.owned_initial_tls_range(control,24) && std::any_of(queues.begin(),queues.end(),[&](const auto& entry){
+                return entry.control==control && entry.attribute==0x12 && !entry.name_be;});
+        };
+        // Separately opt in only to the same sole owner, observed priority/recursive
+        // control, no waiters, and existing three owned startup TLS resources.
+        // The ordinary handler below validates the queue identity and handles
+        // increment or saturation without replacing ownership or other words.
+        const bool reacquire=mapped_lwmutex_recursive_lock_enabled_ && p.gpr[13]==Memory::initial_tls_tp &&
+            m.read(obj,4)==main_thread_id && !m.read(obj+4,4) &&
+            owned_tls_queue(0x5d8) && owned_tls_queue(0x698) && owned_tls_queue(0x758);
+        // This profile admits only a positive counted recursive release.
+        // Final (depth-zero) release and all other mapped operations remain denied.
+        if(mapped_recursive_unlock){if(!reacquire || !m.read(obj+12,4))return Stop::model_limit;}
+        else if(!free && !reacquire)return Stop::model_limit;
+    }
     if (q==queues.end()) {
         // The dead marker reports an error without looking up/releasing any ID.
         // Never let copied bytes create an object, or let an old queue ID target
@@ -3425,13 +3463,13 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             break;
         }
-        case 801: case 803: case 804: case 834: {
+        case 801: case 803: case 804: case 809: case 834: {
             auto stop=Stop::unhandled_syscall;
             if(ram_output_){
                 const bool admitted=main_cpu_==&ppu && main_memory_==&memory &&
                     (!rsxtimestamp_ram_output_enabled_ || (!thread_pair_ && tls_ready_ &&
                       mmapper_memory_object_ && memory.mmapper_mapped()));
-                stop=admitted ? ram_output_->syscall(number,ppu,memory) : Stop::model_limit;
+                stop=admitted ? ram_output_->syscall(number,ppu,memory,clock_us_) : Stop::model_limit;
             }
             if(stop!=Stop::running){
                 trap.reason=stop;terminal_=Lv2Result{trap,number};return *terminal_;
@@ -3448,10 +3486,14 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                     }
             }
             if(tls_lwmutex_create_enabled_ && memory.sparse_initial_tls_active()){
-                for(std::size_t i=0;i<mutex_count_;++i)
-                    if(mutexes_[i].control==Memory::initial_tls_data+0x5d8){
-                        mutexes_[i]=mutexes_[--mutex_count_];mutexes_[mutex_count_]={};break;
-                    }
+                for(std::size_t i=0;i<mutex_count_;){
+                    const auto control=mutexes_[i].control;
+                    if(control==Memory::initial_tls_data+0x5d8 ||
+                        (tls_second_lwmutex_create_enabled_ && control==Memory::initial_tls_data+0x698) ||
+                        (tls_third_lwmutex_create_enabled_ && control==Memory::initial_tls_data+0x758)){
+                        mutexes_[i]=mutexes_[--mutex_count_];mutexes_[mutex_count_]={};
+                    }else ++i;
+                }
             }
             if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();}
             mmapper_address_reservation_.reset();

@@ -2,7 +2,7 @@
 
 **Experimental PlayStation 3 emulator prototype in C++20.** Cellseed is an independent project exploring the Cell Broadband Engine, PS3 guest software compatibility and RSX graphics emulation. It is not a fork of another emulator.
 
-> **Development status: 0.60 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
+> **Development status: 0.61 — research prototype.** Commercial games are not supported. God of War III has not booted in Cellseed, and no gameplay FPS has been measured.
 
 ## What works today
 
@@ -12,7 +12,15 @@
 - Independent CPU rasterization and Vulkan graphics reference tests for selected vertex and fragment instructions, textures, depth and clipping.
 - A Windows launcher and native QA suite for supported diagnostics.
 
-## New in 0.60
+## New in 0.61
+
+- Independently verified SPU ORX, NAND, EQV, ANDHI and ORHI instructions, with exact alias, lane and reserved-encoding checks. In the merged Release replay of the latest original ALU checkpoint, 55,293 records / 3,491,880 bytes matched both reference streams exactly at 8,389,708 retired instructions; the next natural unsupported instruction was opcode `0x45404102` at PC `0x77e4`. The bounded output caps and earlier observer replay boundaries remain intact.
+- The independent pinned rsxtimestamp plaintext startup diagnostic now covers the second and third initial TLS mutex, recursive mapped lock and unlock, and virtual file metadata. The merged replay of 0.94 reached 6,028 guest instructions / 46 imports, then refused raw syscall 818; no GCM context or publication was created.
+- Image-only compact and sparse CELL_LV2 preflight and an explicit, content-pinned 0.82 sparse startup diagnostic. The preflight retires zero instructions; startup runs only the two pinned open plaintext fixtures with an explicit bounded profile. For the public rsxtimestamp fixture, the 0.82 route deliberately retains its 1,535-instruction / 11-import raw-337 stop. The later independent observer is separate and is not selected silently. SELF remains unsupported.
+- Release archive packaging retains the verified deterministic size-capped Windows partitioning; optional observers can move to numbered overlays while essential applications stay in the main archive. No games, external captures, firmware, SDK or keys ship with the project.
+- Merged Linux Release, 775/775 portable native Linux QA cases, 7/7 package tests, original ALU/semaphore/rsxtimestamp proofs and both image preflight and pinned-startup controls passed. Native Windows and public CI validation for 0.61 are not claimed. No commercial games have booted and no gameplay FPS is claimed.
+
+## 0.60 checkpoint
 
 - Independent ALU checkpoint adds MPYHHAU, AHI and SFHI with exact lane/alias/atomic-refusal tests; a bounded signed decimal SPU printf event format. Original ALU now matches 52,983 records / 3,356,640 bytes exactly against both independent references at 8,095,039 retired instructions; the next ORX opcode is refused. Earlier protected output caps and replay profiles remain intact.
 - A bounded, explicit final detached semaphore waiter and third joinable poster profile reproduces the original public semaphore reference output byte-for-byte (2,072/2,072 bytes at 195,399 retired); raw syscall 988 remains a hard stop, not successful guest-process exit.
@@ -241,11 +249,11 @@ make -j3 all test
 For the Windows cross-build and QA workflow with Zig:
 
 ```sh
-python3 -B tools/build_060.py --qa --run-qa -j 3
-python3 -B tools/build_060.py --cxx zig --target windows-x64 --menu --qa -j 3
+python3 -B tools/build_061.py --qa --run-qa -j 3
+python3 -B tools/build_061.py --cxx zig --target windows-x64 --menu --qa -j 3
 ```
 
-See [BUILD-060](docs/BUILD-060.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
+See [BUILD-061](docs/BUILD-061.md) for exact prerequisites and host-specific details. Native Windows builds include a launcher and QA executable. Running the packaged native QA executable does not require Python.
 
 ## Project scope
 

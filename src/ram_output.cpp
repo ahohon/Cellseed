@@ -8,7 +8,10 @@ constexpr std::uint64_t rc(std::uint32_t e){
     return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::bit_cast<std::int32_t>(e)));
 }
 }
-Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m,std::uint64_t virtual_us) noexcept {
+    // These are seconds on the emulator's deterministic private virtual clock,
+    // never host filesystem metadata or wall-clock timestamps.
+    const auto seconds=virtual_us/1000000;
     auto ret=[&](std::uint32_t status){p.gpr[3]=rc(status);return Stop::running;};
     if(number==801){
         const auto src=p.gpr[3],flags=p.gpr[4],dst=p.gpr[5],mode=p.gpr[6];
@@ -30,7 +33,8 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
         // New or reopened regular file. Old bytes past the new EOF are inaccessible.
         m.write(dst,4,3);
         if(!append)size_=0;
-        if(!exists_)mode_=static_cast<uint32_t>(mode);
+        if(!exists_){mode_=static_cast<uint32_t>(mode);if(virtual_fstat_)atime_=mtime_=ctime_=seconds;}
+        else if(!append && virtual_fstat_)mtime_=ctime_=seconds;
         exists_=true;live_=true;++opens_;return ret(0);
     }
     if(number==834){
@@ -44,7 +48,7 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
         for(std::size_t i=0;i<expected.size();++i)
             if(m.read(src+i,1)!=static_cast<unsigned char>(expected[i]))return Stop::model_limit;
         // Exact already-created process-private file metadata only.
-        mode_=0644;++chmods_;return ret(0);
+        mode_=0644;if(virtual_fstat_)ctime_=seconds;++chmods_;return ret(0);
     }
     if(number==803){
         const auto fd=p.gpr[3],src=p.gpr[4],n=p.gpr[5],dst=p.gpr[6];
@@ -59,7 +63,27 @@ Stop RamOutput::syscall(std::uint64_t number,Ppu& p,Memory& m) noexcept {
         // which may legitimately overlap the guest source. Size is committed only at end.
         const auto length=static_cast<std::size_t>(n);
         for(std::size_t i=0;i<length;++i)content_[size_+i]=static_cast<std::uint8_t>(m.read(src+i,1));
-        m.write(dst,8,n);size_+=length;++writes_;return ret(0);
+        m.write(dst,8,n);size_+=length;if(length && virtual_fstat_)mtime_=ctime_=seconds;++writes_;return ret(0);
+    }
+    if(number==809){
+        if(!virtual_fstat_)return Stop::unhandled_syscall;
+        if(p.gpr[3]!=3 || !exists_ || !live_)return ret(badfd);
+        // Exact observed outgoing sysFSStat on the admitted main stack. The ABI
+        // is 52 big-endian bytes with packed 64-bit fields at offset 12 onward.
+        // Validate ALL output words before making any change. Never accept a
+        // generic mapped/TLS/host span or expand ordinary HLE output permission.
+        constexpr std::uint64_t dst_observed=0xd0100700;
+        constexpr unsigned span=52;
+        const auto dst=p.gpr[4];
+        if(dst!=dst_observed)return Stop::model_limit;
+        if(dst<m.main_stack_begin() || dst>Memory::stack_end-span || m.data_prefix(dst,span,true)!=span)return ret(fault);
+        for(unsigned offset=0;offset<span;offset+=4)if(!m.valid_output(dst+offset,4))return ret(fault);
+        constexpr std::uint32_t regular_file=0100000,virtual_uid=0,virtual_gid=0,virtual_block_size=4096;
+        m.write(dst,4,regular_file|mode_);m.write(dst+4,4,virtual_uid);m.write(dst+8,4,virtual_gid);
+        // Use 4-byte transactions because 64-bit fields are only 4-aligned.
+        const auto put64=[&](unsigned offset,std::uint64_t value){m.write(dst+offset,4,value>>32);m.write(dst+offset+4,4,value&0xffffffffull);};
+        put64(12,atime_);put64(20,mtime_);put64(28,ctime_);put64(36,size_);put64(44,virtual_block_size);
+        ++fstats_;return ret(0);
     }
     if(number==804){
         if(p.gpr[3]!=3 || !live_)return ret(badfd);

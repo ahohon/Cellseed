@@ -1,5 +1,6 @@
 #include "cellseed/elf.hpp"
 #include "cellseed/lv2.hpp"
+#include "cellseed/sparse_startup.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -112,16 +113,9 @@ void direct(const std::vector<std::uint8_t>& b){
 }
 void actual(const std::vector<std::uint8_t>& b){
     Memory m(1u<<25);auto e=load_elf(b,m,options);CHECK(e && e.tls);
-    CHECK(m.enable_large_user_arena());Lv2Process proc(e.tls);
-    CHECK(proc.enable_rsx_clear_state());CHECK(proc.enable_sparse_spinlock_initialize());
-    CHECK(proc.enable_mmapper_address_reservation());CHECK(proc.enable_sparse_spinlock_lock());
-    CHECK(proc.enable_sparse_spinlock_unlock());CHECK(proc.enable_mmapper_memory_object());
-    CHECK(proc.imports().bind(b,m,true).empty());
-    Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
-    p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
-    CHECK(m.map_main_stack());p.gpr[1]=Memory::initial_sp;
-    const std::array<std::string_view,1> args{"rsxtimestamp.elf"};CHECK(install_entry_arguments(p,m,args,{}));
-    CHECK(proc.prepare_sparse_main_tls(p,m,e) && proc.tls_ready() && m.sparse_initial_tls_active() && p.gpr[13]==CellTls::tp);
+    Lv2Process proc(e.tls);Ppu p;
+    CHECK(prepare_sparse_startup_082(b,e,m,proc,p,"rsxtimestamp.elf").empty());
+    CHECK(proc.tls_ready() && m.sparse_initial_tls_active() && p.gpr[13]==CellTls::tp);
     U retired=0;Lv2Result r{};
     while(retired<100000){
         const auto* imp=proc.imports().at_trap(p.pc);std::uint32_t w=0;

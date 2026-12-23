@@ -357,7 +357,7 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
-    bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false;
+    bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false;
     [[nodiscard]] Stop mmapper_search_map(Ppu&,Memory&) noexcept;
     std::optional<MmapperMemoryObject> mmapper_memory_object_;
     [[nodiscard]] Stop mmapper_allocate_memory(Ppu&,Memory&) noexcept;
@@ -611,6 +611,22 @@ public:
     [[nodiscard]] bool enable_initial_tls_lwmutex_create() noexcept {
         if(main_cpu_ || thread_pair_ || !mapped_lwmutex_lock_enabled_ || tls_lwmutex_create_enabled_)return false;
         tls_lwmutex_create_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_initial_tls_second_lwmutex_create() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_lwmutex_create_enabled_ || tls_second_lwmutex_create_enabled_)return false;
+        tls_second_lwmutex_create_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_initial_tls_third_lwmutex_create() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_second_lwmutex_create_enabled_ || tls_third_lwmutex_create_enabled_)return false;
+        tls_third_lwmutex_create_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mapped_lwmutex_recursive_lock() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_third_lwmutex_create_enabled_ || mapped_lwmutex_recursive_lock_enabled_)return false;
+        mapped_lwmutex_recursive_lock_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mapped_lwmutex_recursive_unlock() noexcept {
+        if(main_cpu_ || thread_pair_ || !mapped_lwmutex_recursive_lock_enabled_ || mapped_lwmutex_recursive_unlock_enabled_)return false;
+        mapped_lwmutex_recursive_unlock_enabled_=true;return true;
     }
     [[nodiscard]] const std::optional<MmapperMemoryObject>& mmapper_memory_object() const noexcept {
         return mmapper_memory_object_;
@@ -889,6 +905,10 @@ public:
     bool enable_rsxtimestamp_virtual_chmod() noexcept {
         if(main_cpu_ || thread_pair_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_)return false;
         return ram_output_->enable_virtual_chmod();
+    }
+    bool enable_rsxtimestamp_virtual_fstat() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsxtimestamp_ram_output_enabled_ || !ram_output_ || !mapped_lwmutex_recursive_unlock_enabled_)return false;
+        return ram_output_->enable_virtual_fstat();
     }
     bool enable_rsx_resources() noexcept {
         if(main_cpu_ || thread_pair_ || rsx_resources_)return false;
