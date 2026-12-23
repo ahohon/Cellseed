@@ -1,0 +1,109 @@
+#include "cellseed/elf.hpp"
+#include "cellseed/lv2.hpp"
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+using namespace cellseed;
+using U=std::uint64_t;
+#define CHECK(b) do{if(!(b)){std::cerr<<__LINE__<<": " #b "\n";std::abort();}}while(false)
+U read(std::span<const std::uint8_t> b,U at,unsigned n){U r=0;for(unsigned i=0;i<n;++i)r=(r<<8)|b[at+i];return r;}
+int main(int argc,char** argv){
+    CHECK(argc==2||argc==3);const bool lbzx=argc==3&&std::string_view(argv[2])=="--spu-limits-lbzx";const bool fstat=lbzx||(argc==3&&std::string_view(argv[2])=="--spu-limits-fstat");const bool ro=fstat||(argc==3&&std::string_view(argv[2])=="--spu-limits-tls-ro");const bool limits=ro||(argc==3&&std::string_view(argv[2])=="--spu-limits");std::ifstream in(argv[1],std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
+    Memory m(1u<<25);auto e=load_elf(b,m,{false,true,false,true,argc==3});
+    if(!e){std::cerr<<"loader failure: "<<e.error<<"\n";return 1;}CHECK(e.tls&&e.process_parameters);const auto params=*e.process_parameters;
+    std::cout<<"record version=0x"<<std::hex<<params.version<<" sdk=0x"<<params.sdk_version<<std::dec<<" prio="<<params.primary_prio<<" stack="<<params.primary_stacksize<<" page="<<params.malloc_pagesize<<"\n";
+    CHECK(m.enable_large_user_arena());Lv2Process proc(e.tls);if(limits)CHECK(proc.enable_spu_resource_limits_reference());
+    CHECK(proc.enable_sparse_spinlock_initialize()&&proc.enable_mmapper_address_reservation()&&proc.enable_sparse_spinlock_lock()&&proc.enable_sparse_spinlock_unlock());
+    CHECK(proc.enable_mmapper_memory_object()&&proc.enable_mmapper_search_map()&&proc.enable_mapped_lwmutex_create()&&proc.enable_mapped_lwmutex_lock()&&proc.enable_initial_tls_lwmutex_create());if(ro)CHECK(proc.enable_tls_ro_lwmutex_attributes());
+    CHECK(proc.enable_rsxtimestamp_ram_output()&&proc.enable_rsxtimestamp_virtual_chmod());
+    CHECK(proc.enable_initial_tls_second_lwmutex_create()&&proc.enable_initial_tls_third_lwmutex_create()&&proc.enable_mapped_lwmutex_recursive_lock()&&proc.enable_mapped_lwmutex_recursive_unlock());
+    CHECK(proc.enable_rsxtimestamp_virtual_fstat()&&proc.enable_rsxtimestamp_virtual_lseek()&&proc.enable_mapped_lwmutex_final_unlock()&&proc.enable_initial_tls_second_lwmutex_lock());
+    CHECK(proc.enable_rsxtimestamp_stdout_fstat_error()&&proc.enable_initial_tls_owned_lwmutex_operations()&&proc.enable_rsxtimestamp_mapped_tty_capture()&&proc.enable_rsxtimestamp_mapped_ramfs_append());if(fstat)CHECK(proc.enable_stdout_fstat_owned_stack());
+    const auto err=proc.imports().bind(b,m,true);if(!err.empty()){std::cerr<<"bind failure: "<<err<<"\n";return 1;}
+    Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
+    p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=params.malloc_pagesize;
+    CHECK(m.map_main_stack(params.primary_stacksize));p.gpr[1]=Memory::initial_sp;
+    const std::array<std::string_view,1> args{"spurs.elf"};CHECK(install_entry_arguments(p,m,args,{})&&proc.prepare_sparse_main_tls(p,m,e));
+    U retired=0,lbzx_count=0;Lv2Result r{};bool pre_lbzx_checkpoint=false;std::uint32_t checkpoint_opcode=0;
+    for(unsigned j=0;j<100000;++j){
+        std::uint32_t w=0;const auto* imp=proc.imports().at_trap(p.pc);const bool syscall=!imp&&m.fetch32(p.pc,w)&&w==0x44000002;const bool spu_init=syscall&&p.gpr[11]==169;
+        if(fstat&&!lbzx&&p.pc==0x17d10){
+            CHECK(!imp&&m.fetch32(p.pc,w)&&w==0x7d4750ae&&r.cpu.reason==Stop::budget&&r.cpu.pc==p.pc);
+            pre_lbzx_checkpoint=true;checkpoint_opcode=w;
+            std::cout<<"OBSERVER pre-LBZX budget boundary: original instruction fetched, not executed pc=0x"<<std::hex<<p.pc<<" opcode=0x"<<w<<std::dec<<" after="<<retired<<"\n";
+            break;
+        }
+        if(imp||syscall){std::cout<<"NATURAL "<<(imp?"import ":"syscall ");
+            if(imp)std::cout<<imp->library<<":0x"<<std::hex<<imp->nid;else std::cout<<std::dec<<p.gpr[11]<<std::hex;
+            std::cout<<" pc=0x"<<p.pc<<" r3=0x"<<p.gpr[3]<<" r4=0x"<<p.gpr[4]<<" r5=0x"<<p.gpr[5]<<" r6=0x"<<p.gpr[6]<<std::dec<<" after="<<retired<<"\n";}
+        const bool observed_tls_create=imp&&imp->nid==0x2f85c0ef&&m.owned_initial_tls_range(p.gpr[3],24);
+        const auto target=p.gpr[3];
+        if(observed_tls_create){
+            std::cout<<"NATURAL TLS lwmutex target 0x"<<std::hex<<p.gpr[3]<<" attr 0x"<<p.gpr[4]<<" attr words";
+            for(unsigned k=0;k<4;++k)std::cout<<" "<<m.read(p.gpr[4]+k*4,4);
+            std::cout<<" ctl words";for(unsigned k=0;k<6;++k)std::cout<<" "<<m.read(p.gpr[3]+k*4,4);
+            std::cout<<std::dec<<" readable="<<m.data_prefix(p.gpr[4],16,false)<<" writable="<<m.data_prefix(p.gpr[4],16,true)<<"\n";
+        }
+        const bool observed_fstat=syscall&&p.gpr[11]==809&&p.gpr[3]==1;
+        const auto out=p.gpr[4];std::array<U,15> fstat_words{};
+        if(observed_fstat)for(unsigned i=0;i<15;++i)fstat_words[i]=m.read(out-4+4*i,4);
+        const bool observed_lbzx=lbzx&&!imp&&m.fetch32(p.pc,w)&&(w>>26)==31&&((w>>1)&1023)==87;
+        const unsigned rt=(w>>21)&31,ra=(w>>16)&31,rb=(w>>11)&31;
+        const auto ea=observed_lbzx?(ra?p.gpr[ra]:0)+p.gpr[rb]:0;
+        const auto value=observed_lbzx?m.read(ea,1):0;
+        const auto old_cr=p.cr,old_xer=p.xer;const auto old_pc=p.pc;
+        const auto before=p.gpr;const auto quota=m.user_memory_size();const auto clock=proc.clock_us(),imports=proc.import_calls(),tty=proc.tty().size();
+        r=proc.run(p,m,1);retired+=r.cpu.retired;
+        if(observed_lbzx){
+            auto expected=before;expected[rt]=value;
+            CHECK(r.cpu.reason==Stop::budget&&r.cpu.retired==1&&p.gpr==expected&&p.cr==old_cr&&p.xer==old_xer&&p.pc==old_pc+4);
+            ++lbzx_count;
+            if(lbzx_count==1)CHECK(retired==6055&&old_pc==0x17d10&&w==0x7d4750ae&&ea==0x10000389&&value==0x31);
+            std::cout<<"NATURAL LBZX pc=0x"<<std::hex<<old_pc<<" EA=0x"<<ea<<" byte=0x"<<value<<std::dec<<" after="<<retired<<"\n";
+        }
+        if(fstat&&observed_fstat&&r.cpu.reason==Stop::budget){
+            CHECK(static_cast<std::uint32_t>(p.gpr[3])==0x8001002a&&proc.stdout_fstat_errors()==1);
+            for(unsigned i=0;i<15;++i)CHECK(m.read(out-4+4*i,4)==fstat_words[i]);
+            std::cout<<"NATURAL stdout fstat EBADF, all 60 output+guard bytes unchanged after="<<retired<<"\n";
+        }
+        if(ro&&observed_tls_create&&r.cpu.reason==Stop::budget){
+            CHECK(p.gpr[3]==0);
+            bool found=false;for(const auto& q:proc.lwmutex_queues())if(q.control==target){found=true;std::cout<<"NATURAL TLS owned queue accepted control=0x"<<std::hex<<target<<" id=0x"<<q.id<<std::dec<<" after="<<retired<<"\n";}
+            CHECK(found);
+        }
+        if(spu_init&&r.cpu.reason==Stop::budget&&proc.spu_resource_limits()){
+            const auto& state=*proc.spu_resource_limits();
+            CHECK(state.requested_total==6&&state.raw_limit==0&&state.managed_limit==6&&p.gpr[3]==0);
+            auto expected=before;expected[3]=0;CHECK(retired==2093&&r.cpu.retired==1&&p.gpr==expected&&proc.clock_us()==clock&&proc.import_calls()==imports&&proc.tty().size()==tty);
+            CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available&&m.mmapper_mapped());
+
+            std::cout<<"NATURAL SPU limits recorded: six managed, zero raw; no SPU group/thread/task created\n";
+        }
+        if(r.cpu.reason!=Stop::budget)break;
+    }
+    if(lbzx){
+        CHECK(lbzx_count==1&&retired==7198&&proc.import_calls()==36&&r.cpu.reason==Stop::unhandled_syscall&&r.cpu.pc==0x1067c&&r.cpu.opcode==0x44000002&&r.syscall==48&&p.gpr[3]==1&&p.gpr[4]==0xd0100e24);
+        std::string tty;for(auto ch:proc.tty())tty.push_back(static_cast<char>(ch.value));
+        CHECK(tty=="sysSpuInitialize return 0\nsysThreadGetId return 0 ppu_thread_id 1\n");
+    }
+    if(fstat&&!lbzx){
+        CHECK(pre_lbzx_checkpoint&&lbzx_count==0&&retired==6054&&proc.import_calls()==33&&r.cpu.reason==Stop::budget&&r.cpu.pc==0x17d10&&checkpoint_opcode==0x7d4750ae&&proc.stdout_fstat_errors()==1);
+        CHECK(proc.tty().size()==26);std::string tty;for(auto ch:proc.tty())tty.push_back(static_cast<char>(ch.value));CHECK(tty=="sysSpuInitialize return 0\n");
+        const auto ea=p.gpr[7]+p.gpr[10];CHECK(m.covers(ea,1));
+        std::cout<<"NATURAL LBZX operands r7=0x"<<std::hex<<p.gpr[7]<<" r10=0x"<<p.gpr[10]<<" EA=0x"<<ea<<" source byte=0x"<<m.read(ea,1)<<std::dec<<"\n";
+    }
+    if(ro&&!fstat){
+        CHECK(retired==3236&&proc.import_calls()==26&&r.cpu.reason==Stop::model_limit&&r.cpu.pc==0x11494&&r.cpu.opcode==0x44000002&&r.syscall==809&&p.gpr[3]==1&&p.gpr[4]==0xd0100180&&p.gpr[5]==0xd01002c0);
+        CHECK(proc.spu_resource_limits()&&proc.tty().empty());
+        for(U target:{0x1fd15d8ull,0x1fd1698ull,0x1fd1758ull}){bool found=false;for(const auto& q:proc.lwmutex_queues())if(q.control==target)found=true;CHECK(found);}
+    }
+    if(limits&&!ro){
+        CHECK(retired==2644&&proc.import_calls()==22&&r.cpu.reason==Stop::memory&&r.cpu.pc==0x1ff01b8&&r.cpu.opcode==0x44000002&&r.cpu.detail==0x2f85c0ef);
+        CHECK(p.gpr[3]==0x1fd15d8&&p.gpr[4]==0x100005f8&&proc.spu_resource_limits()&&proc.tty().empty());
+    }
+    std::cout<<(pre_lbzx_checkpoint?"OBSERVER stop=":"NATURAL stop=")<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<" syscall="<<std::dec<<r.syscall<<" retired="<<retired<<" imports="<<proc.import_calls()<<"\n";
+    std::cout<<"NATURAL LBZX count="<<lbzx_count<<"\n";
+    std::cout<<"TTY "<<proc.tty().size()<<" bytes: ";for(auto ch:proc.tty())std::cout<<static_cast<char>(ch.value);std::cout<<"\n";
+}

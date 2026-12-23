@@ -965,12 +965,12 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                     if (update) gpr[ra] = ea;
                     break;
                 }
-                if (xo == 21u || xo == 23u || xo == 149u || xo == 151u || xo == 341u) { // ldx, lwzx, stdx, stwx, lwax (no update); Rc reserved
+                if (xo == 21u || xo == 23u || xo == 87u || xo == 149u || xo == 151u || xo == 341u) { // ldx, lwzx, lbzx, stdx, stwx, lwax (no update); Rc reserved
                     if (rc) return unsupported;
                     const auto ea = base + gpr[rb];
                     if (xo == 149u || xo == 151u) mem.write(ea, xo == 151u ? 4u : 8u, gpr[rt]);
                     else if (xo == 341u) gpr[rt] = sext(static_cast<std::uint32_t>(mem.read(ea,4)),32);
-                    else gpr[rt] = mem.read(ea, xo == 23u ? 4u : 8u);
+                    else gpr[rt] = mem.read(ea, xo == 87u ? 1u : xo == 23u ? 4u : 8u);
                     break;
                 }
                 const auto spr = swap_spr_halves((w >> 11) & 1023u);

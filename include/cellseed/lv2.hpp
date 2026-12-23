@@ -426,6 +426,12 @@ struct PpuCreateProbe {
 struct PpuThreadPairStats {
     std::uint64_t main_retired=0,worker_retired=0,creates=0,joins=0,blocked_joins=0,exits=0,identities=0,nested_retired=0,sibling_retired=0,third_sibling_retired=0,fourth_sibling_retired=0,fifth_sibling_retired=0,detached_second_retired=0,detached_third_retired=0,detached_fourth_retired=0,wave_tail_retired=0,last_context=0;
 };
+// Explicit empty-process reference resource limit configuration. This records
+// the admitted request only; it creates no SPU local store/object/thread,
+// scheduler, mailbox, interrupt, task or workload.
+struct Lv2SpuResourceLimits {
+    std::uint32_t requested_total,raw_limit,managed_limit;
+};
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
     std::uint64_t syscall = 0; // original r11 for exit or unhandled syscall
@@ -472,6 +478,7 @@ private:
     // Identify the sole admitted CPU context; not a guest pointer and never dereferenced.
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
+    bool tls_ro_lwmutex_attributes_enabled_=false,stdout_fstat_owned_stack_enabled_=false;
     bool mmapper_memory_object_enabled_=false,mmapper_search_map_enabled_=false,mapped_lwmutex_create_enabled_=false,mapped_lwmutex_lock_enabled_=false,tls_lwmutex_create_enabled_=false,tls_second_lwmutex_create_enabled_=false,tls_third_lwmutex_create_enabled_=false,mapped_lwmutex_recursive_lock_enabled_=false,mapped_lwmutex_recursive_unlock_enabled_=false,mapped_lwmutex_final_unlock_enabled_=false,tls_second_lwmutex_lock_enabled_=false,stdout_fstat_error_enabled_=false,tls_owned_lwmutex_operations_enabled_=false,mapped_tty_capture_enabled_=false,mapped_ramfs_append_enabled_=false;
     bool disconnected_pad_io_enabled_=false,disconnected_pad_info_enabled_=false;
     std::optional<DisconnectedPadIo> disconnected_pad_io_;
@@ -513,6 +520,8 @@ private:
     std::optional<FlipWaitingState> flip_waiting_;
     std::optional<FlipAppendState> flip_append_;
     bool gcm_sdk_flip_enqueue_enabled_=false;
+    bool spu_resource_limits_reference_enabled_=false;
+    std::optional<Lv2SpuResourceLimits> spu_resource_limits_;
     bool gcm_xrgb_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_xrgb_wait_flip_ea_;
     std::optional<RsxXrgbPollSleep> rsx_xrgb_poll_sleep_;
@@ -705,6 +714,11 @@ public:
     [[nodiscard]] bool prepare_sparse_main_tls(Ppu&,Memory&,const ElfResult&) noexcept;
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     // Explicit pre-start, single-PPU high sparse data profile only.
+    [[nodiscard]] bool enable_spu_resource_limits_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_ || spu_resource_limits_reference_enabled_)return false;
+        spu_resource_limits_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& spu_resource_limits() const noexcept {return spu_resource_limits_;}
     bool enable_sparse_spinlock_initialize() noexcept {
         if(main_cpu_ || thread_pair_ || sparse_spinlock_init_ || !tls_)return false;
         sparse_spinlock_init_=true;return true;
@@ -762,6 +776,12 @@ public:
         if(main_cpu_ || thread_pair_ || !mapped_lwmutex_lock_enabled_ || tls_lwmutex_create_enabled_)return false;
         tls_lwmutex_create_enabled_=true;return true;
     }
+    // Explicit alternative immutable sparse-image attributes for the same
+    // owned startup TLS controls. No target, queue, or policy widening.
+    [[nodiscard]] bool enable_tls_ro_lwmutex_attributes() noexcept {
+        if(main_cpu_ || thread_pair_ || !tls_lwmutex_create_enabled_ || tls_ro_lwmutex_attributes_enabled_)return false;
+        tls_ro_lwmutex_attributes_enabled_=true;return true;
+    }
     [[nodiscard]] bool enable_initial_tls_second_lwmutex_create() noexcept {
         if(main_cpu_ || thread_pair_ || !tls_lwmutex_create_enabled_ || tls_second_lwmutex_create_enabled_)return false;
         tls_second_lwmutex_create_enabled_=true;return true;
@@ -785,6 +805,12 @@ public:
     [[nodiscard]] bool enable_initial_tls_second_lwmutex_lock() noexcept {
         if(main_cpu_ || thread_pair_ || !mapped_lwmutex_final_unlock_enabled_ || tls_second_lwmutex_lock_enabled_)return false;
         tls_second_lwmutex_lock_enabled_=true;return true;
+    }
+    // Explicit alternative stack pointer for the existing negative-only
+    // stdout FSTAT path; no descriptor or stat metadata is synthesized.
+    [[nodiscard]] bool enable_stdout_fstat_owned_stack() noexcept {
+        if(main_cpu_ || thread_pair_ || !stdout_fstat_error_enabled_ || stdout_fstat_owned_stack_enabled_)return false;
+        stdout_fstat_owned_stack_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_initial_tls_owned_lwmutex_operations() noexcept {
         if(main_cpu_ || thread_pair_ || !tls_second_lwmutex_lock_enabled_ || tls_owned_lwmutex_operations_enabled_)return false;

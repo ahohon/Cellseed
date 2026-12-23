@@ -52,7 +52,7 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
     std::uint64_t tls_offset=0,tls_alignment=0;
     bool process_params_seen=false;
     std::optional<CellProcessParameters> process_params;
-    std::uint64_t param_va=0,param_off=0;
+    std::uint64_t param_va=0,param_off=0,param_bytes=0;
     auto entry = read(24, 8);
     const auto phoff = read(32, 8);
     const auto phsize = read(54, 2);
@@ -74,20 +74,33 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
             const auto flags=read(p+4,4),off=read(p+8,8),va=read(p+16,8),pa=read(p+24,8),
                 filesz=read(p+32,8),memsz=read(p+40,8),align=read(p+48,8);
             if(!flags&&!off&&!va&&!pa&&!filesz&&!memsz&&(align==1 || (opts.cell_sparse_image&&align==8)))continue;
-            if(!opts.cell_explicit_process_parameters || flags || filesz!=40 || memsz!=40 ||
-                align!=8 || va!=pa || off%8 || va%8 || !fits(off,filesz,data.size()) ||
-                !fits(va,memsz,memory.size()))
+            const bool legacy=opts.cell_explicit_process_parameters && filesz==40 && memsz==40;
+            const bool psl1ght=opts.cell_psl1ght_process_parameters && filesz==32 && memsz==32;
+            if((!legacy && !psl1ght) || flags || align!=8 || va!=pa || off%8 || va%8 ||
+               !fits(off,filesz,data.size()) || !fits(va,memsz,memory.size()))
                 return fail("unsupported CELL_LV2 primary process parameters");
-            // Size includes the zero crash dump field; trailing alignment
-            // padding, SDK/version, priority and page/segment policy are
-            // all validated, not ignored. No general scheduler is inferred.
-            if(read(off,4)!=36 || read(off+4,4)!=0x13bcc5f6u ||
-                read(off+8,4)!=0x00330000u || read(off+12,4)!=0x00400001u ||
-                read(off+16,4)!=1001 || read(off+20,4)!=0x10000u ||
-                read(off+24,4)!=0x100000u || read(off+28,4) || read(off+32,4) || read(off+36,4))
-                return fail("unsupported CELL_LV2 explicit process record");
-            process_params=CellProcessParameters{0x00330000u,0x00400001u,1001,0x10000u,0x100000u};
-            param_va=va;param_off=off;continue;
+            if(legacy){
+                // Preserve the original exact 40-byte record profile,
+                // including the zero crash-dump and alignment padding.
+                if(read(off,4)!=36 || read(off+4,4)!=0x13bcc5f6u ||
+                    read(off+8,4)!=0x00330000u || read(off+12,4)!=0x00400001u ||
+                    read(off+16,4)!=1001 || read(off+20,4)!=0x10000u ||
+                    read(off+24,4)!=0x100000u || read(off+28,4) || read(off+32,4) || read(off+36,4))
+                    return fail("unsupported CELL_LV2 explicit process record");
+                process_params=CellProcessParameters{0x00330000u,0x00400001u,1001,0x10000u,0x100000u};
+            }else{
+                // PSL1GHT public SYS_PROCESS_PARAM uses exact 8 words and
+                // default PPC segment. Single unprivileged PPU priority
+                // metadata 0..3071; only the existing 64 KiB and 1 MiB
+                // stack and 1 MiB malloc-page profiles are implemented.
+                const auto prio=read(off+16,4),stack=read(off+20,4);
+                if(read(off,4)!=32 || read(off+4,4)!=0x13bcc5f6u ||
+                   read(off+8,4)!=0x00009000u || read(off+12,4)!=0x00192001u ||
+                   prio>3071 || (stack!=0x10000u && stack!=Memory::stack_bytes) || read(off+24,4)!=0x100000u || read(off+28,4))
+                    return fail("unsupported CELL_LV2 PSL1GHT process record");
+                process_params=CellProcessParameters{0x00009000u,0x00192001u,static_cast<std::uint32_t>(prio),static_cast<std::uint32_t>(stack),0x100000u};
+            }
+            param_va=va;param_off=off;param_bytes=filesz;continue;
         }
         if (type == 7 && opts.cell_thread) {
             const auto off=read(p+8,8), va=read(p+16,8), f=read(p+32,8), m=read(p+40,8), al=read(p+48,8);
@@ -157,7 +170,7 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
         return nullptr;
     };
     if(process_params){
-        const auto* seg=segment_for(param_va,40,false);
+        const auto* seg=segment_for(param_va,param_bytes,false);
         if(!seg || !(seg->flags&4u) || param_off<seg->offset ||
             param_off-seg->offset!=param_va-seg->addr)
             return fail("explicit process record not in readable file-backed PT_LOAD");

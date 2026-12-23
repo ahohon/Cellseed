@@ -64,3 +64,7 @@ The later same-version sequential guest-buffer checkpoint retains this strict an
 The later same-version [repeatable original guest epoch model](RSXTIMESTAMP-XRGB-REPEATABLE-EPOCHS.md) and independent [owned triangle bridge](RSX-OWNED-TRIANGLE-BRIDGE.md) remain explicit opt-ins.
 
 The separately enabled successor [owned texture bridge](RSX-OWNED-TEXTURE-BRIDGE.md) retains the prior triangle rollback semantics and is not an implicit renderer.
+
+The later same-version broader sample startup checkpoint adds explicitly enabled [process32](PSL1GHT-PROCESS32-PRIMARY-PARAMETERS.md), [SPU limits](PSL1GHT-SPURS-EMPTY-PROCESS-SPU-LIMITS.md), [large mapper](PSL1GHT-RSXTEST-LARGE-MAPPER.md), [TLS attrs](PSL1GHT-TLS-READONLY-MUTEX-ATTRIBUTES.md) and [negative stdout fstat](PSL1GHT-STDOUT-FSTAT-OWNED-STACK.md). External fixture ELF files are supplied separately and checksum-pinned.
+
+The independently verified [PPU LBZX core](PPU-LBZX-SPURS-STARTUP.md) advances the original SPURS observer to 7,198 /36 and the next natural raw syscall48 boundary, not a title launch.

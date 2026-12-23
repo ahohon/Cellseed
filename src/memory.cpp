@@ -356,6 +356,10 @@ bool Memory::enable_extended_mmapper_quota() noexcept {
        !second_mmapper_backing_.empty() || !rsx_device_.empty() || !rsx_local_.empty() || !rsx_context_.empty())return false;
     extended_mmapper_quota_=true;return true;
 }
+bool Memory::enable_large_mmapper_quota() noexcept {
+    if(!enable_extended_mmapper_quota())return false;
+    large_mmapper_quota_=true;return true;
+}
 bool Memory::enable_second_mmapper_rsx_io() noexcept {
     if(second_mmapper_rsx_io_enabled_ || !extended_mmapper_quota_ || !main_stack_.empty() ||
        sparse_initial_tls_active_ || !mmapper_object_backing_.empty() || !second_mmapper_backing_.empty() ||
@@ -476,7 +480,8 @@ UserMemorySize Memory::user_memory_size() const noexcept {
     const auto free=std::count(ownership_.begin(),ownership_.begin()+heap_pages_,std::uint16_t{0});
     const auto free_bytes=static_cast<std::uint32_t>(free)*page;
     const auto held=static_cast<std::uint32_t>(mmapper_object_backing_.size()+second_mmapper_backing_.size());
-    const auto total=extended_mmapper_quota_?extended_mmapper_quota_bytes:heap_pages_*page;
+    const auto total=large_mmapper_quota_?large_mmapper_quota_bytes:
+        extended_mmapper_quota_?extended_mmapper_quota_bytes:heap_pages_*page;
     const auto allocated_heap=heap_pages_*page-free_bytes;
     const auto available=total-allocated_heap;
     return {total,held<=available?available-held:0u};

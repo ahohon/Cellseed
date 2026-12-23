@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version broader open-homebrew startup
+
+- Add independently verified opt-in process32 primary parameters, empty-process SPU resource limits, bounded large mapper quota, immutable RO TLS mutex attribute gate and stdout fstat EBADF stack-span gate. All retain explicit ownership checks, original strict/default rejection and bounded semantics; no fake successful stat, host filesystem access or forced memory map.
+- Actual pinned public rsxtest: 7,033 retired /50 imports; natural refusal at `_cellGcmInitBody` NID `0x15bae46b`, 128 MiB actual host-buffer request mapped at `0x20100000`, no GCM context or FIFO publication.
+- Actual pinned open SPURS predecessor: 6,054 retired /33 imports and actual 26 stdout bytes, originally stopped at unsupported LBZX; after adding architectural support the historical observer explicitly halts at the same pre-instruction budget checkpoint without executing LBZX. The exact architectural LBZX implementation (1,114,440 full-state/memory comparisons, including alias and reserved/fault behavior) advances the original to 7,198 retired /36 imports with 66 genuine stdout bytes and one executed LBZX before the next unsupported raw syscall 48. No SPU execution/scheduling, commercial title launch or game FPS. Original fixture ELF files remain external and are not distributed in source.
+
 ### Same-version owned texture path
 
 - Separate opt-in owned texture renderer: guarded VP MOV2 and FP TEX, 2×2 linear local nearest sampling, exact tie-free limited vertices, strict format/control/alias/shader/boundary refusal and late second-UV rollback. Actual owned guest 1,040 retired /2 imports /exit 0; two committed draw scopes and real 64×64 backing. Four texel populations 546/352/341/369, clear 2,488, five overlap pixels. Release and sanitizer owned regression 110,252 checks. No external app, physical texture validation, present, game or FPS. See [owned texture bridge](docs/RSX-OWNED-TEXTURE-BRIDGE.md).

@@ -70,7 +70,7 @@ class Memory {
     bool mmapper_mapped_=false;
     // Explicit experimental physical budget separate from the unchanged
     // 32MiB heap VA capacity. The second object has no guest mapping yet.
-    bool extended_mmapper_quota_=false;
+    bool extended_mmapper_quota_=false,large_mmapper_quota_=false;
     std::vector<std::uint8_t> second_mmapper_backing_;
     std::optional<std::uint32_t> second_mmapper_map_base_;
     [[nodiscard]] bool covers_first_mmapper(std::uint64_t a,std::uint64_t n) const noexcept {
@@ -223,6 +223,10 @@ public:
     [[nodiscard]] bool enable_large_user_arena() noexcept;
     static constexpr std::uint32_t extended_mmapper_quota_bytes=64u*1024u*1024u;
     [[nodiscard]] bool enable_extended_mmapper_quota() noexcept;
+    // Explicit host test budget for large public sample memory operations;
+    // not a physical PS3 available-RAM claim. Old 64 MiB opt-in is unchanged.
+    static constexpr std::uint32_t large_mmapper_quota_bytes=160u*1024u*1024u;
+    [[nodiscard]] bool enable_large_mmapper_quota() noexcept;
     [[nodiscard]] bool enable_second_mmapper_rsx_io() noexcept;
     [[nodiscard]] bool extended_mmapper_quota_enabled() const noexcept {return extended_mmapper_quota_;}
     // Returns a nonzero guest address; never a host pointer or exceeds the selected cap.

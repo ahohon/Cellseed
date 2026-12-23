@@ -327,10 +327,16 @@ Stop Lv2Process::create_lwmutex(Ppu& p,Memory& m) noexcept {
     const bool third_control=tls_third_lwmutex_create_enabled_ &&
         target==initial_tls_third_control && owned_queue(initial_tls_first_control) &&
         owned_queue(initial_tls_second_control);
+    // A genuinely owned immutable source record is not identified by a
+    // particular application's absolute address. Preserve legacy default
+    // while opting in to readable, aligned, backed sparse RO attributes.
+    const bool alternate_tls_attr=tls_ro_lwmutex_attributes_enabled_ && m.has_sparse_image() &&
+        attr>=Memory::sparse_image_begin && attr<=Memory::sparse_image_end-16 &&
+        !(attr&3) && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true);
     const bool tls_control=tls_lwmutex_create_enabled_ && main_cpu_==&p && main_memory_==&m &&
         !thread_pair_ && tls_ready_ && p.gpr[13]==Memory::initial_tls_tp &&
         (target==initial_tls_first_control || second_control || third_control) && m.owned_initial_tls_range(target,24) && m.covers(target,24) &&
-        attr==0x10000300 && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true);
+        ((attr==0x10000300 && m.data_prefix(attr,16,false)==16 && !m.data_prefix(attr,16,true)) || alternate_tls_attr);
     const bool owned_control=mapped_control||tls_control;
     if ((target&7) || (attr&3) || (!owned_control && m.data_prefix(target,24,true)!=24) ||
         m.data_prefix(attr,16,false)!=16) return Stop::memory;
@@ -3975,7 +3981,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         main_cpu_=&ppu; main_memory_=&memory;
         if(gcm_flip_handler_)gcm_flip_handler_->initial_toc=ppu.gpr[2];
     }
-    if(budget && (ram_output_ || tty_large_capture_ || event_flags_enabled_ || rsx_resources_ || sparse_spinlock_init_) && (main_cpu_!=&ppu || main_memory_!=&memory))
+    if(budget && (ram_output_ || tty_large_capture_ || event_flags_enabled_ || rsx_resources_ || sparse_spinlock_init_ || spu_resource_limits_reference_enabled_) && (main_cpu_!=&ppu || main_memory_!=&memory))
         return {{Stop::model_limit,0,ppu.pc,0}}; // cannot terminate or change another address space
     if (terminal_) {
         auto result = *terminal_;
@@ -4133,6 +4139,22 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         constexpr std::uint64_t process_exit = 3;
         const auto number = ppu.gpr[11];
         switch (number) {
+        case 169: { // sys_spu_initialize
+            if(!spu_resource_limits_reference_enabled_){
+                trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            // SDK documents 1..6 requested SPUs, up to 5 raw; preserve
+            // request and reference configured six-total capacity separately.
+            // Raw is a reservation count, not a created SPU. This empty-
+            // process model admits no groups, scheduling or reconfiguration.
+            const auto requested=ppu.gpr[3],raw=ppu.gpr[4];
+            if(main_cpu_!=&ppu || main_memory_!=&memory || thread_pair_ || !tls_ready_ ||
+               spu_resource_limits_ || !requested || requested>6 || raw>5 || raw>requested){
+                trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            spu_resource_limits_=Lv2SpuResourceLimits{static_cast<std::uint32_t>(requested),static_cast<std::uint32_t>(raw),static_cast<std::uint32_t>(6-raw)};
+            ppu.gpr[3]=0;break;
+        }
         case getpid:
             // Ppu::run reports the sc address and has already advanced PC.
             ppu.gpr[3] = guest_pid;
@@ -4260,9 +4282,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 // before the private file handler could invent CELL_EBADF for
                 // an unmodeled standard stream. No terminal metadata yet.
                 const bool standard_stat=tls_second_lwmutex_lock_enabled_ && number==809 && ppu.gpr[3]<3;
+                const auto stat_out=ppu.gpr[4];
+                const bool owned_stat_out=stdout_fstat_owned_stack_enabled_ && !thread_pair_ && tls_ready_ &&
+                    ppu.gpr[13]==Memory::initial_tls_tp && memory.sparse_initial_tls_active() && !(stat_out&3);
                 if(admitted && standard_stat && stdout_fstat_error_enabled_ && ppu.gpr[3]==1 &&
-                    ppu.gpr[4]==0xd01000e0 && ppu.gpr[4]>=memory.main_stack_begin() &&
-                    ppu.gpr[4]<=Memory::stack_end-52 && memory.data_prefix(ppu.gpr[4],52,true)==52){
+                    (stat_out==0xd01000e0 || owned_stat_out) && stat_out>=memory.main_stack_begin() &&
+                    stat_out<=Memory::stack_end-52 && memory.data_prefix(stat_out,52,true)==52){
                     // The pinned libc writes stdout via a TTY channel, distinct
                     // from regular FS descriptor IDs (start at 3 in the reference
                     // implementation). Raw filesystem fstat on 1 therefore fails

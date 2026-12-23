@@ -2577,3 +2577,58 @@ test-owned-texture-bridge: $(BUILD)/owned_texture_bridge
 
 # Explicit owned texture regressions run with the developer suite.
 test: test-owned-texture-bridge
+
+$(BUILD)/inspect_psl1ght_spurs_startup: tools/inspect_psl1ght_spurs_startup.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/psl1ght_process32: tests/optional/psl1ght_process32.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spurs-process32
+test-public-psl1ght-spurs-process32: $(BUILD)/psl1ght_process32
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/psl1ght_process32 "$(SPURS_ELF)"
+
+$(BUILD)/psl1ght_spurs_resource_limits: tests/optional/psl1ght_spurs_resource_limits.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spurs-resource-limits
+test-public-psl1ght-spurs-resource-limits: $(BUILD)/psl1ght_spurs_resource_limits
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/psl1ght_spurs_resource_limits "$(SPURS_ELF)"
+
+$(BUILD)/psl1ght_rsxtest_large_mapper: tests/optional/psl1ght_rsxtest_large_mapper.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-large-mapper
+test-public-psl1ght-rsxtest-large-mapper: $(BUILD)/psl1ght_rsxtest_large_mapper
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_large_mapper "$(RSXTEST_ELF)"
+
+$(BUILD)/psl1ght_rsxtest_tls_ro: tests/optional/psl1ght_rsxtest_tls_ro.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-tls-ro
+test-public-psl1ght-rsxtest-tls-ro: $(BUILD)/psl1ght_rsxtest_tls_ro
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_tls_ro "$(RSXTEST_ELF)"
+
+$(BUILD)/psl1ght_rsxtest_fstat_stack: tests/optional/psl1ght_rsxtest_fstat_stack.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-fstat-stack
+test-public-psl1ght-rsxtest-fstat-stack: $(BUILD)/psl1ght_rsxtest_fstat_stack
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_fstat_stack "$(RSXTEST_ELF)"
+
+# External original sample remains checksum-pinned and separate from the developer suite.
+.PHONY: test-public-psl1ght-spurs-shared-startup
+test-public-psl1ght-spurs-shared-startup: $(BUILD)/inspect_psl1ght_spurs_startup
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	@out=$$($(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" 2>&1); rc=$$?; printf '%s\n' "$$out"; test "$$rc" -eq 1 && printf '%s\n' "$$out" | grep -Fx 'loader failure: unsupported CELL_LV2 primary process parameters'
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-tls-ro
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-fstat
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-lbzx
+
+$(BUILD)/ppu_lbzx_tests: tests/ppu_lbzx_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-lbzx
+test-ppu-lbzx: $(BUILD)/ppu_lbzx_tests
+	$(BUILD)/ppu_lbzx_tests
+test: test-ppu-lbzx
