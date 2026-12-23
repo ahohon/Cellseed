@@ -472,6 +472,8 @@ void Memory::close_user_pages() noexcept {
     ownership_.fill(0);
     std::vector<std::uint8_t>().swap(heap_);
     close_mmapper_object();
+    close_spu_image_backing();
+    close_spu_group_context();
 }
 UserMemorySize Memory::user_memory_size() const noexcept {
     // Shared quota: exact heap allocation pages plus the optional mmapper object;
@@ -479,13 +481,35 @@ UserMemorySize Memory::user_memory_size() const noexcept {
     if (bytes_.size()>arena_base) return {};
     const auto free=std::count(ownership_.begin(),ownership_.begin()+heap_pages_,std::uint16_t{0});
     const auto free_bytes=static_cast<std::uint32_t>(free)*page;
-    const auto held=static_cast<std::uint32_t>(mmapper_object_backing_.size()+second_mmapper_backing_.size());
+    const auto held=static_cast<std::uint32_t>(mmapper_object_backing_.size()+second_mmapper_backing_.size()+spu_image_backing_.size()+spu_group_context_backing_.size());
     const auto total=large_mmapper_quota_?large_mmapper_quota_bytes:
         extended_mmapper_quota_?extended_mmapper_quota_bytes:heap_pages_*page;
     const auto allocated_heap=heap_pages_*page-free_bytes;
     const auto available=total-allocated_heap;
     return {total,held<=available?available-held:0u};
 }
+bool Memory::reserve_spu_image_backing(std::span<const std::uint8_t> input) noexcept {
+    if(!spu_image_backing_.empty() || input.empty() || input.size()>spu_image_backing_bytes ||
+       user_memory_size().available<spu_image_backing_bytes)return false;
+    try {
+        std::vector<std::uint8_t> staged(spu_image_backing_bytes);
+        std::copy(input.begin(),input.end(),staged.begin());
+        spu_image_backing_.swap(staged);
+    } catch (const std::bad_alloc&) {return false;}
+    return true;
+}
+void Memory::close_spu_image_backing() noexcept {std::vector<std::uint8_t>().swap(spu_image_backing_);}
+bool Memory::reserve_spu_group_context(std::uint32_t count) noexcept {
+    if(!spu_group_context_backing_.empty() || !count || count>6)return false;
+    const auto bytes=count*Spu::local_size;
+    if(bytes>user_memory_size().available)return false;
+    try {
+        std::vector<std::uint8_t> staged(bytes);
+        spu_group_context_backing_.swap(staged);
+    } catch (const std::bad_alloc&) {return false;}
+    return true;
+}
+void Memory::close_spu_group_context() noexcept {std::vector<std::uint8_t>().swap(spu_group_context_backing_);}
 bool Memory::free_pages(std::uint64_t start) noexcept {
     if (start < arena_base || start >= arena_base + page * heap_pages_ || start % page) return false;
     const auto i = static_cast<std::size_t>((start - arena_base) / page);

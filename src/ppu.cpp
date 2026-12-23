@@ -189,6 +189,45 @@ constexpr bool vmx_estimate_exact(std::uint32_t x,unsigned xo,std::uint32_t& res
     }
     return false;
 }
+// Analytically bounded estimate (not a Cell coefficient table). Positive
+// normal binary32 x implies 2^-64 < 1/sqrt(x) <= 2^63, always normal.
+// Compare x*y*y to 1 exactly with integer significands (24x25x25 bits
+// at most) and separate binary exponents, no float/sqrt host arithmetic.
+constexpr int vmx_rsqrt_compare(std::uint32_t x,std::uint64_t y_sig,int y_scale) {
+    const auto x_sig=std::uint64_t{(x&0x7fffffu)|0x800000u};
+    const int x_scale=static_cast<int>(x>>23)-150;
+    const auto y_sq=y_sig*y_sig;
+    const auto lo=x_sig*y_sq,hi=mul_high(x_sig,y_sq);
+    const int top=hi?127-static_cast<int>(std::countl_zero(hi)):63-static_cast<int>(std::countl_zero(lo));
+    const int exp=top+x_scale+2*y_scale;
+    if(exp!=0)return exp<0?-1:1;
+    // Leading bit equal to unity; exact equality only for a power of two.
+    return (hi?(lo==0&&std::has_single_bit(hi)):std::has_single_bit(lo))?0:1;
+}
+constexpr std::optional<std::uint32_t> vmx_analytical_vrsqrte(std::uint32_t x) {
+    if(x<0x00800000u||x>=0x7f800000u)return std::nullopt;
+    const auto sig=[](std::uint32_t y){return std::uint64_t{(y&0x7fffffu)|0x800000u};};
+    const auto scale=[](std::uint32_t y){return static_cast<int>(y>>23)-150;};
+    const auto compare=[&](std::uint32_t y){return vmx_rsqrt_compare(x,sig(y),scale(y));};
+    // Lower bound is 2^-64, upper bound 2^63. Binary32 encodings order
+    // positive normals; find the largest representable result <= ideal.
+    std::uint32_t low=0x1f800000u,high=0x5f000000u;
+    if(compare(low)>0||compare(high)<0)return std::nullopt; // guard proof assumptions
+    while(low<high){
+        const auto mid=low+(high-low+1u)/2u;
+        if(compare(mid)<=0)low=mid;else high=mid-1u;
+    }
+    if(compare(low)==0)return low;
+    if(low==0x5f000000u)return std::nullopt;
+    high=low+1u;
+    const auto ls=scale(low),hs=scale(high);
+    if(hs<ls||hs-ls>1)return std::nullopt;
+    const auto midpoint_sig=sig(low)+(sig(high)<<(hs-ls));
+    const int midpoint_cmp=vmx_rsqrt_compare(x,midpoint_sig,ls-1);
+    // Nearest-even binary32; relative error <= 2^-24, strictly within
+    // architectural estimate bound 2^-12. Still hardware-uncalibrated.
+    return (midpoint_cmp<0||(midpoint_cmp==0&&(low&1u)))?high:low;
+}
 // Exact 576-bit fixed binary grid for VMX binary32 addition and fused
 // multiply-add: bit 0 represents 2^-298, covering every finite product
 // and addend (maximum occupied bit 553). No host FP rounding or exceptions.
@@ -389,12 +428,13 @@ constexpr FpRawResult fp_mul_double(std::uint64_t a,std::uint64_t b) {
     const int scale=(ea?ea:1)+(eb?eb:1)-2*(fmt.bias+52)+static_cast<int>(shift);
     return fp_round_format(sig,scale,out_sign!=0,fmt);
 }
-// Exact finite binary64 fused multiply-add, nearest-even IEEE mode.
+// Exact finite fused multiply-add, nearest-even IEEE mode.
+// Inputs are binary64 encodings; the final format is binary64 or binary32.
 // A fixed 4224-bit magnitude grid has unit 2^-2148, enough for every
 // finite binary64 product (maximum occupied bit 4195) plus addend.
 // No intermediate rounding. Tiny/overflow results and nonfinite inputs
 // are outside this bounded profile, and must leave all state untouched.
-constexpr std::optional<FpRawResult> fp_fmadd_double(std::uint64_t a,std::uint64_t c,std::uint64_t b) {
+constexpr std::optional<FpRawResult> fp_fused_madd(std::uint64_t a,std::uint64_t c,std::uint64_t b,FpFormat target) {
     constexpr auto fmt=binary64;
     const auto sign=fmt.sign(),inf=fmt.infinity(),mask=fmt.hidden()-1u;
     const auto ma=a&~sign,mc=c&~sign,mb=b&~sign;
@@ -429,8 +469,8 @@ constexpr std::optional<FpRawResult> fp_fmadd_double(std::uint64_t a,std::uint64
     for(unsigned i=static_cast<unsigned>(result.size());i>0;--i)if(result[i-1]){
         high=static_cast<int>(64*i-1u)-static_cast<int>(std::countl_zero(result[i-1]));break;
     }
-    if(high<0)return FpRawResult{negative?sign:0,0,false,false};
-    if(high-2148 < -1022 || high-2148 > 1023)return std::nullopt;
+    if(high<0)return FpRawResult{negative?target.sign():0,0,false,false};
+    if(high-2148 < 1-target.bias || high-2148 > target.bias)return std::nullopt;
     // Keep at least 53 bits plus guard/round/sticky; jam only after the
     // exact signed add, so even catastrophic product cancellation is exact.
     const unsigned cut=static_cast<unsigned>(high-60),i=cut/64,bits=cut%64;
@@ -439,7 +479,7 @@ constexpr std::optional<FpRawResult> fp_fmadd_double(std::uint64_t a,std::uint64
     bool sticky=bits&&(result[i]&((std::uint64_t{1}<<bits)-1u))!=0;
     for(unsigned j=0;j<i;++j)sticky|=result[j]!=0;
     if(sticky)rounded_sig|=1u;
-    const auto r=fp_round_format(rounded_sig,static_cast<int>(cut)-2148,negative,fmt);
+    const auto r=fp_round_format(rounded_sig,static_cast<int>(cut)-2148,negative,target);
     if(r.exceptions&~0x02000000u)return std::nullopt;
     return r;
 }
@@ -526,8 +566,13 @@ constexpr std::uint32_t swap_spr_halves(std::uint32_t field) {
 // Keep fetch/decode/retire inside a budgeted loop instead of materializing
 // a multiword Result and crossing the step() ABI on every instruction.
 // This does not cache instruction bytes: every iteration sees current memory.
+constexpr std::uint64_t rlw_mask(unsigned mb,unsigned me) {
+    const auto hi=UINT64_MAX>>(32u+mb),lo=UINT64_MAX<<(31u-me);
+    return mb<=me?hi&lo:hi|lo;
+}
 template<bool single>
-Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
+Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqrte,bool& uncalibrated_vrsqrte,
+               bool mfocrf_model,bool& mfocrf_undefined_used,std::optional<Ppu::MfocrfPending>& mfocrf_pending) {
     auto& pc = cpu.pc;
     auto& gpr = cpu.gpr;
     auto& fpr = cpu.fpr;
@@ -555,6 +600,19 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
         const bool rc = (w & 1u) != 0;
         auto next = cia + 4;
         const Result unsupported{Stop::unsupported, retired, cia, w};
+        if(mfocrf_pending){
+            // Undefined representative is not permitted to escape through a
+            // store, branch, syscall or other unproved instruction. Only
+            // the immediate same-register RLWINM whose output mask selects
+            // exclusively the rotated defined bits can clear this record.
+            const auto& q=*mfocrf_pending;
+            if(cia!=q.next_pc||op!=21||rt!=q.target||ra!=q.target)
+                return {Stop::model_limit,retired,cia,w};
+            const auto defined=std::rotl(q.defined_mask,static_cast<int>(rb));
+            const auto dup=(std::uint64_t{defined}<<32)|defined;
+            if(rlw_mask((w>>6)&31u,(w>>1)&31u)&~dup)
+                return {Stop::model_limit,retired,cia,w};
+        }
 
         const auto set_field = [&](std::uint32_t field, std::uint32_t value) {
             const auto shift = 28u - 4u * field;
@@ -711,15 +769,20 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                     }
                 } else if(vx==266||vx==330||vx==394||vx==458) {
                     if(ra)return unsupported;
-                    // Transactional: if even one lane needs an unverified Cell estimate, leave all state untouched.
-                    Ppu::Vector out{};
+                    // Transactional: strict special cases remain exact. The opt-in
+                    // normal-positive analytical estimate taints only a committed vector.
+                    Ppu::Vector out{};bool used_analytical=false;
                     for(unsigned i=0;i<16;i+=4){
                         const auto x=vmx_flush_input(vector_get(vr[rb],i,4),(vscr&0x10000u)!=0);
                         std::uint32_t result;
-                        if(!vmx_estimate_exact(x,vx,result))return {Stop::model_limit,retired,cia,w};
+                        if(!vmx_estimate_exact(x,vx,result)){
+                            const auto estimate=(vx==330&&analytical_vrsqrte)?vmx_analytical_vrsqrte(x):std::nullopt;
+                            if(!estimate)return {Stop::model_limit,retired,cia,w};
+                            result=*estimate;used_analytical=true;
+                        }
                         vector_put(out,i,4,result);
                     }
-                    vr[rt]=out;
+                    vr[rt]=out;uncalibrated_vrsqrte|=used_analytical;
                 } else if(vx==522||vx==586||vx==650||vx==714||vx==778||vx==842||vx==906||vx==970) {
                     const bool round=vx<=714;
                     if(round&&ra)return unsupported;
@@ -899,11 +962,11 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                 const auto sh = op == 23 ? static_cast<unsigned>(gpr[rb] & 31u) : rb;
                 const auto r=std::rotl(static_cast<std::uint32_t>(gpr[rt]),static_cast<int>(sh));
                 const auto dup=(std::uint64_t{r}<<32)|r;
-                const auto hi=UINT64_MAX>>(32u+mb), lo=UINT64_MAX<<(31u-me);
-                const auto mask = mb<=me ? hi&lo : hi|lo;
+                const auto mask=rlw_mask(mb,me);
                 const auto insert = dup & mask;
                 gpr[ra] = op == 20 ? (gpr[ra] & ~mask) | insert : insert;
                 if(rc) record(gpr[ra]);
+                if(mfocrf_pending)mfocrf_pending.reset(); // preflight proved complete result
                 break;
             }
             case 24: gpr[ra] = gpr[rt] | ui; break;
@@ -958,9 +1021,21 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                     cr = (cr & ~mask) | (static_cast<std::uint32_t>(gpr[rt]) & mask);
                     break;
                 }
-                if (xo == 19u) { // mfcr RT: classic full-register XFX form only.
-                    if (ra != 0 || rb != 0 || rc) return unsupported;
-                    gpr[rt] = cr; // Zero-extend all eight CR fields into GPR bits 32..63.
+                if (xo == 19u) { // MFCR or explicit bounded MFOCRF defined-mask model.
+                    if(w&(1u<<20)){
+                        const auto fxm=(w>>12)&255u;
+                        if((w&(1u<<11))||rc||!std::has_single_bit(fxm))return unsupported;
+                        if(!mfocrf_model)return unsupported;
+                        const auto mask=15u<<(4*std::countr_zero(fxm));
+                        // Power ISA v2.04 defines only this low32 nibble. Zero
+                        // elsewhere is a model representative, not physical.
+                        gpr[rt]=cr&mask;
+                        mfocrf_pending=Ppu::MfocrfPending{next,rt,mask};
+                        mfocrf_undefined_used=true;
+                    }else{
+                        if (ra != 0 || rb != 0 || rc) return unsupported;
+                        gpr[rt] = cr; // Classic MFCR, zero-extend all eight CR fields.
+                    }
                     break;
                 }
                 if (xo==0u || xo==32u) { // cmp or cmpl: BF, reserved bit, L, RA, RB (Rc reserved).
@@ -1239,6 +1314,18 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
             }
             case 59: { // Binary32 arithmetic; operands must be representable in binary32.
                 const auto kind=xo&31u, frc=(w>>6)&31u;
+                if(kind==29u){ // FMADDS / FMADDS.; single rounding after full exact multiply-add
+                    if(fpscr&0xffu)return {Stop::model_limit, retired, cia, w};
+                    const auto a=fp_store_single(fpr[ra]),c=fp_store_single(fpr[frc]),b=fp_store_single(fpr[rb]);
+                    if(!a||!c||!b||fp_load_single(*a)!=fpr[ra]||fp_load_single(*c)!=fpr[frc]||fp_load_single(*b)!=fpr[rb])
+                        return {Stop::model_limit,retired,cia,w};
+                    const auto r=fp_fused_madd(fpr[ra],fpr[frc],fpr[rb],binary32);
+                    if(!r)return {Stop::model_limit,retired,cia,w};
+                    fpscr=fp_apply_result(fpscr,*r,fp_result_class_raw(r->bits,binary32));
+                    fpr[rt]=fp_load_single(static_cast<std::uint32_t>(r->bits));
+                    if(rc)cr=(cr&0xf0ffffffu)|((fpscr>>4)&0x0f000000u);
+                    break;
+                }
                 if ((kind!=25&&kind!=20&&kind!=21&&kind!=18&&kind!=22)||
                     (kind==25?rb!=0:frc!=0)||(kind==22&&ra!=0))return unsupported;
                 if (fpscr&0xffu)return {Stop::model_limit, retired, cia, w};
@@ -1257,7 +1344,7 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
             case 63: {
                 if((xo&31u)==29u){ // FMADD / FMADD. (A-form, all FPR fields used)
                     if(fpscr&0xffu)return {Stop::model_limit,retired,cia,w};
-                    const auto r=fp_fmadd_double(fpr[ra],fpr[(w>>6)&31u],fpr[rb]);
+                    const auto r=fp_fused_madd(fpr[ra],fpr[(w>>6)&31u],fpr[rb],binary64);
                     if(!r)return {Stop::model_limit,retired,cia,w};
                     fpscr=fp_apply_result(fpscr,*r,fp_result_class_raw(r->bits,binary64));
                     fpr[rt]=r->bits;
@@ -1349,9 +1436,9 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
 }
 } // namespace
 
-Result Ppu::step(Memory& mem) { return execute<true>(*this, mem, 1); }
+Result Ppu::step(Memory& mem) { return execute<true>(*this, mem, 1,analytical_vrsqrte_enabled_,uncalibrated_vrsqrte_used_,mfocrf_model_enabled_,mfocrf_undefined_representative_used_,mfocrf_pending_); }
 
 Result Ppu::run(Memory& mem, std::uint64_t budget) {
-    return execute<false>(*this, mem, budget);
+    return execute<false>(*this, mem, budget,analytical_vrsqrte_enabled_,uncalibrated_vrsqrte_used_,mfocrf_model_enabled_,mfocrf_undefined_representative_used_,mfocrf_pending_);
 }
 } // namespace cellseed

@@ -72,3 +72,9 @@ The independently verified [PPU LBZX core](PPU-LBZX-SPURS-STARTUP.md) advances t
 The later same-version [128 MiB GCM IO](PSL1GHT-RSXTEST-128M-GCM-IO.md), [first original rsxtest PUT](PSL1GHT-RSXTEST-VIDEO-AVAILABILITY-FIRST-PUT.md) and [SPURS prefix](PSL1GHT-SPURS-PREFIX.md) checkpoints are separate bounded opt-ins; no instance execution or physical frame is claimed.
 
 The later same-version [idle-only barrier](PSL1GHT-RSXTEST-IDLE-BARRIER.md), [bounded FMADD](PPU-FMADD.md), and [untouched SPURS instance observer](SPURS-INSTANCE-BARRIER.md) are separately bounded regressions, not physical frames or SPURS instance support.
+
+The later same-version [FMADDS](PPU-FMADDS.md), explicit [VRSQRTE analytical model](PPU-VRSQRTE-ANALYTICAL-MODEL.md) and independent [SPU image import](PSL1GHT-SPU-IMAGE-REFERENCE.md) remain bounded; no physical frames or SPU execution are claimed.
+
+The later separately enabled [empty SPU group reference](PSL1GHT-SPU-EMPTY-GROUP.md) preserves the prior image-only raw170 refusal and reaches the next natural raw128 without creating an actual thread or queue.
+
+The later explicit [MFOCRF defined-mask model](PPU-MFOCRF-DEFINED-MASK.md) admits only proven immediate consumers of the defined nibble and retains both diagnostics; the previous analytical-only mode still refuses MFOCRF. No unsupported general undefined-bit use or CROR is modeled.

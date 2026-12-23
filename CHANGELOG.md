@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version actual arithmetic and bounded SPU image reference
+
+- Exact bounded FMADDS with 39,121 independent vectors, 29,740 admitted, 9,381 atomic refusal, 234,728 full-state/memory checks. Original public rsxtest executes four actual double FMADD and twelve FMADDS, then natural strict VRSQRTEFP model-limit at 1,149,773 /123. Historical pre-FMADDS observer retained.
+- Explicit analytical VRSQRTEFP estimate positive-normal subset: 14,559 vector cases, 13,992 admissions (13,964 tainted), 567 explicit refusals, 200,906 complete state/memory/taint checks. Actual explicit model reaches next unsupported MFOCRF at 1,150,374 /123 with sticky diagnostic, no claim of hardware estimate calibration, no additional RSX work or frame. Strict refusal unchanged. Separately explicit defined-mask MFOCRF continuation: 1,866,514 direct checks, only proven immediate same-register RLWINM consumers, no general undefined-bit access. Actual six MFOCRF and six consumers, pending mask cleared, both diagnostics sticky, natural unsupported CROR opcode `0x4c411b82` PC `0x3cd2c` at 1,163,537 /123. One idle publication only, no frame.
+- Authentic original open sputhread SPU image import: verified immutable nested 5,834-byte plaintext ELF and four segments with one owned 64 KiB backing and exact quota deduction (bounded ELF bytes plus 24-byte segment records must fit the charged page). Original strict entry 2,129/18 rejects image import; explicit image observer at 2,142/18 reaches next raw syscall170. Direct owned negative controls 71,921 checks/33 cases. A strictly separate raw170 reference group mode creates one normal empty group ID `0x04000100`, name `mygroup`, requested count 1, priority 100, zero initialized threads, real zeroed 256 KiB context backing and quota. Original reaches 2,148 retired /18 imports and natural raw128. Direct owned negative controls 20,304,534 checks/54 cases, quotas/ownership/rollback. No queue, SPU program execution, group scheduling or commercial game. External fixtures remain checksum-pinned and are not distributed.
+
 ### Same-version actual idle barrier, bounded FMADD, and SPURS untouched instance witness
 
 - Explicit single initial owned idle barrier, genuine original 12-word CPU PUT accepted exactly once at 7,673; GET=PUT `0x1030`, REF unchanged, guest poll reads backend label 2 at 7,702. Strict prior refusal remains regression-tested, no subsequent accepted work, draw or display. Independent idle checks 161,741 before the arithmetic observer expansion.

@@ -2690,3 +2690,68 @@ test: test-ppu-fmadd
 test-public-psl1ght-rsxtest-fmadd: $(BUILD)/psl1ght_rsxtest_idle_barrier
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
 	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --fmadd
+
+.PHONY: test-ppu-fmadds
+test-ppu-fmadds: $(BUILD)/ppu_fmadd_tests
+	$(PYTHON) tests/test_ppu_fmadds_oracle.py $(BUILD)/ppu_fmadd_tests
+test: test-ppu-fmadds
+
+$(BUILD)/ppu_vrsqrte_model_tests: tests/ppu_vrsqrte_model_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-vrsqrte-model
+test-ppu-vrsqrte-model: $(BUILD)/ppu_vrsqrte_model_tests
+	$(PYTHON) tests/test_ppu_vrsqrte_model_oracle.py $(BUILD)/ppu_vrsqrte_model_tests
+test: test-ppu-vrsqrte-model
+
+# Original lawful external sputhread remains checksum-pinned and separate from the developer suite.
+$(BUILD)/inspect_sputhread: tools/inspect_sputhread.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_image_owned_tests: tests/optional/spu_image_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-image
+test-public-psl1ght-spu-image: $(BUILD)/inspect_sputhread $(BUILD)/spu_image_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_image_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread "$(SPUTHREAD_ELF)" --spu-limits strict
+	$(BUILD)/inspect_sputhread "$(SPUTHREAD_ELF)" --spu-limits image
+
+.PHONY: test-public-psl1ght-rsxtest-fmadds
+test-public-psl1ght-rsxtest-fmadds: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --fmadds
+
+.PHONY: test-public-psl1ght-rsxtest-rsqrt-analytical
+test-public-psl1ght-rsxtest-rsqrt-analytical: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --rsqrt-analytical
+
+$(BUILD)/inspect_sputhread_group: tools/inspect_sputhread_group.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_group_owned_tests: tests/optional/spu_group_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-empty-group
+test-public-psl1ght-spu-empty-group: $(BUILD)/inspect_sputhread_group $(BUILD)/spu_group_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_group_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_group "$(SPUTHREAD_ELF)" --spu-limits strict
+	$(BUILD)/inspect_sputhread_group "$(SPUTHREAD_ELF)" --spu-limits image
+	$(BUILD)/inspect_sputhread_group "$(SPUTHREAD_ELF)" --spu-limits group
+
+$(BUILD)/ppu_mfocrf_model_tests: tests/ppu_mfocrf_model_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-mfocrf-model
+test-ppu-mfocrf-model: $(BUILD)/ppu_mfocrf_model_tests
+	$(BUILD)/ppu_mfocrf_model_tests
+test: test-ppu-mfocrf-model
+
+.PHONY: test-public-psl1ght-rsxtest-mfocrf-defined-mask
+test-public-psl1ght-rsxtest-mfocrf-defined-mask: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --mfocrf-defined-mask
+
+$(BUILD)/spu_image_quota_tests: tests/optional/spu_image_quota_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-image-quota
+test-public-psl1ght-spu-image-quota: $(BUILD)/spu_image_quota_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_image_quota_tests "$(SPUTHREAD_ELF)"

@@ -69,6 +69,11 @@ class Memory {
     // quota but deliberately without any guest virtual mapping.
     std::vector<std::uint8_t> mmapper_object_backing_;
     bool mmapper_mapped_=false;
+    // One immutable, process-owned plaintext SPU image; charged to user quota.
+    std::vector<std::uint8_t> spu_image_backing_;
+    // Reserved group context backing. No runnable SPU or guest LS mapping yet.
+    std::vector<std::uint8_t> spu_group_context_backing_;
+
     // Explicit experimental physical budget separate from the unchanged
     // 32MiB heap VA capacity. The second object has no guest mapping yet.
     bool extended_mmapper_quota_=false,large_mmapper_quota_=false;
@@ -241,6 +246,13 @@ public:
     // Terminate this process' virtual allocations; the static image is kept for diagnostics.
     void close_user_pages() noexcept;
     [[nodiscard]] UserMemorySize user_memory_size() const noexcept;
+    static constexpr std::size_t spu_image_backing_bytes=0x10000;
+    [[nodiscard]] bool reserve_spu_image_backing(std::span<const std::uint8_t>) noexcept;
+    void close_spu_image_backing() noexcept;
+    [[nodiscard]] std::span<const std::uint8_t> spu_image_backing() const noexcept {return spu_image_backing_;}
+    [[nodiscard]] bool reserve_spu_group_context(std::uint32_t count) noexcept;
+    void close_spu_group_context() noexcept;
+    [[nodiscard]] std::span<const std::uint8_t> spu_group_context_backing() const noexcept {return spu_group_context_backing_;}
     static constexpr std::uint32_t mmapper_object_bytes=0x100000u,mmapper_map_base=0x20000000u;
     [[nodiscard]] bool map_mmapper_object(std::uint64_t base) noexcept;
     [[nodiscard]] bool mmapper_mapped() const noexcept {return mmapper_mapped_;}
@@ -280,6 +292,33 @@ public:
 
 class Ppu {
 public:
+    struct MfocrfPending {
+        std::uint64_t next_pc=0;
+        std::uint32_t target=0,defined_mask=0;
+        bool operator==(const MfocrfPending&) const = default;
+    };
+private:
+    // Explicit representative for architecturally undefined bits. While
+    // pending, only a fully defined RLWINM same-register consumer is admitted.
+    bool mfocrf_model_enabled_=false,mfocrf_undefined_representative_used_=false;
+    std::optional<MfocrfPending> mfocrf_pending_;
+    // Host-selected model, never a guest-controlled bit. Sticky for the CPU
+    // lifetime (copies retain it); exact hardware estimate path is default.
+    bool analytical_vrsqrte_enabled_=false,uncalibrated_vrsqrte_used_=false;
+public:
+    [[nodiscard]] bool enable_mfocrf_defined_mask() noexcept {
+        if(mfocrf_model_enabled_)return false;
+        mfocrf_model_enabled_=true;return true;
+    }
+    [[nodiscard]] bool mfocrf_defined_mask_enabled() const noexcept {return mfocrf_model_enabled_;}
+    [[nodiscard]] bool mfocrf_undefined_representative_used() const noexcept {return mfocrf_undefined_representative_used_;}
+    [[nodiscard]] const auto& mfocrf_pending() const noexcept {return mfocrf_pending_;}
+    [[nodiscard]] bool enable_analytical_vrsqrte() noexcept {
+        if(analytical_vrsqrte_enabled_)return false;
+        analytical_vrsqrte_enabled_=true;return true;
+    }
+    [[nodiscard]] bool analytical_vrsqrte_enabled() const noexcept {return analytical_vrsqrte_enabled_;}
+    [[nodiscard]] bool uncalibrated_vrsqrte_used() const noexcept {return uncalibrated_vrsqrte_used_;}
     std::array<std::uint64_t, 32> gpr{};
     std::array<std::uint64_t, 32> fpr{}; // guest binary64 bits, not host FP values
     using Vector = std::array<std::uint8_t,16>; // byte 0 is most significant (guest big endian)

@@ -1,4 +1,5 @@
 #include "cellseed/lv2.hpp"
+#include "cellseed/spu_elf.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -2905,6 +2906,103 @@ Stop Lv2Process::disconnected_pad_init(Ppu& p,Memory& m) noexcept {
     disconnected_pad_io_->max_connect=max_connect;
     p.gpr[3]=0;return Stop::running;
 }
+Stop Lv2Process::import_spu_image(Ppu& p,Memory& m) noexcept {
+    const auto out=p.gpr[3],source=p.gpr[4],mode=p.gpr[5],sp=p.gpr[1];
+    // Single main, immutable high sparse plaintext source, owned stack output.
+    // Direct mode and every non-ELF format remain unsupported.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       !spu_resource_limits_ || spu_image_reference_ || !m.spu_image_backing().empty() || mode ||
+       spu_image_next_id_>0x220000ffu || (out&3) || sp<m.main_stack_begin() ||
+       sp>Memory::stack_end-0x30 || out<sp+0x30 || out>Memory::stack_end-16 ||
+       m.data_prefix(out,16,true)!=16 || source<Memory::sparse_image_begin || source>=Memory::sparse_image_end ||
+       !m.covers_sparse_image(source,52) || m.writable_sparse_range(source,52))return Stop::model_limit;
+    constexpr std::uint64_t cap=Memory::spu_image_backing_bytes;
+    const auto limit=m.data_prefix(source,cap,false);
+    if(limit<52)return Stop::model_limit;
+    const auto get=[&](std::uint64_t offset,unsigned n){return m.read(source+offset,n);};
+    if(get(0,4)!=0x7f454c46 || get(4,4)!=0x01020100 || get(16,4)!=0x00020017 || get(40,2)!=52)return Stop::model_limit;
+    const auto phoff=get(28,4),shoff=get(32,4),phnum=get(44,2),shnum=get(48,2);
+    const auto fits=[&](std::uint64_t off,std::uint64_t len){return off<=limit && len<=limit-off;};
+    if(get(42,2)!=32 || !phnum || phnum>32 || !fits(phoff,phnum*32) ||
+       shnum>128 || (shnum && (get(46,2)!=40 || !fits(shoff,shnum*40))))return Stop::model_limit;
+    std::uint64_t extent=std::max<std::uint64_t>(52,phoff+phnum*32);
+    if(shnum)extent=std::max(extent,shoff+shnum*40);
+    Lv2SpuImageReference staged{spu_image_next_id_,static_cast<std::uint32_t>(out),0,0,0,{}};
+    const auto append=[&](std::uint32_t type,std::uint64_t ls,std::uint64_t size,std::uint64_t off){
+        if(staged.segment_count>=staged.segments.size() || ls>UINT32_MAX || size>UINT32_MAX || off>UINT32_MAX)return false;
+        staged.segments[staged.segment_count++]={type,static_cast<std::uint32_t>(ls),static_cast<std::uint32_t>(size),static_cast<std::uint32_t>(off)};return true;
+    };
+    for(std::uint64_t i=0;i<phnum;++i){
+        const auto h=phoff+32*i,type=get(h,4),off=get(h+4,4),ls=get(h+8,4),fs=get(h+16,4),ms=get(h+20,4);
+        if((type!=1 && type!=4) || !fits(off,fs))return Stop::model_limit;
+        extent=std::max(extent,off+fs);
+        if(type==1){
+            if(fs>ms || ls>Spu::local_size || ms>Spu::local_size-ls)return Stop::model_limit;
+            if(fs&&!append(1,ls,fs,off))return Stop::model_limit;
+            if(ms>fs&&!append(2,ls+fs,ms-fs,0))return Stop::model_limit;
+        }else{
+            // Open reference exposes the first 32 name bytes as INFO;
+            // exact note validity remains the strict loader's responsibility.
+            if(fs<52 || !append(4,0,32,off+20))return Stop::model_limit;
+        }
+    }
+    for(std::uint64_t i=0;i<shnum;++i){
+        const auto h=shoff+40*i,type=get(h+4,4),off=get(h+16,4),size=get(h+20,4);
+        if(type!=0 && type!=8){if(!fits(off,size))return Stop::model_limit;extent=std::max(extent,off+size);}
+    }
+    if(!staged.segment_count || extent>cap || staged.segment_count>(cap-extent)/24u || !m.covers_sparse_image(source,extent) || m.writable_sparse_range(source,extent))return Stop::model_limit;
+    try {
+        std::vector<std::uint8_t> file(static_cast<std::size_t>(extent));
+        for(std::size_t i=0;i<file.size();++i)file[i]=static_cast<std::uint8_t>(get(i,1));
+        // Independent existing strict ELF32 validation, staged in ephemeral LS.
+        // No SPU thread exists; durable object owns the exact immutable input.
+        Memory local(Spu::local_size);
+        const auto result=load_spu_elf(file,local);
+        if(!result || !m.reserve_spu_image_backing(file))return Stop::model_limit;
+        staged.entry=result.entry;staged.elf_bytes=static_cast<std::uint32_t>(extent);
+    }catch(const std::bad_alloc&){return Stop::model_limit;}
+    // Opaque kernel-owned image descriptor: no exposed segment pointer or LS PC.
+    m.write(out,4,1);m.write(out+4,4,staged.id);m.write(out+8,4,0);m.write(out+12,4,0);
+    spu_image_reference_=staged;++spu_image_next_id_;p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::close_spu_image(Ppu& p,Memory& m) noexcept {
+    const auto out=p.gpr[3],sp=p.gpr[1];
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_image_reference_ ||
+       out!=spu_image_reference_->descriptor || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 ||
+       out<sp+0x30 || out>Memory::stack_end-16 || m.data_prefix(out,16,true)!=16 ||
+       m.read(out,4)!=1 || m.read(out+4,4)!=spu_image_reference_->id || m.read(out+8,4) || m.read(out+12,4) ||
+       m.spu_image_backing().size()!=Memory::spu_image_backing_bytes)return Stop::model_limit;
+    m.close_spu_image_backing();spu_image_reference_.reset();p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::create_spu_group(Ppu& p,Memory& m) noexcept {
+    const auto out=p.gpr[3],count=p.gpr[4],prio=p.gpr[5],attr=p.gpr[6],sp=p.gpr[1];
+    // Normal, unprivileged, one empty group in this explicit single-main profile.
+    // No managed SPU is created or activated simply by reserving this group.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_resource_limits_ ||
+       spu_group_reference_ || !m.spu_group_context_backing().empty() || !count ||
+       count>spu_resource_limits_->managed_limit || count>spu_resource_limits_->requested_total ||
+       prio<16 || prio>255 || spu_group_next_id_>0x0400ff00u || ((out|attr)&3) ||
+       sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 || out<sp+0x30 || out>Memory::stack_end-4 ||
+       attr<sp+0x30 || attr>Memory::stack_end-12 || (out<attr+12 && attr<out+4) ||
+       m.data_prefix(out,4,true)!=4 || m.data_prefix(attr,12,false)!=12 || m.read(attr+8,4))return Stop::model_limit;
+    const auto len=m.read(attr,4),name=m.read(attr+4,4);
+    if(len>128 || (!len && name) || (len && (!m.covers_sparse_image(name,len) || m.writable_sparse_range(name,len))))return Stop::model_limit;
+    Lv2SpuGroupReference staged{spu_group_next_id_,static_cast<std::uint32_t>(count),static_cast<std::uint32_t>(prio),
+        static_cast<std::uint32_t>(len),static_cast<std::uint32_t>(count*Spu::local_size),0,{}};
+    for(std::uint64_t i=0;i<len;++i){
+        const auto ch=m.read(name+i,1);
+        if((i==len-1)!=(!ch))return Stop::model_limit;
+        staged.name[static_cast<std::size_t>(i)]=static_cast<std::uint8_t>(ch);
+    }
+    if(!m.reserve_spu_group_context(staged.count))return Stop::model_limit;
+    m.write(out,4,staged.id);spu_group_reference_=staged;spu_group_next_id_+=0x100;p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_group_reference_ ||
+       p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->initialized_threads ||
+       m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes)return Stop::model_limit;
+    m.close_spu_group_context();spu_group_reference_.reset();p.gpr[3]=0;return Stop::running;
+}
 Stop Lv2Process::initialize_spurs_attribute(Ppu& p,Memory& m) noexcept {
     using Attr=Lv2SpursAttributeReference;
     const auto address=p.gpr[3],revision=p.gpr[4],sdk=p.gpr[5],n=p.gpr[6],spu=p.gpr[7],ppu=p.gpr[8],exit=p.gpr[9],sp=p.gpr[1];
@@ -2988,6 +3086,7 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
         if(gcm_graphics_handler_)gcm_graphics_handler_->handler.reset();
         if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
+        spu_image_reference_.reset();spu_group_reference_.reset();
         mmapper_memory_object_.reset();
         second_mmapper_object_.reset();
         mmapper_address_reservation_.reset();
@@ -4201,7 +4300,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if (imp->library=="cellGcmSys" && imp->nid==0x15bae46b)
                 gcm_probe_=inspect_gcm_init(ppu,memory);
-            const auto outcome=spurs_prefix_reference_enabled_ && imp->library=="cellSpurs" && imp->nid==0x07529113
+            const auto outcome=spu_image_reference_enabled_ && imp->library=="sysPrxForUser" && imp->nid==0xebe5f72f
+                ?import_spu_image(ppu,memory)
+                :spu_image_reference_enabled_ && imp->library=="sysPrxForUser" && imp->nid==0xe0da8efd
+                ?close_spu_image(ppu,memory)
+                :spurs_prefix_reference_enabled_ && imp->library=="cellSpurs" && imp->nid==0x07529113
                 ?set_spurs_attribute_prefix(ppu,memory)
                 :spurs_attribute_reference_enabled_ && imp->library=="cellSpurs" && imp->nid==0x95180230
                 ?initialize_spurs_attribute(ppu,memory)
@@ -4299,6 +4402,13 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             spu_resource_limits_=Lv2SpuResourceLimits{static_cast<std::uint32_t>(requested),static_cast<std::uint32_t>(raw),static_cast<std::uint32_t>(6-raw)};
             ppu.gpr[3]=0;break;
+        }
+        case 170: // sys_spu_thread_group_create
+        case 171: { // sys_spu_thread_group_destroy
+            if(!spu_group_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=number==170?create_spu_group(ppu,memory):destroy_spu_group(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
         }
         case getpid:
             // Ppu::run reports the sc address and has already advanced PC.
@@ -4482,6 +4592,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();second_mmapper_object_.reset();}
             if(extended_mmapper_allocation_enabled_)memory.close_user_pages();
+            memory.close_spu_image_backing();spu_image_reference_.reset();
+            memory.close_spu_group_context();spu_group_reference_.reset();
             mmapper_address_reservation_.reset();
             sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
             if(ram_output_)ram_output_->process_terminated();

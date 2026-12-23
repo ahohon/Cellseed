@@ -449,6 +449,16 @@ struct Lv2SpursAttributeReference {
 struct Lv2SpuResourceLimits {
     std::uint32_t requested_total,raw_limit,managed_limit;
 };
+// Copy/fill refer to the immutable ELF backing by offset; INFO is not LS data.
+struct Lv2SpuImageSegment {std::uint32_t type,ls,size,offset;};
+struct Lv2SpuImageReference {
+    std::uint32_t id,descriptor,entry,elf_bytes,segment_count;
+    std::array<Lv2SpuImageSegment,32> segments{};
+};
+struct Lv2SpuGroupReference {
+    std::uint32_t id,count,priority,name_size,context_bytes,initialized_threads=0;
+    std::array<std::uint8_t,128> name{};
+};
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
     std::uint64_t syscall = 0; // original r11 for exit or unhandled syscall
@@ -546,6 +556,16 @@ private:
     [[nodiscard]] Stop initialize_spurs_attribute(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop set_spurs_attribute_prefix(Ppu&,Memory&) noexcept;
     std::optional<Lv2SpuResourceLimits> spu_resource_limits_;
+    bool spu_image_reference_enabled_=false;
+    std::optional<Lv2SpuImageReference> spu_image_reference_;
+    std::uint32_t spu_image_next_id_=0x22000000u;
+    [[nodiscard]] Stop import_spu_image(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop close_spu_image(Ppu&,Memory&) noexcept;
+    bool spu_group_reference_enabled_=false;
+    std::optional<Lv2SpuGroupReference> spu_group_reference_;
+    std::uint32_t spu_group_next_id_=0x04000100u;
+    [[nodiscard]] Stop create_spu_group(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop destroy_spu_group(Ppu&,Memory&) noexcept;
     bool gcm_xrgb_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_xrgb_wait_flip_ea_;
     std::optional<RsxXrgbPollSleep> rsx_xrgb_poll_sleep_;
@@ -748,6 +768,16 @@ public:
         if(main_cpu_ || thread_pair_ || !tls_ || spu_resource_limits_reference_enabled_)return false;
         spu_resource_limits_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spu_image_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_resource_limits_reference_enabled_ || spu_image_reference_enabled_)return false;
+        spu_image_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& spu_image_reference() const noexcept {return spu_image_reference_;}
+    [[nodiscard]] bool enable_spu_group_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_resource_limits_reference_enabled_ || spu_group_reference_enabled_)return false;
+        spu_group_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& spu_group_reference() const noexcept {return spu_group_reference_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !main_priority_query_enabled_ || !spu_resource_limits_reference_enabled_ || spurs_attribute_reference_enabled_)return false;
         spurs_attribute_reference_enabled_=true;return true;
