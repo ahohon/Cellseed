@@ -770,6 +770,57 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // is deliberately refused. Capture-only default does not advance GET.
         return false;
     }
+    if(rsx_idle_barrier_model_ && !rsx_idle_barrier_model_->committed){
+        // Only the very first GCM publication with no execution history
+        // or renderer installed can prove this empty pipeline. This
+        // is not a fallback for real queued draw or asynchronous work.
+        auto& model=*rsx_idle_barrier_model_;
+        const auto start=ctx.fifo_get;
+        const auto reject_idle=[&](std::uint32_t io,std::uint32_t header,std::uint32_t value){
+            rsx_state_reject_=RsxStateReject{io,header,header&0xffffu,value,0,0};
+            return false;
+        };
+        if(!gcm_first_segment_ || start!=GcmFirstSegment::first_begin || ctx.fifo_ref!=UINT32_MAX ||
+           rsx_fifo_stats_.publishes || rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || ctx.pending ||
+           rsx_xrgb_clear_probe_ || point_renderer_ || rsx_point_bridge_ || rsx_xrgb_backend_label_model_ ||
+           rsx_local_report_model_ || rsx_xrgb_headless_readback_ || headless_flip_ ||
+           experimental_prefix_flip_ || (rsx_clear_state_ && rsx_clear_state_->clears))
+            return reject_idle(start,0,0);
+        // All six exact packets must belong to this single publication.
+        // Freeze the complete bounded word stream before any mutation.
+        constexpr std::array<std::uint32_t,6> headers{0x00041d6c,0x00041d70,0x00040064,
+                                                     0x00040068,0x00041d6c,0x00041d70};
+        std::array<std::uint32_t,6> args{};
+        const auto offset=model.owned_index*16;
+        for(std::size_t n=0;n<headers.size();++n){
+            const auto io=start+static_cast<std::uint32_t>(n)*8;
+            if(published<io || published-io<8)return reject_idle(io,0,0);
+            const auto head=m.read_rsx_io_word(io),arg=m.read_rsx_io_word(io+4);
+            if(!head || !arg || *head!=headers[n])return reject_idle(io,head.value_or(0),arg.value_or(0));
+            if((n==0||n==2||n==4) && *arg!=offset)return reject_idle(io,*head,*arg);
+            args[n]=*arg;
+        }
+        if(published!=start+48)return reject_idle(start+48,m.read_rsx_io_word(start+48).value_or(0),
+                                                  published-start>52?m.read_rsx_io_word(start+52).value_or(0):0);
+        const auto swap=[](std::uint32_t x){return (x&0xff00ff00u)|((x>>16)&0xffu)|((x&0xffu)<<16);};
+        const auto released=swap(args[1]),acquired=args[3],final=swap(args[5]);
+        // The modeled acquire can only observe the earlier staged label.
+        // A mismatch is a refusal, never an artificial wake or timeout.
+        if(released!=acquired)return reject_idle(start+24,headers[3],acquired);
+        const auto destination=reports+offset;
+        if(m.data_prefix(destination,16,true)!=16 || m.data_prefix(destination,16,false)!=16 ||
+           m.data_prefix(get,4,true)!=4 || m.read(get,4)!=start || m.read(put,4)!=published ||
+           m.read(ref,4)!=ctx.fifo_ref)return reject_idle(start,headers[0],offset);
+        const auto before=static_cast<std::uint32_t>(m.read(destination,4));
+        // Logical transaction commits the final write only (no guest
+        // instruction observes the earlier staged state between commands).
+        // No other label word, REF, IRQ or timing state changes.
+        m.write(destination,4,final);
+        m.write(get,4,published);ctx.fifo_get=published;
+        model.committed=RsxIdleBarrierWitness{model.owned_index,before,released,acquired,final,published,published,ctx.fifo_ref};
+        ++rsx_fifo_stats_.publishes;
+        return true;
+    }
     // Default transaction covers entire PUT batch. Explicit prefix
     // profile instead commits only one fully executed draw scope at a
     // time; unsupported later state leaves earlier committed GET intact.

@@ -2628,6 +2628,7 @@ test-public-psl1ght-spurs-shared-startup: $(BUILD)/inspect_psl1ght_spurs_startup
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-priority
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-attribute
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-prefix
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review
 
 $(BUILD)/ppu_lbzx_tests: tests/ppu_lbzx_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
@@ -2670,3 +2671,22 @@ $(BUILD)/psl1ght_spurs_prefix: tests/optional/psl1ght_spurs_prefix.cpp $(OBJ) | 
 test-public-psl1ght-spurs-prefix: $(BUILD)/psl1ght_spurs_prefix
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
 	$(BUILD)/psl1ght_spurs_prefix "$(SPURS_ELF)"
+
+$(BUILD)/psl1ght_rsxtest_idle_barrier: tests/optional/psl1ght_rsxtest_idle_barrier.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-idle-barrier
+test-public-psl1ght-rsxtest-idle-barrier: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)"
+
+$(BUILD)/ppu_fmadd_tests: tests/ppu_fmadd_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-ppu-fmadd
+test-ppu-fmadd: $(BUILD)/ppu_fmadd_tests
+	$(PYTHON) tests/test_ppu_fmadd_oracle.py $(BUILD)/ppu_fmadd_tests
+test: test-ppu-fmadd
+
+.PHONY: test-public-psl1ght-rsxtest-fmadd
+test-public-psl1ght-rsxtest-fmadd: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --fmadd

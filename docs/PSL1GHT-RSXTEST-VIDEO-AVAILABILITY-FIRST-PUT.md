@@ -75,3 +75,5 @@ configurations, eight refusals including gate off and foreign
 process, untouched guest storage, unchanged metadata except
 query count, actual guest bounds and the exact FIFO capture.
 No accepted publication, render, physical timing, game or FPS.
+
+The later same-version [idle-only barrier](PSL1GHT-RSXTEST-IDLE-BARRIER.md), [bounded FMADD](PPU-FMADD.md), and [untouched SPURS instance observer](SPURS-INSTANCE-BARRIER.md) are separately bounded regressions, not physical frames or SPURS instance support.

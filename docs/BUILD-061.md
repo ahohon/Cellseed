@@ -40,3 +40,5 @@ The later same-version broader sample startup checkpoint adds explicitly enabled
 The independently verified [PPU LBZX core](PPU-LBZX-SPURS-STARTUP.md) advances the original SPURS observer to 7,198 /36 and the next natural raw syscall48 boundary, not a title launch.
 
 The later same-version [128 MiB GCM IO](PSL1GHT-RSXTEST-128M-GCM-IO.md), [first original rsxtest PUT](PSL1GHT-RSXTEST-VIDEO-AVAILABILITY-FIRST-PUT.md) and [SPURS prefix](PSL1GHT-SPURS-PREFIX.md) checkpoints are separate bounded opt-ins; no instance execution or physical frame is claimed.
+
+The later same-version [idle-only barrier](PSL1GHT-RSXTEST-IDLE-BARRIER.md), [bounded FMADD](PPU-FMADD.md), and [untouched SPURS instance observer](SPURS-INSTANCE-BARRIER.md) are separately bounded regressions, not physical frames or SPURS instance support.

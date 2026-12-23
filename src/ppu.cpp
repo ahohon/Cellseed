@@ -389,6 +389,60 @@ constexpr FpRawResult fp_mul_double(std::uint64_t a,std::uint64_t b) {
     const int scale=(ea?ea:1)+(eb?eb:1)-2*(fmt.bias+52)+static_cast<int>(shift);
     return fp_round_format(sig,scale,out_sign!=0,fmt);
 }
+// Exact finite binary64 fused multiply-add, nearest-even IEEE mode.
+// A fixed 4224-bit magnitude grid has unit 2^-2148, enough for every
+// finite binary64 product (maximum occupied bit 4195) plus addend.
+// No intermediate rounding. Tiny/overflow results and nonfinite inputs
+// are outside this bounded profile, and must leave all state untouched.
+constexpr std::optional<FpRawResult> fp_fmadd_double(std::uint64_t a,std::uint64_t c,std::uint64_t b) {
+    constexpr auto fmt=binary64;
+    const auto sign=fmt.sign(),inf=fmt.infinity(),mask=fmt.hidden()-1u;
+    const auto ma=a&~sign,mc=c&~sign,mb=b&~sign;
+    if(ma>=inf||mc>=inf||mb>=inf)return std::nullopt;
+    const auto sig=[mask](std::uint64_t x){return (x&mask)|((x>>52)?(mask+1u):0u);};
+    const auto scale=[](std::uint64_t x){const int e=static_cast<int>(x>>52);return (e?e:1)-1075;};
+    using Grid=std::array<std::uint64_t,66>;
+    const auto insert=[](Grid& g,std::uint64_t word,unsigned shift){
+        const unsigned i=shift/64,bits=shift%64;
+        g[i]|=word<<bits;
+        if(bits&&i+1<g.size())g[i+1]|=word>>(64-bits);
+    };
+    Grid prod{},addend{};
+    const auto sa=sig(ma),sc=sig(mc),sb=sig(mb);
+    const auto offset=static_cast<unsigned>(scale(ma)+scale(mc)+2148);
+    insert(prod,sa*sc,offset);insert(prod,mul_high(sa,sc),offset+64);
+    insert(addend,sb,static_cast<unsigned>(scale(mb)+2148));
+    const bool pn=((a^c)&sign)!=0,bn=(b&sign)!=0;
+    int cmp=0;
+    for(unsigned i=static_cast<unsigned>(prod.size());i>0;--i)if(prod[i-1]!=addend[i-1]){
+        cmp=prod[i-1]>addend[i-1]?1:-1;break;
+    }
+    if(pn!=bn&&cmp==0)return FpRawResult{0,0,false,false};
+    const auto& lhs=cmp>=0?prod:addend;const auto& rhs=cmp>=0?addend:prod;
+    const bool negative=cmp>=0?pn:bn,subtract=pn!=bn;
+    Grid result{};bool carry=false;
+    for(unsigned i=0;i<result.size();++i){
+        if(subtract){const auto v=lhs[i]-rhs[i];result[i]=v-carry;carry=lhs[i]<rhs[i]||(carry&&v==0);}
+        else{const auto v=lhs[i]+rhs[i];result[i]=v+carry;carry=v<lhs[i]||(carry&&result[i]==0);}
+    }
+    int high=-1;
+    for(unsigned i=static_cast<unsigned>(result.size());i>0;--i)if(result[i-1]){
+        high=static_cast<int>(64*i-1u)-static_cast<int>(std::countl_zero(result[i-1]));break;
+    }
+    if(high<0)return FpRawResult{negative?sign:0,0,false,false};
+    if(high-2148 < -1022 || high-2148 > 1023)return std::nullopt;
+    // Keep at least 53 bits plus guard/round/sticky; jam only after the
+    // exact signed add, so even catastrophic product cancellation is exact.
+    const unsigned cut=static_cast<unsigned>(high-60),i=cut/64,bits=cut%64;
+    auto rounded_sig=result[i]>>bits;
+    if(bits&&i+1<result.size())rounded_sig|=result[i+1]<<(64-bits);
+    bool sticky=bits&&(result[i]&((std::uint64_t{1}<<bits)-1u))!=0;
+    for(unsigned j=0;j<i;++j)sticky|=result[j]!=0;
+    if(sticky)rounded_sig|=1u;
+    const auto r=fp_round_format(rounded_sig,static_cast<int>(cut)-2148,negative,fmt);
+    if(r.exceptions&~0x02000000u)return std::nullopt;
+    return r;
+}
 constexpr FpRawResult fp_round_single(std::uint64_t value) {
     const bool negative=(value>>63)!=0;
     const auto mag=value&~binary64.sign();
@@ -1201,6 +1255,15 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget) {
                 break;
             }
             case 63: {
+                if((xo&31u)==29u){ // FMADD / FMADD. (A-form, all FPR fields used)
+                    if(fpscr&0xffu)return {Stop::model_limit,retired,cia,w};
+                    const auto r=fp_fmadd_double(fpr[ra],fpr[(w>>6)&31u],fpr[rb]);
+                    if(!r)return {Stop::model_limit,retired,cia,w};
+                    fpscr=fp_apply_result(fpscr,*r,fp_result_class_raw(r->bits,binary64));
+                    fpr[rt]=r->bits;
+                    if(rc)cr=(cr&0xf0ffffffu)|((fpscr>>4)&0x0f000000u);
+                    break;
+                }
                 if(xo==18||xo==20||xo==21||xo==22||xo==12||xo==846||xo==14||xo==15||xo==814||xo==815||(xo&31u)==25){
                     const bool div=xo==18, add=xo==20||xo==21, mul=(xo&31u)==25, single_result=xo==12;
                     const bool to_int=xo==14||xo==15||xo==814||xo==815;

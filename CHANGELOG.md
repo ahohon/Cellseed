@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version actual idle barrier, bounded FMADD, and SPURS untouched instance witness
+
+- Explicit single initial owned idle barrier, genuine original 12-word CPU PUT accepted exactly once at 7,673; GET=PUT `0x1030`, REF unchanged, guest poll reads backend label 2 at 7,702. Strict prior refusal remains regression-tested, no subsequent accepted work, draw or display. Independent idle checks 161,741 before the arithmetic observer expansion.
+- Bounded exact binary64 FMADD core with independent arbitrary-precision integer oracle: 39,105 vectors, 29,899 admitted, 9,206 explicit atomic model refusals; 234,631 complete state/memory checks. Historical pre-FMADD budget observer still checks actual fetched instruction and operands at 1,148,912 /123, without claiming unsupported after the implementation. Separately enabled actual continuation executes one FMADD, then stops naturally at unsupported FMADDS opcode `0xed8b433a` PC `0x3d324`, retirement 1,148,927 /123. No FMADDS, game frame or FPS claim.
+- SPURS instance-review observer-only: authentic original allocation returns aligned 4096-byte instance; at the still unhandled `spursInitializeWithAttribute` boundary, 4,112 instance+guard bytes and 528 attribute+guard bytes unchanged (4,640 total), quotas unchanged, no semaphores created. No production instance or scheduler implementation, no game claim.
+
 ### Same-version actual first original rsxtest FIFO and SPURS attributes
 
 - Extend the explicitly selected large GCM IO reverse namespace within its finite quota. Original guest initialization at retirement 7,033 uses command span `0x80000`, IO size `0x8000000`, EA `0x20100000`, 128 slots, GET/PUT `0x1000`, zero publications; independent owned checks 21,190. Keep old limits and transactional range/alias invariants, no multi-segment callback or physical timing.

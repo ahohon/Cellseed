@@ -7,3 +7,5 @@ Only an explicitly enabled, previously committed and fully unchanged attribute c
 Release/ASan/UBSan each pass 31,544 checks/40 cases covering all 16 lengths, stale/changed fields, foreign CPU/memory, overlapping/invalid addresses, strict disabled, prior initialization absent, and exact 528-byte guards. The original open PSL1GHT sample has immutable `samplespurs` at 0x10000118, length 11, and actual prefix call retires at 13289. Full 512-byte attribute +16 guard bytes verified; next genuine unknown `cellSpurs:0xaa6269a8` (`spursInitializeWithAttribute`) at PC 1ff0a88, retirement14218 /61 imports; 206 actual stdout bytes ending `Initializing with attribute`. No SPURS instance initialization is claimed.
 
 `make test-public-psl1ght-spurs-prefix SPURS_ELF=/path/to/original.elf` and `build/inspect_psl1ght_spurs_startup /path/to/original.elf --spu-limits-prefix`.
+
+The later same-version [idle-only barrier](PSL1GHT-RSXTEST-IDLE-BARRIER.md), [bounded FMADD](PPU-FMADD.md), and [untouched SPURS instance observer](SPURS-INSTANCE-BARRIER.md) are separately bounded regressions, not physical frames or SPURS instance support.

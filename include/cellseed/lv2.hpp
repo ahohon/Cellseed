@@ -305,6 +305,15 @@ struct RsxXrgbBackendLabelModel {
     std::uint32_t owned_index;
     std::optional<RsxBackendLabelRelease> committed_release;
 };
+// Separate one-shot initial empty-pipeline transaction. Values describe
+// ordered logical label effects only, not hardware completion latency.
+struct RsxIdleBarrierWitness {
+    std::uint32_t index,before,first_release,acquire,final_release,guest_get,guest_put,guest_ref;
+};
+struct RsxIdleBarrierModel {
+    std::uint32_t owned_index;
+    std::optional<RsxIdleBarrierWitness> committed;
+};
 // Host-only readback of a single accepted XRGB clear-and-flip command
 // batch. Neither a capture nor a pending request sets guest flip DONE.
 // Report numbers are logical model ordinals and raw X is uncalibrated.
@@ -568,6 +577,7 @@ private:
     std::optional<RsxLocalReportModel> rsx_local_report_model_;
     std::optional<RsxXrgbPreserveStorageModel> rsx_xrgb_preserve_storage_model_;
     std::optional<RsxXrgbBackendLabelModel> rsx_xrgb_backend_label_model_;
+    std::optional<RsxIdleBarrierModel> rsx_idle_barrier_model_;
     std::optional<RsxXrgbHeadlessReadback> rsx_xrgb_headless_readback_;
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
@@ -1320,6 +1330,14 @@ public:
     }
     // Caller explicitly owns one aligned slot; slot 1 is reserved by the
     // separate flip semaphore path and not admissible here.
+    // Explicit no-work startup barrier, separate from report/clear/flip.
+    // Label1 is reserved for the existing flip semaphore and not admitted.
+    bool enable_rsx_idle_barrier_model(std::uint32_t owned_index) noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_first_segment_enabled_ || owned_index>=256 || owned_index==1 ||
+           rsx_idle_barrier_model_ || rsx_xrgb_clear_probe_ || rsx_xrgb_backend_label_model_ ||
+           rsx_point_bridge_ || static1_capture_expected_)return false;
+        rsx_idle_barrier_model_.emplace(RsxIdleBarrierModel{owned_index,{}});return true;
+    }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;
         rsx_xrgb_backend_label_model_.emplace(RsxXrgbBackendLabelModel{owned_index,{}});return true;
@@ -1467,6 +1485,7 @@ public:
     [[nodiscard]] const auto& rsx_local_report_model() const noexcept {return rsx_local_report_model_;}
     [[nodiscard]] const auto& rsx_xrgb_preserve_storage_model() const noexcept {return rsx_xrgb_preserve_storage_model_;}
     [[nodiscard]] const auto& rsx_xrgb_backend_label_model() const noexcept {return rsx_xrgb_backend_label_model_;}
+    [[nodiscard]] const auto& rsx_idle_barrier_model() const noexcept {return rsx_idle_barrier_model_;}
     [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
