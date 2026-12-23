@@ -78,3 +78,5 @@ The later same-version [FMADDS](PPU-FMADDS.md), explicit [VRSQRTE analytical mod
 The later separately enabled [empty SPU group reference](PSL1GHT-SPU-EMPTY-GROUP.md) preserves the prior image-only raw170 refusal and reaches the next natural raw128 without creating an actual thread or queue.
 
 The later explicit [MFOCRF defined-mask model](PPU-MFOCRF-DEFINED-MASK.md) admits only proven immediate consumers of the defined nibble and retains both diagnostics; the previous analytical-only mode still refuses MFOCRF. No unsupported general undefined-bit use or CROR is modeled.
+
+The later same-version [empty event queue](PSL1GHT-SPU-EVENT-QUEUE.md) and [dormant thread](PSL1GHT-SPU-DORMANT-THREAD.md) opt-ins retain these earlier strict and quota controls; no event delivery or SPU execution is claimed.

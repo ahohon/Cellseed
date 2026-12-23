@@ -14,3 +14,5 @@ Owned tests use direct trap invocations on isolated modified copies (not origina
 The later separately enabled [empty SPU group reference](PSL1GHT-SPU-EMPTY-GROUP.md) preserves the prior image-only raw170 refusal and reaches the next natural raw128 without creating an actual thread or queue.
 
 A narrow quota correctness guard additionally requires `ELF_extent + 24 × segment_count <= 65536`, using an overflow-safe subtraction/division check before allocation. The independent owned 4-case boundary test admits total65535 and65536, refuses65537 and65568 atomically; actual original 5834-byte/4-record import and prior group proof unchanged. Run `make test-public-psl1ght-spu-image-quota SPUTHREAD_ELF=/path/to/original.elf` (fixture checksum pinned).
+
+The later same-version [empty event queue](PSL1GHT-SPU-EVENT-QUEUE.md) and [dormant thread](PSL1GHT-SPU-DORMANT-THREAD.md) opt-ins retain these earlier strict and quota controls; no event delivery or SPU execution is claimed.

@@ -2968,6 +2968,7 @@ Stop Lv2Process::import_spu_image(Ppu& p,Memory& m) noexcept {
 Stop Lv2Process::close_spu_image(Ppu& p,Memory& m) noexcept {
     const auto out=p.gpr[3],sp=p.gpr[1];
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_image_reference_ ||
+       (spu_group_reference_ && spu_group_reference_->initialized_threads) ||
        out!=spu_image_reference_->descriptor || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 ||
        out<sp+0x30 || out>Memory::stack_end-16 || m.data_prefix(out,16,true)!=16 ||
        m.read(out,4)!=1 || m.read(out+4,4)!=spu_image_reference_->id || m.read(out+8,4) || m.read(out+12,4) ||
@@ -2999,9 +3000,116 @@ Stop Lv2Process::create_spu_group(Ppu& p,Memory& m) noexcept {
 }
 Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_group_reference_ ||
-       p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->initialized_threads ||
+       p.gpr[3]!=spu_group_reference_->id ||
        m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes)return Stop::model_limit;
-    m.close_spu_group_context();spu_group_reference_.reset();p.gpr[3]=0;return Stop::running;
+    std::uint32_t dormant=0;
+    for(const auto& t:spu_thread_references_)if(t){
+        if(!spu_thread_reference_enabled_ || t->group_id!=spu_group_reference_->id || !t->context)return Stop::model_limit;
+        ++dormant;
+    }
+    if(dormant!=spu_group_reference_->initialized_threads)return Stop::model_limit;
+    close_spu_thread_references();m.close_spu_group_context();spu_group_reference_.reset();p.gpr[3]=0;return Stop::running;
+}
+void Lv2Process::close_spu_thread_references() noexcept {
+    for(auto& thread:spu_thread_references_)thread.reset();
+}
+Stop Lv2Process::initialize_spu_thread(Ppu& p,Memory& m) noexcept {
+    const auto out=p.gpr[3],gid=p.gpr[4],slot=p.gpr[5],image=p.gpr[6],attr=p.gpr[7],args=p.gpr[8],sp=p.gpr[1];
+    // A real dormant thread object only. No running state or guest-visible
+    // LS mapping, no loader/startup register setup, no async/DEC flags.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_image_reference_ ||
+       gid!=spu_group_reference_->id || slot>=spu_group_reference_->count || slot>=spu_thread_references_.size() ||
+       spu_thread_references_[slot] || spu_group_reference_->initialized_threads>=spu_group_reference_->count ||
+       m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes ||
+       m.spu_image_backing().size()!=Memory::spu_image_backing_bytes || image!=spu_image_reference_->descriptor ||
+       ((out|image|attr)&3) || (args&7) || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30)return Stop::model_limit;
+    const std::array<std::uint64_t,4> addr{out,image,attr,args};
+    constexpr std::array<std::uint64_t,4> size{4,16,12,32};
+    for(unsigned i=0;i<addr.size();++i){
+        if(addr[i]<sp+0x30 || addr[i]>Memory::stack_end-size[i] || m.data_prefix(addr[i],size[i],i==0)!=size[i])return Stop::model_limit;
+        for(unsigned j=0;j<i;++j)if(addr[i]<addr[j]+size[j]&&addr[j]<addr[i]+size[i])return Stop::model_limit;
+    }
+    const auto& img=*spu_image_reference_;const auto& group=*spu_group_reference_;
+    if(m.read(image,4)!=1 || m.read(image+4,4)!=img.id || m.read(image+8,8) ||
+       !img.elf_bytes || img.elf_bytes>m.spu_image_backing().size() || img.entry>Spu::local_size-4 || (img.entry&3) ||
+       !img.segment_count || img.segment_count>img.segments.size())return Stop::model_limit;
+    const auto name=m.read(attr,4),len=m.read(attr+4,4),option=m.read(attr+8,4);
+    if(option || len>128 || (!len&&name) || (len&&(!m.covers_sparse_image(name,len)||m.writable_sparse_range(name,len))))return Stop::model_limit;
+    const auto tid=(group.initialized_threads<<24)|(group.id&0xffffffu);
+    Lv2DormantSpuThreadReference staged{tid,group.id,static_cast<std::uint32_t>(slot),img.id,img.entry,
+        static_cast<std::uint32_t>(len),0,{},{},nullptr};
+    for(std::uint64_t i=0;i<len;++i){const auto ch=m.read(name+i,1);if((i==len-1)!=(!ch))return Stop::model_limit;
+        staged.name[static_cast<std::size_t>(i)]=static_cast<std::uint8_t>(ch);}
+    for(unsigned i=0;i<4;++i)staged.arguments[i]=m.read(args+8*i,8);
+    try {
+        auto context=std::make_unique<Spu>();
+        const auto backing=m.spu_image_backing().first(img.elf_bytes);
+        // Preflight every owned COPY/FILL/INFO record before the independent
+        // private deployment. INFO is name metadata, never local-store data.
+        for(unsigned i=0;i<img.segment_count;++i){
+            const auto& seg=img.segments[i];
+            if(!seg.size || (seg.type!=1&&seg.type!=2&&seg.type!=4))return Stop::model_limit;
+            if(seg.type==1||seg.type==4){if(seg.offset>backing.size()||seg.size>backing.size()-seg.offset)return Stop::model_limit;}
+            if(seg.type==4){if(seg.size!=32)return Stop::model_limit;continue;}
+            if(seg.ls>Spu::local_size || seg.size>Spu::local_size-seg.ls || (seg.ls|seg.size)&15u ||
+               (seg.type==2&&seg.offset))return Stop::model_limit;
+            for(unsigned j=0;j<i;++j){const auto& earlier=img.segments[j];if(earlier.type!=4 && seg.ls<earlier.ls+earlier.size && earlier.ls<seg.ls+seg.size)return Stop::model_limit;}
+        }
+        for(unsigned i=0;i<img.segment_count;++i){const auto& seg=img.segments[i];
+            if(seg.type==1)context->local.copy(seg.ls,backing.subspan(seg.offset,seg.size));
+            else if(seg.type==2)context->local.clear(seg.ls,seg.size);
+        }
+        // Actual dormant LS storage is private physical backing (bounded to
+        // six contexts), separate from the already charged group reservation.
+        // SPU PC/GPR and channels remain reset; entry and args are staged.
+        staged.context=std::move(context);
+    } catch(const std::bad_alloc&) {return Stop::model_limit;}
+    spu_thread_references_[slot].emplace(std::move(staged));++spu_group_reference_->initialized_threads;
+    m.write(out,4,tid);p.gpr[3]=0;return Stop::running;
+}
+bool Lv2Process::has_owned_event_queue_id(std::uint64_t id) const noexcept {
+    for(const auto& q:owned_event_queues_)if(q && q->id==id)return true;
+    return false;
+}
+void Lv2Process::close_owned_event_queues() noexcept {
+    for(auto& q:owned_event_queues_)q.reset();
+}
+Stop Lv2Process::create_owned_event_queue(Ppu& p,Memory& m) noexcept {
+    const auto out=p.gpr[3],attr=p.gpr[4],key=p.gpr[5],size=p.gpr[6],sp=p.gpr[1];
+    // Empty kernel-owned queues only; no event producers, receivers, ports,
+    // cross-process attachment or scheduler. Nonzero keys retain uniqueness
+    // within this modeled single process, zero is local and may repeat.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !size || size>127 ||
+       owned_event_queue_next_id_>0x8d0100ffu || ((out|attr)&3) ||
+       sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 || out<sp+0x30 || out>Memory::stack_end-4 ||
+       attr<sp+0x30 || attr>Memory::stack_end-16 || (out<attr+16 && attr<out+4) ||
+       m.data_prefix(out,4,true)!=4 || m.data_prefix(attr,16,false)!=16)return Stop::model_limit;
+    const auto protocol=m.read(attr,4),type=m.read(attr+4,4);
+    if((protocol!=1&&protocol!=2) || (type!=1&&type!=2))return Stop::model_limit;
+    std::optional<std::size_t> free;
+    for(std::size_t i=0;i<owned_event_queues_.size();++i){
+        const auto& existing=owned_event_queues_[i];
+        if(existing){if(key&&existing->key==key)return Stop::model_limit;}
+        else if(!free)free=i;
+    }
+    if(!free)return Stop::model_limit;
+    Lv2OwnedEventQueueReference staged{owned_event_queue_next_id_,static_cast<std::uint32_t>(protocol),
+        static_cast<std::uint32_t>(type),static_cast<std::uint32_t>(size),key,{},{},0,0,0};
+    for(unsigned i=0;i<8;++i)staged.name[i]=static_cast<std::uint8_t>(m.read(attr+8+i,1));
+    try {staged.storage.resize(static_cast<std::size_t>(size));}catch(const std::bad_alloc&){return Stop::model_limit;}
+    // Reserved capacity is real host storage in a bounded kernel object
+    // budget. The public reference does not charge user-memory pages here.
+    const auto id=staged.id;
+    owned_event_queues_[*free].emplace(std::move(staged));++owned_event_queue_next_id_;
+    m.write(out,4,id);p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::destroy_owned_event_queue(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || p.gpr[4])return Stop::model_limit;
+    for(auto& q:owned_event_queues_)if(q&&q->id==p.gpr[3]){
+        if(q->pending||q->ports||q->waiters||q->storage.size()!=q->capacity)return Stop::model_limit;
+        q.reset();p.gpr[3]=0;return Stop::running;
+    }
+    return Stop::model_limit;
 }
 Stop Lv2Process::initialize_spurs_attribute(Ppu& p,Memory& m) noexcept {
     using Attr=Lv2SpursAttributeReference;
@@ -3086,7 +3194,7 @@ Stop Lv2Process::dispatch_import(PrxKind kind,Ppu& p,Memory& m) noexcept {
         if(gcm_graphics_handler_)gcm_graphics_handler_->handler.reset();
         if(event_flags_enabled_)close_event_flags();
         m.close_user_pages();
-        spu_image_reference_.reset();spu_group_reference_.reset();
+        spu_image_reference_.reset();close_spu_thread_references();spu_group_reference_.reset();close_owned_event_queues();
         mmapper_memory_object_.reset();
         second_mmapper_object_.reset();
         mmapper_address_reservation_.reset();
@@ -4410,6 +4518,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
+        case 172: { // sys_spu_thread_initialize
+            if(!spu_thread_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=initialize_spu_thread(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case getpid:
             // Ppu::run reports the sc address and has already advanced PC.
             ppu.gpr[3] = guest_pid;
@@ -4512,8 +4626,15 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             }
             break;
         }
+        case 128: // sys_event_queue_create
+        case 129: { // sys_event_queue_destroy
+            if(!owned_event_queue_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=number==128?create_owned_event_queue(ppu,memory):destroy_owned_event_queue(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 131: case 670: case 671: {
-            const auto outcome=rsx_idle_context_ && !gcm_first_segment_enabled_?rsx_context_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            const auto outcome=rsx_idle_context_ && !gcm_first_segment_enabled_ && !(number==131 && has_owned_event_queue_id(ppu.gpr[3]))?rsx_context_syscall(number,ppu,memory):Stop::unhandled_syscall;
             if(outcome!=Stop::running){
                 trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
             }
@@ -4593,7 +4714,7 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(mmapper_memory_object_){memory.close_mmapper_object();mmapper_memory_object_.reset();second_mmapper_object_.reset();}
             if(extended_mmapper_allocation_enabled_)memory.close_user_pages();
             memory.close_spu_image_backing();spu_image_reference_.reset();
-            memory.close_spu_group_context();spu_group_reference_.reset();
+            memory.close_spu_group_context();close_spu_thread_references();spu_group_reference_.reset();close_owned_event_queues();
             mmapper_address_reservation_.reset();
             sparse_spinlocks_.fill({});sparse_spinlock_count_=0;
             if(ram_output_)ram_output_->process_terminated();

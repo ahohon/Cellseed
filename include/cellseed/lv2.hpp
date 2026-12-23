@@ -459,6 +459,22 @@ struct Lv2SpuGroupReference {
     std::uint32_t id,count,priority,name_size,context_bytes,initialized_threads=0;
     std::array<std::uint8_t,128> name{};
 };
+struct Lv2OwnedEventQueueReference {
+    using Event=std::array<std::uint64_t,4>;
+    std::uint32_t id,protocol,type,capacity;
+    std::uint64_t key;
+    std::array<std::uint8_t,8> name{};
+    std::vector<Event> storage;
+    std::uint32_t pending=0,waiters=0,ports=0;
+};
+struct Lv2DormantSpuThreadReference {
+    std::uint32_t id,group_id,slot,image_id,entry,name_size,option;
+    std::array<std::uint8_t,128> name{};
+    std::array<std::uint64_t,4> arguments{};
+    // Real, independently staged immutable local-store bytes. No start,
+    // loader trampoline, register/PC activation, MFC or scheduler yet.
+    std::unique_ptr<const Spu> context;
+};
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
     std::uint64_t syscall = 0; // original r11 for exit or unhandled syscall
@@ -566,6 +582,19 @@ private:
     std::uint32_t spu_group_next_id_=0x04000100u;
     [[nodiscard]] Stop create_spu_group(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop destroy_spu_group(Ppu&,Memory&) noexcept;
+    bool spu_thread_reference_enabled_=false;
+    std::array<std::optional<Lv2DormantSpuThreadReference>,6> spu_thread_references_{};
+    [[nodiscard]] Stop initialize_spu_thread(Ppu&,Memory&) noexcept;
+    void close_spu_thread_references() noexcept;
+    bool owned_event_queue_reference_enabled_=false;
+    static constexpr std::size_t owned_event_queue_limit_=4;
+    std::array<std::optional<Lv2OwnedEventQueueReference>,owned_event_queue_limit_> owned_event_queues_{};
+    // Disjoint from the existing isolated RSX context queue generation range.
+    std::uint32_t owned_event_queue_next_id_=0x8d010000u;
+    [[nodiscard]] Stop create_owned_event_queue(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop destroy_owned_event_queue(Ppu&,Memory&) noexcept;
+    void close_owned_event_queues() noexcept;
+    [[nodiscard]] bool has_owned_event_queue_id(std::uint64_t id) const noexcept;
     bool gcm_xrgb_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_xrgb_wait_flip_ea_;
     std::optional<RsxXrgbPollSleep> rsx_xrgb_poll_sleep_;
@@ -778,6 +807,16 @@ public:
         spu_group_reference_enabled_=true;return true;
     }
     [[nodiscard]] const auto& spu_group_reference() const noexcept {return spu_group_reference_;}
+    [[nodiscard]] bool enable_spu_thread_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_image_reference_enabled_ || !spu_group_reference_enabled_ || spu_thread_reference_enabled_)return false;
+        spu_thread_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& spu_thread_references() const noexcept {return spu_thread_references_;}
+    [[nodiscard]] bool enable_owned_event_queue_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !tls_ || owned_event_queue_reference_enabled_)return false;
+        owned_event_queue_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& owned_event_queues() const noexcept {return owned_event_queues_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !main_priority_query_enabled_ || !spu_resource_limits_reference_enabled_ || spurs_attribute_reference_enabled_)return false;
         spurs_attribute_reference_enabled_=true;return true;

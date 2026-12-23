@@ -2755,3 +2755,30 @@ $(BUILD)/spu_image_quota_tests: tests/optional/spu_image_quota_tests.cpp $(OBJ) 
 test-public-psl1ght-spu-image-quota: $(BUILD)/spu_image_quota_tests
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
 	$(BUILD)/spu_image_quota_tests "$(SPUTHREAD_ELF)"
+
+$(BUILD)/inspect_sputhread_queue: tools/inspect_sputhread_queue.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_queue_owned_tests: tests/optional/spu_queue_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-empty-event-queue
+test-public-psl1ght-spu-empty-event-queue: $(BUILD)/inspect_sputhread_queue $(BUILD)/spu_queue_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_queue_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_queue "$(SPUTHREAD_ELF)" --spu-limits strict
+	$(BUILD)/inspect_sputhread_queue "$(SPUTHREAD_ELF)" --spu-limits image
+	$(BUILD)/inspect_sputhread_queue "$(SPUTHREAD_ELF)" --spu-limits group
+	$(BUILD)/inspect_sputhread_queue "$(SPUTHREAD_ELF)" --spu-limits queue
+
+$(BUILD)/inspect_sputhread_thread: tools/inspect_sputhread_thread.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_thread_owned_tests: tests/optional/spu_thread_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-dormant-thread
+test-public-psl1ght-spu-dormant-thread: $(BUILD)/inspect_sputhread_thread $(BUILD)/spu_thread_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_thread_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits strict
+	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits image
+	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits group
+	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits queue
+	$(BUILD)/inspect_sputhread_thread "$(SPUTHREAD_ELF)" --spu-limits thread

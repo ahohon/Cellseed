@@ -2,6 +2,11 @@
 
 ## 0.61
 
+### Same-version actual empty event queue and dormant SPU thread references
+
+- Separate bounded raw128 reference creates an empty owned queue, with actual reserved capacity, protocol/type and raw name/key metadata, duplicate/cap/alias/ownership refusal and no events, waiters or ports. Original guest creates `myEvQ` key `0x4242`, ID `0x8d010000`, FIFO PPU capacity16 at raw128, then naturally stops at raw172, 2,156 instructions /18 imports. Independent owned tests 547 cases /1,330,870 checks, Release+ASan/UBSan.
+- Separate raw172 reference initializes a real dormant owner with live validated image, empty group slot and mutually disjoint owned output/descriptor/attributes/args, independent exact 256 KiB local store and reset architectural context. Original `mythread` ID `0x100`, slot0, entry `0xd0`, zero args, PC0 and registers reset; natural unsupported raw187 stop 2,160 /18. Independent owned tests 54 cases /4,589,218 checks. Existing image quota guard, all earlier strict refusals and reserved group backing remain intact. No execution of the SPU program, queue delivery, group start or FPS claim.
+
 ### Same-version actual arithmetic and bounded SPU image reference
 
 - Exact bounded FMADDS with 39,121 independent vectors, 29,740 admitted, 9,381 atomic refusal, 234,728 full-state/memory checks. Original public rsxtest executes four actual double FMADD and twelve FMADDS, then natural strict VRSQRTEFP model-limit at 1,149,773 /123. Historical pre-FMADDS observer retained.
