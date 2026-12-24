@@ -27,6 +27,20 @@ struct SignalNotificationProfile { unsigned config; };
 // Signal plus secure-user-event handshake mailbox storage only; generic
 // MFC commands and unrelated event/IRQ routes remain disabled.
 struct SignalUserEventMailboxProfile { unsigned config; };
+// Explicit standalone timebase injection; one tick is one decrementer
+// interval, not host elapsed time, not calibrated PS3 instruction timing.
+// Initial count/running state chosen by the test owner, not hardware reset.
+struct DecrementerReferenceProfile {
+    std::uint64_t initial_tick=0;
+    std::uint32_t initial_value=0;
+    bool running=false;
+};
+struct DecrementerReferenceState {
+    std::uint64_t tick=0;
+    std::uint32_t value=0;
+    bool running=false,mask=false,pending=false,event_count=false;
+    bool operator==(const DecrementerReferenceState&) const = default;
+};
 struct Class2MailboxState {
     bool mask=false,status=false,request_issued=false;
     std::uint64_t request_count=0; // host-visible eligible request epochs, not delivered IRQs
@@ -68,6 +82,11 @@ class MfcChannels {
     unsigned signal_config_=0;
     std::array<std::optional<std::uint32_t>,2> signals_{};
     [[nodiscard]] std::optional<std::uint32_t> pop_signal(unsigned index) noexcept;
+    std::optional<DecrementerReferenceState> decrementer_;
+    static constexpr std::uint32_t decrementer_event_=0x20u;
+    void raise_decrementer_event() noexcept;
+    [[nodiscard]] std::optional<unsigned> decrementer_channel_count(unsigned ch) const noexcept;
+    [[nodiscard]] std::optional<std::uint32_t> pop_decrementer_event() noexcept;
     const SpuPrintfEventHost* printf_event_owner_=nullptr; // explicit caller attachment
     void refresh_class2_m() noexcept;
     [[nodiscard]] bool push_interrupt_outbound(std::uint32_t value) noexcept;
@@ -85,6 +104,12 @@ class MfcChannels {
 public:
     MfcChannels(Memory& ram, Spu& spu) : ram_(ram), spu_(spu) {}
     MfcChannels(Memory& ram, Spu& spu, SignalNotificationProfile profile);
+    MfcChannels(Memory& ram, Spu& spu, DecrementerReferenceProfile profile);
+    // Serialized host updates only, between interpreter slices. Reject
+    // retrograde tick without changing any channel state; equal tick is valid.
+    [[nodiscard]] bool host_advance_decrementer_timebase(std::uint64_t tick) noexcept;
+    [[nodiscard]] std::optional<DecrementerReferenceState> decrementer_state() const noexcept {return decrementer_;}
+
     MfcChannels(Memory& ram, Spu& spu, SignalUserEventMailboxProfile profile);
     // Explicit producer only. Index zero/one selects channel 3/4.
     [[nodiscard]] bool host_write_signal(unsigned index,std::uint32_t value) noexcept;

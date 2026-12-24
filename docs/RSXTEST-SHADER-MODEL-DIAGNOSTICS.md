@@ -1,0 +1,13 @@
+# Original open rsxtest: independent vertex/fragment mathematical reference diagnostics
+
+Explicit opt-in source-only diagnostic, not part of live parser, shader translation, renderer, rasterization, or default production QA. The original open PSL1GHT rsxtest ELF and compiled fragment-program container must be supplied externally from the pinned lawful sample. No original binary, mesh, raw FIFO, constants, generated output, or shader binary is distributed here.
+
+```
+make test-public-psl1ght-rsxtest-shader-models RSXTEST_ELF=/path/to/rsxtest.elf RSXTEST_FPO=/path/to/diffuse_specular_shader.fpo
+```
+
+The target preflights the exact ELF SHA b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b and container SHA ec0ea02770114abbc5e32c2334ae49375116faf7bbfbbc6be39a38e01a9be368. It runs the distinct verified mesh witness observer with strict RSX LBZX-replay semantics (the earlier authentic FIFO refusal at 0x0368). The observer reads actual guest-backed sphere and donut geometry before the genuine second CPU PUT, validates preservation after batch refusal and emits only private build outputs. An extraction script verifies all 815 exact FIFO words, then independent C++20 standalone reference evaluators and exact Fraction oracles verify the two explicitly separate uncalibrated arithmetic choices and strict refusals. The VP oracle pins all four original mesh/index hashes; emits private model records under the build directory, including explicit masks and taint. The FP oracle consumes the pinned separate-model endpoint records, verifies original program SHA and actual per-draw queued literals.
+
+The strict VP model refused all 2,147 actual endpoints; both explicit mathematical models admit all endpoints, with 1,173 vertices and 2,142 words differing between the mathematical choices. These are not verified PS3 hardware values. Independent FP checks evaluate 16 of 29 actual instructions at original guest-derived vertex endpoints; no raster interpolation or physical fragments. Both mathematical models remain explicitly uncalibrated; prior PPU analytical/undefined-input taints retained. LG2/EX2 remain out of scope. Never silently choose the numerical model, and do not claim a draw, image, game launch, or FPS.
+
+See the exact independent source/proof descriptions in `tests/optional/rsxtest_shader_models/{MESH-WITNESS.md,vp/README.md,fp/README.md}`. The observer-only source was reconstructed from the verified original mesh-witness patch and is independent of the current production observer. Generated binary witnesses and model outputs stay in the local build tree, not the public source archive.

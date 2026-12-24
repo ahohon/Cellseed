@@ -284,9 +284,16 @@ struct RsxSurfaceState {
     std::optional<std::uint32_t> format,target,clip_h,clip_v,window_offset,shader_window;
     std::uint32_t width=0,height=0,color_span=0,depth_span=0;
     bool complete=false;
-    // X RGB backing is never interpreted, cleared, drawn or presented.
+    // XRGB descriptor admission is metadata-only unless a separately
+    // opted-in preserve-X clear policy is installed; no draw or present.
     bool metadata_only_xrgb=false;
     std::uint64_t packets=0,writes=0;
+};
+// Explicit no-draw storage policy for validated XRGB descriptor backing.
+// High X bytes are retained, never interpreted as alpha or calibrated.
+struct RsxGenericXrgbClearModel {
+    std::uint64_t committed_clears=0,committed_rgb_pixels=0,committed_depth_pixels=0;
+    bool raw_x_uncalibrated=false;
 };
 struct RsxClearState {
     // Explicit, reference reset values for this scoped profile only.
@@ -402,6 +409,8 @@ struct RsxStateReject {
     std::uint32_t staged_primitive_packets=0,staged_primitive_writes=0,staged_invalidations=0;
     std::uint64_t staged_fragment_texture_generation=0,staged_vertex_texture_generation=0;
     std::uint32_t staged_texture_packets=0,staged_texture_writes=0,staged_complete_textures=0;
+    std::uint64_t staged_generic_xrgb_clears=0,staged_generic_xrgb_rgb_pixels=0,staged_generic_xrgb_depth_pixels=0;
+    bool staged_generic_xrgb_uncalibrated=false;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -634,7 +643,7 @@ private:
     bool spu_user_event_connection_reference_enabled_=false;
     [[nodiscard]] Stop connect_spu_user_event(std::uint64_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_spu_user_event_connections() const noexcept;
-    bool spu_group_start_reference_enabled_=false;
+    bool spu_group_start_reference_enabled_=false,spu_group_start_arguments_reference_enabled_=false;
     std::array<std::optional<Lv2RunningSpuReference>,6> running_spu_references_{};
     std::size_t next_running_spu_=0;
     [[nodiscard]] Stop start_spu_group(Ppu&,Memory&) noexcept;
@@ -687,6 +696,7 @@ private:
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
     std::optional<RsxClearState> rsx_clear_state_;
+    std::optional<RsxGenericXrgbClearModel> rsx_generic_xrgb_clear_model_;
     bool rsx_xrgb_clear_probe_=false;
     std::optional<RsxXrgbClearWitness> rsx_xrgb_clear_witness_;
     std::optional<RsxLocalReportModel> rsx_local_report_model_;
@@ -897,6 +907,10 @@ public:
     [[nodiscard]] bool enable_spu_group_start_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || spu_group_start_reference_enabled_)return false;
         spu_group_start_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_group_start_arguments_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || spu_group_start_arguments_reference_enabled_)return false;
+        spu_group_start_arguments_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_signal_wait_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_config_reference_enabled_ || spu_signal_wait_reference_enabled_)return false;
@@ -1546,6 +1560,14 @@ public:
            rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
         rsx_texture_metadata_.emplace();return true;
     }
+    // Explicit no-draw full-mask F3 clear. Requires the generic backed
+    // XRGB descriptor gate, disjoint from the timestamp/report model.
+    bool enable_generic_xrgb_preserve_clear() noexcept {
+        if(main_cpu_ || !rsx_xrgb_descriptor_metadata_enabled_ || !rsx_clear_state_ ||
+           rsx_generic_xrgb_clear_model_ || rsx_xrgb_clear_probe_ || rsx_point_bridge_ ||
+           headless_flip_ || static1_capture_expected_)return false;
+        rsx_generic_xrgb_clear_model_.emplace();return true;
+    }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;
         rsx_xrgb_backend_label_model_.emplace(RsxXrgbBackendLabelModel{owned_index,{}});return true;
@@ -1700,6 +1722,7 @@ public:
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}
     [[nodiscard]] const auto& rsx_raster_state() const noexcept {return rsx_raster_state_;}
     [[nodiscard]] const auto& rsx_texture_metadata() const noexcept {return rsx_texture_metadata_;}
+    [[nodiscard]] const auto& rsx_generic_xrgb_clear_model() const noexcept {return rsx_generic_xrgb_clear_model_;}
     [[nodiscard]] const auto& rsx_state_reject() const noexcept {return rsx_state_reject_;}
     [[nodiscard]] const auto& flip_append() const noexcept {return flip_append_;}
     [[nodiscard]] const auto& flip_waiting() const noexcept {return flip_waiting_;}

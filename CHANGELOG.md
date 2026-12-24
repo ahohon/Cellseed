@@ -2,6 +2,14 @@
 
 ## 0.61
 
+### Same-version owned SPU argument/decrementer, staged generic RSX clear and optional diagnostics
+
+- Opt-in group argument placement four nonzero u64 preferred doublewords, zero model undefined halves; direct13/7,136,692, two six-context independently owned consumers, 3,145,728 exact LS bytes; default zero-only preserved, original guest exit0 gate-off/on exact.
+- Standalone explicit injected-tick DEC reference 522/104,932 channel instructions/9,428,622 checks, independent tick oracle, actual owned guest blocked tick100/102 then consumes timer event0x20 at103, masked acknowledgement freezes counter, four LS quad stores and explicit STOP123. No synchronized option2, host clock, IRQ or fabricated wake.
+- Explicit monotonic PPU timebase owner, MFTB/MFTBU/MFSPR aliases opt-in only: direct143,170/19,119,507 full-state checks with shared owner and strict refusal, actual six guest stores across low32 wrap, exact512 memory bytes, explicit SC not guest exit. No host/time ratio, 64-bit wrap epoch outside reference; no DEC option2 or SPURS init.
+- Explicit generic F3 preserve-X clear direct43,563/13, original932,561 assertions. Same authentic FIFO815 words, stages921,600 RGB and Z/S each, next IO125c method1d78 value10; rollback preserves all actual backing/labels/texture and lacks committed X taint. Separate generated owned 32x32 diagnostic actual PUT at15,706/2, two true clear commits, 1,024 final RGB visible pixels with X retained and exact depth/padding; actual exit0 at15,710. No original frame.
+- Optional independent source-only VP/FP diagnostic evaluates lawful pinned open mesh witness, strict and explicit separate/fused mathematical models (9,822 VP oracle matches, 116,112 FP endpoint/prefix matches); models disagree 1,173 vertices/2,142 words, FP16/29, next LG2 unsupported. No production renderer use, neither model calibrated, no original raster fragments or game. External pinned inputs only; no binary fixtures or raw proof payloads shipped.
+
 ### Same-version actual original SPU process exit and staged RSX texture cache metadata
 
 - Completed-group join raw178, owned aligned BE32 outputs cause2 ALL_THREADS_EXIT and actual group status0; direct21/168,006, original PPU8,298/38 with next raw192 and SPU174. Joined-only disconnect/destroy/image close direct21/174,859: detached port10, returned 262,144-byte context quota and 65,536-byte image quota, original PPU8,893/45 with next mapper import. Previous disabled-gate witnesses remain true.

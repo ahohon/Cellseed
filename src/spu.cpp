@@ -243,9 +243,11 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             }
             if (decoded) break;
             switch (w >> 21) {
-            case 0x00f: { // rchcnt: only explicitly modeled mailboxes
+            case 0x00f: { // rchcnt: only explicitly modeled channels
                 if(rb||!channels)return {Stop::unsupported,0,cia,w};
-                if(channels->signal_only_ && (ra==3||ra==4))
+                if(const auto count=channels->decrementer_channel_count(ra);count)
+                    gpr[rt]={*count,0,0,0};
+                else if(channels->signal_only_ && (ra==3||ra==4))
                     gpr[rt]={channels->signals_[ra-3].has_value()?1u:0u,0,0,0};
                 else if(ra==29&&channels->inbound_capacity_)
                     gpr[rt]={channels->inbound_count_,0,0,0};
@@ -261,7 +263,11 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 if (rb != 0) return {Stop::unsupported, 0, cia, w};
                 if (channels == nullptr) return {Stop::channel_fault, 0, cia, w, ra};
                 if ((w >> 21) == 0x00d) {
-                    if(channels->signal_only_ && (ra==3||ra==4)){
+                    if(channels->decrementer_&&ra==0){
+                        const auto value=channels->pop_decrementer_event();
+                        if(!value)return {Stop::channel_wait,0,cia,w,ra};
+                        gpr[rt]={*value,0,0,0};
+                    }else if(channels->signal_only_ && (ra==3||ra==4)){
                         const auto value=channels->pop_signal(ra-3);
                         if(!value)return {Stop::channel_wait,0,cia,w,ra};
                         gpr[rt]={*value,0,0,0};

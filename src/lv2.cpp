@@ -909,6 +909,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     bool new_backend_release=false;
     auto clear=rsx_clear_state_;
+    auto generic_xrgb_clear=rsx_generic_xrgb_clear_model_;
     auto primitive=rsx_primitive_state_;
     std::optional<std::uint32_t> owned_texture_offset;
     std::uint32_t owned_texture_stage=0;
@@ -973,7 +974,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     bool surface_dirty=false;
     std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0,fragment_packets=0,fragment_writes=0,surface_packets=0,surface_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u,generic_xrgb_clear?generic_xrgb_clear->committed_clears:0u,generic_xrgb_clear?generic_xrgb_clear->committed_rgb_pixels:0u,generic_xrgb_clear?generic_xrgb_clear->committed_depth_pixels:0u,generic_xrgb_clear&&generic_xrgb_clear->raw_x_uncalibrated};
         return false;
     };
     if(xrgb_second){
@@ -1166,7 +1167,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                        (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
             return reject(*word,*word&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0);
         if(surface && surface->metadata_only_xrgb &&
-           ((*word&0xffffu)==0x1d94u || (*word&0xffffu)==0x1808u ||
+           (((*word&0xffffu)==0x1d94u && !generic_xrgb_clear) || (*word&0xffffu)==0x1808u ||
             (*word&0xffffu)==0x1814u || (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
             return reject(*word,*word&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0);
         // A backend label is only a staged synchronous effect in this
@@ -1679,6 +1680,25 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                     if((color_mask && !backed(color_base,color_pitch)) || (zmask && !backed(depth_base,depth_pitch)) ||
                        color_pixels+depth_pixels+pixels*((color_mask?1u:0u)+(zmask?1u:0u))>32u*1024u*1024u)
                         return reject(*word,method,*value);
+                    // Generic XRGB descriptor gate has an independent
+                    // explicit preserve-old-X full F3 clear policy. Never
+                    // write the high byte, never claim hardware X storage.
+                    // Limit to full color/depth/stencil write masks and
+                    // scissor rectangles entirely within the descriptor.
+                    if(surface->metadata_only_xrgb){
+                        if(!generic_xrgb_clear || *value!=0xf3u || color_mask!=UINT32_MAX || zmask!=UINT32_MAX ||
+                           staged->color_mask!=0x01010101u ||
+                           (clear->scissor_h>>16)!=width || (clear->scissor_v>>16)!=height ||
+                           generic_xrgb_clear->committed_clears==UINT64_MAX ||
+                           pixels>UINT64_MAX-generic_xrgb_clear->committed_rgb_pixels ||
+                           pixels>UINT64_MAX-generic_xrgb_clear->committed_depth_pixels)
+                            return reject(*word,method,*value);
+                        color_mask&=0x00ffffffu;
+                        ++generic_xrgb_clear->committed_clears;
+                        generic_xrgb_clear->committed_rgb_pixels+=pixels;
+                        generic_xrgb_clear->committed_depth_pixels+=pixels;
+                        generic_xrgb_clear->raw_x_uncalibrated=true;
+                    }
                     bool preserve_x_clear=false;
                     if(rsx_xrgb_clear_probe_ && color_mask){
                         const auto rgb_mask=color_mask&0x00ffffffu;
@@ -2087,6 +2107,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     if(report_model)rsx_local_report_model_=*report_model;
     if(preserve_model)rsx_xrgb_preserve_storage_model_=*preserve_model;
+    if(generic_xrgb_clear)rsx_generic_xrgb_clear_model_=*generic_xrgb_clear;
     if(backend_model)rsx_xrgb_backend_label_model_=*backend_model;
     if(queued_xrgb_readback){
         if(repeatable_target){
@@ -3366,9 +3387,10 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
         if(auto& t=spu_thread_references_[i]){
             if(!t->context||t->group_id!=spu_group_reference_->id||t->image_id!=spu_image_reference_->id||
                t->slot!=i||i>=spu_group_reference_->count||t->entry!=spu_image_reference_->entry||t->option||t->signal_config>3)return Stop::model_limit;
-            // Until exact nonzero u64 preferred-word argument layout is
-            // established for this profile, admit zero args only.
-            if(std::any_of(t->arguments.begin(),t->arguments.end(),[](auto arg){return arg!=0;}))return Stop::model_limit;
+            // Retain zero-only admission by default. The separate argument
+            // reference admits four validated snapshots, not guest pointers.
+            if(!spu_group_start_arguments_reference_enabled_ &&
+               std::any_of(t->arguments.begin(),t->arguments.end(),[](auto arg){return arg!=0;}))return Stop::model_limit;
             ++count;
         }
     }
@@ -3378,6 +3400,13 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
         for(std::size_t i=0;i<spu_thread_references_.size();++i)if(auto& t=spu_thread_references_[i]){
             auto active=std::make_unique<Spu>(*t->context);
             active->gpr.fill({});active->gpr[1]={0x3fff0u,0,0,0};active->pc=t->entry;
+            // IBM SPU ABI1.9: r3..r6, preferred architectural bytes 0..7.
+            // The unused half is undefined by ABI, zero-filled in this
+            // explicit reference. All members staged before group commit.
+            if(spu_group_start_arguments_reference_enabled_)
+                for(std::size_t a=0;a<t->arguments.size();++a){const auto scalar=t->arguments[a];
+                    active->gpr[3+a]={static_cast<std::uint32_t>(scalar>>32),static_cast<std::uint32_t>(scalar),0,0};}
+
             std::unique_ptr<MfcChannels> signal_channels;
             if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config});
             else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config});

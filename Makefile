@@ -3006,3 +3006,62 @@ test-public-psl1ght-rsxtest-texture-descriptor-metadata: $(BUILD)/psl1ght_rsxtes
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
 	$(BUILD)/rsxtest_texture_descriptor_metadata "$(RSXTEST_ELF)"
 	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --texture-descriptor-metadata
+
+$(BUILD)/inspect_sputhread_args_on: tools/inspect_sputhread_args_on.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_arguments_owned_tests: tests/optional/spu_arguments_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-group-arguments
+test-public-psl1ght-spu-group-arguments: $(BUILD)/inspect_sputhread_args_on $(BUILD)/inspect_sputhread_mapper $(BUILD)/spu_arguments_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243","09cab4042728728f17eb481b10c1fdd22c4594d697f7230b4981306f4d209d18","af5a8b38d14915294d79afe8c978acc2e3226faf19c8acb799bee93f22a8ec79"]' "$(SPUTHREAD_ELF)" "$(SPU_CAPTURE_BIN)" "$(SPU_SCALAR_BIN)"
+	$(BUILD)/spu_arguments_owned_tests "$(SPUTHREAD_ELF)" "$(SPU_CAPTURE_BIN)" "$(SPU_SCALAR_BIN)"
+	$(BUILD)/inspect_sputhread_mapper "$(SPUTHREAD_ELF)" --spu-limits-fstat teardown
+	$(BUILD)/inspect_sputhread_args_on "$(SPUTHREAD_ELF)" --spu-limits-fstat teardown
+
+$(BUILD)/dec_reference_tests: tests/optional/dec_reference_tests.cpp $(BUILD)/memory.o $(BUILD)/spu.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-owned-spu-decrementer-reference
+test-owned-spu-decrementer-reference: $(BUILD)/dec_reference_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="f69f725321139e812af5b3503972b1e54307088f74b6b9958f05f9027f9cc7cb"' "$(DEC_REFERENCE_BIN)"
+	$(BUILD)/dec_reference_tests "$(DEC_REFERENCE_BIN)"
+
+# Standalone explicit mathematical shader diagnostics; no live renderer use.
+RSX_SHADER_DIAGNOSTIC_SRC := tests/optional/rsxtest_shader_models
+$(BUILD)/rsxtest_mesh_witness: $(RSX_SHADER_DIAGNOSTIC_SRC)/mesh_observer.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_vp_models: $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_fp_models: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/fp_prefix.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/round_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_math.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-shader-models
+test-public-psl1ght-rsxtest-shader-models: $(BUILD)/rsxtest_mesh_witness $(BUILD)/rsxtest_vp_models $(BUILD)/rsxtest_fp_models
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b","ec0ea02770114abbc5e32c2334ae49375116faf7bbfbbc6be39a38e01a9be368"]' "$(RSXTEST_ELF)" "$(RSXTEST_FPO)"
+	mkdir -p "$(BUILD)/rsxtest-shader-witness/mesh" "$(BUILD)/rsxtest-shader-witness/vp" "$(BUILD)/rsxtest-shader-witness/fp"
+	cd "$(BUILD)/rsxtest-shader-witness/mesh" && "$(abspath $(BUILD)/rsxtest_mesh_witness)" "$(abspath $(RSXTEST_ELF))" --lbzx-replay > actual.log
+	cd "$(BUILD)/rsxtest-shader-witness/mesh" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/extract_fifo.py)" actual.log actual-second-fifo.bin
+	cd "$(BUILD)/rsxtest-shader-witness/vp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/oracle.py)" ../mesh/actual-second-fifo.bin ../mesh "$(abspath $(BUILD)/rsxtest_vp_models)"
+	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/oracle.py)" ../mesh/actual-second-fifo.bin "$(abspath $(RSXTEST_FPO))" ../vp/separate-actual-vertex-model.bin "$(abspath $(BUILD)/rsxtest_fp_models)"
+
+$(BUILD)/generic_xrgb_clear_tests: tests/generic_xrgb_clear_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+GENERIC_XRGB_CLEAR_MODES := good bad-tail bad-color bad-stencil bad-depth bad-scissor alpha-only draw-tail overlap overrun bad-format prior-commit
+GENERIC_XRGB_CLEAR_FIXTURES := $(addprefix $(BUILD)/generic-xrgb-fixtures/,$(addsuffix .elf,$(GENERIC_XRGB_CLEAR_MODES)))
+$(BUILD)/generic-xrgb-fixtures/%.elf: tools/make_generic_xrgb_clear_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	mkdir -p $(@D)
+	$(PYTHON) -B $< $@ --mode $*
+.PHONY: test-generic-xrgb-clear
+test-generic-xrgb-clear: $(BUILD)/generic_xrgb_clear_tests $(GENERIC_XRGB_CLEAR_FIXTURES)
+	$(BUILD)/generic_xrgb_clear_tests $(BUILD)/generic-xrgb-fixtures $(BUILD)/owned-clear
+test: test-generic-xrgb-clear
+
+.PHONY: test-public-psl1ght-rsxtest-generic-xrgb-clear
+test-public-psl1ght-rsxtest-generic-xrgb-clear: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --generic-xrgb-clear
+
+$(BUILD)/tb_reference_tests: tests/optional/tb_reference_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-owned-ppu-timebase-reference
+test-owned-ppu-timebase-reference: $(BUILD)/tb_reference_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="49d0961305708aba4e2520c17e01e93208d3714e493d00f698e29933a01c0f7e"' "$(TB_REFERENCE_BIN)"
+	$(BUILD)/tb_reference_tests "$(TB_REFERENCE_BIN)"

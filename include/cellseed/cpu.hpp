@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -292,8 +293,31 @@ public:
     void clear(std::uint64_t address, std::uint64_t count);
 };
 
-class Ppu {
+// Explicit host-owned monotonically injected timebase, not wall time or
+// instruction-derived timing. Serialized mutation between run() slices.
+// A bounded reference epoch never wraps UINT64_MAX; new epoch = new owner.
+class TimebaseReference {
+    std::uint64_t tick_;
 public:
+    explicit TimebaseReference(std::uint64_t initial=0) noexcept : tick_(initial) {}
+    TimebaseReference(const TimebaseReference&)=delete;
+    TimebaseReference& operator=(const TimebaseReference&)=delete;
+    [[nodiscard]] std::uint64_t tick() const noexcept {return tick_;}
+    [[nodiscard]] bool advance_to(std::uint64_t tick) noexcept {
+        if(tick<tick_)return false;
+        tick_=tick;return true;
+    }
+};
+
+class Ppu {
+    std::shared_ptr<const TimebaseReference> timebase_reference_;
+public:
+    // One explicit owner binding, no implicit host clock or owner replacement.
+    [[nodiscard]] bool enable_timebase_reference(std::shared_ptr<const TimebaseReference> owner) noexcept {
+        if(!owner || timebase_reference_)return false;
+        timebase_reference_=owner;return true;
+    }
+    [[nodiscard]] const auto& timebase_reference() const noexcept {return timebase_reference_;}
     struct MfocrfPending {
         std::uint64_t next_pc=0;
         std::uint32_t target=0,defined_mask=0;

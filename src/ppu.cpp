@@ -1139,6 +1139,16 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqr
                     break;
                 }
                 const auto spr = swap_spr_halves((w >> 11) & 1023u);
+                // PowerPC VEA2.02 Book II §4.1: on the 64-bit PPE,
+                // TBR268 reads all 64 bits, TBR269 zero-extends the upper word.
+                // MFSPR read alias is an explicit accepted reference encoding;
+                // no privileged write, unrelated TBR, or implicit clock.
+                if(xo==371 || (xo==339 && (spr==268 || spr==269))){
+                    if(rc || !cpu.timebase_reference() || (spr!=268 && spr!=269))return unsupported;
+                    const auto tick=cpu.timebase_reference()->tick();
+                    gpr[rt]=spr==268?tick:tick>>32;
+                    break;
+                }
                 if (xo == 339 || xo == 467) { // mfspr / mtspr
                     if (rc) return unsupported;
                     if (spr == 1) {

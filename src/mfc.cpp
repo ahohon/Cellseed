@@ -20,6 +20,35 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile prof
     // No class-2 IRQ mask/delivery and no generic MFC enabled by this profile.
     inbound_capacity_=4;outbound_capacity_=1;interrupt_capacity_=1;
 }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,DecrementerReferenceProfile profile)
+    : ram_(ram),spu_(spu),decrementer_(DecrementerReferenceState{profile.initial_tick,profile.initial_value,profile.running}) {}
+void MfcChannels::raise_decrementer_event() noexcept {
+    auto& d=*decrementer_;d.pending=true;
+    if(d.mask)d.event_count=true;
+}
+bool MfcChannels::host_advance_decrementer_timebase(std::uint64_t tick) noexcept {
+    if(!decrementer_ || tick<decrementer_->tick)return false;
+    auto& d=*decrementer_;const auto elapsed=tick-d.tick;
+    if(d.running){
+        // Next 0->0xffffffff boundary occurs after value+1 ticks. The
+        // 64-bit distance covers 0xffffffff+1 without wrapping. Larger
+        // jumps may cross multiple epochs; the event latch saturates at1.
+        if(elapsed>=std::uint64_t{d.value}+1u)raise_decrementer_event();
+        d.value-=static_cast<std::uint32_t>(elapsed);
+    }
+    d.tick=tick;return true;
+}
+std::optional<unsigned> MfcChannels::decrementer_channel_count(unsigned ch) const noexcept {
+    if(!decrementer_)return std::nullopt;
+    if(ch==0)return decrementer_->event_count?1u:0u;
+    if(ch==1||ch==2||ch==7||ch==8||ch==11)return 1u;
+    return std::nullopt;
+}
+std::optional<std::uint32_t> MfcChannels::pop_decrementer_event() noexcept {
+    if(!decrementer_ || !decrementer_->event_count)return std::nullopt;
+    auto& d=*decrementer_;d.event_count=false;
+    return d.pending&&d.mask?decrementer_event_:0u;
+}
 bool MfcChannels::host_write_signal(unsigned index,std::uint32_t value) noexcept {
     if(!signal_only_||index>=signals_.size())return false;
     auto& signal=signals_[index];
@@ -164,6 +193,25 @@ bool MfcChannels::issue(std::uint32_t word) noexcept {
 }
 
 bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
+    if(decrementer_){
+        auto& d=*decrementer_;
+        // Only timer event bits are modeled. Unsupported masks/directions
+        // reject atomically, no generic DMA, mailbox, interrupt delivery.
+        if(ch==1||ch==2){
+            if(value&~decrementer_event_)return fail(MfcFault::wrong_channel,ch,value);
+            if(ch==1){d.mask=bool(value&decrementer_event_);if(d.mask&&d.pending)d.event_count=true;}
+            else {
+                if(value&decrementer_event_){d.pending=false;if(!d.mask)d.running=false;}
+                if(d.mask&&d.pending)d.event_count=true;
+            }
+            return true;
+        }
+        if(ch==7){
+            if(!(d.value&0x80000000u)&&(value&0x80000000u))raise_decrementer_event();
+            d.value=value;d.running=true;return true;
+        }
+        return fail(MfcFault::wrong_channel,ch,value);
+    }
     if(signal_only_)return fail(MfcFault::wrong_channel,ch,value);
     switch (ch) {
     case mfc_lsa: lsa_ = value; return true;
@@ -188,6 +236,11 @@ bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
 }
 
 bool MfcChannels::read(unsigned ch, std::uint32_t& value) noexcept {
+    if(decrementer_){
+        if(ch==8){value=decrementer_->value;return true;}
+        if(ch==11){value=decrementer_->mask?decrementer_event_:0u;return true;}
+        return fail(MfcFault::wrong_channel,ch);
+    }
     if(signal_only_)return fail(MfcFault::wrong_channel,ch);
     if (ch != mfc_rdtagstat) return fail(MfcFault::wrong_channel, ch);
     if (!status_) return fail(MfcFault::no_status, ch);
