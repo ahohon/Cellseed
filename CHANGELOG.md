@@ -4,6 +4,8 @@
 
 ### Same-version plaintext ELF loader compatibility and signature preflight
 
+- Process-parameter CLI regression tests compare the exact directory contents by entry name to avoid MSYS2 path-separator differences; input bytes and single-entry isolation assertions remain unchanged. No loader behavior change.
+
 - Launcher checks actual header before constructing a launch command (1,608 format/path/command checks), allows valid plaintext ELF independent of suffix, explicitly refuses opaque SCE/SELF; Windows x64 cross-link, not Windows execution. CLI input signature gate reads at most four prefix bytes before file-sized allocation/body in applicable executable routes; unsupported SCE/unknown signatures refused, existing explicit raw SPU words route preserved. New three CLI matrix tests and 37 existing tests pass; no protected payload processing.
 - Compact pure zero-file TLS tail: 73 checks including malformed ranges/overlap, actual authored guest exit0 at 64 retired / one TLS-init import, exact 12 zeroed bytes. Prior sparse original unchanged.
 - Import-free bounded baseline v2/v4 descriptors: 12 accepted / 58 atomic refusals, 4,704,271 checks, three authored image variants each reach 12 retired instructions / zero imports / exit0. Prior nonempty import behavior unchanged. No synthetic import traps.

@@ -37,7 +37,9 @@ class ProcessPreflight(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'owned image.bin';path.write_bytes(data)
             result=subprocess.run([BIN,'--elf-preflight-'+profile,path,*extra],cwd=tmp,text=True,capture_output=True,timeout=10)
-            self.assertEqual(path.read_bytes(),data);self.assertEqual(list(Path(tmp).iterdir()),[path])
+            self.assertEqual(path.read_bytes(),data)
+            # Compare names within the same temporary directory, independent of MSYS2 separators.
+            self.assertEqual([child.name for child in Path(tmp).iterdir()],[path.name])
             return result
     def status(self,profile,status):return f'preflight.profile={profile} stage=elf-image status={status} guest_started=0 retired=0\n'
     def reject(self,profile,data,why):
