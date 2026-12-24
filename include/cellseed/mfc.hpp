@@ -83,6 +83,9 @@ class MfcChannels {
     std::array<std::optional<std::uint32_t>,2> signals_{};
     [[nodiscard]] std::optional<std::uint32_t> pop_signal(unsigned index) noexcept;
     std::optional<DecrementerReferenceState> decrementer_;
+    std::shared_ptr<const TimebaseReference> shared_decrementer_timebase_;
+    [[nodiscard]] bool advance_decrementer_timebase(std::uint64_t tick) noexcept;
+    void initialize_synchronized_decrementer(std::shared_ptr<const TimebaseReference> owner);
     static constexpr std::uint32_t decrementer_event_=0x20u;
     void raise_decrementer_event() noexcept;
     [[nodiscard]] std::optional<unsigned> decrementer_channel_count(unsigned ch) const noexcept;
@@ -111,6 +114,11 @@ public:
     [[nodiscard]] std::optional<DecrementerReferenceState> decrementer_state() const noexcept {return decrementer_;}
 
     MfcChannels(Memory& ram, Spu& spu, SignalUserEventMailboxProfile profile);
+    // Explicit shared-owner composition; no direct independent tick writes.
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,std::shared_ptr<const TimebaseReference>);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,std::shared_ptr<const TimebaseReference>);
+    [[nodiscard]] const auto& shared_decrementer_timebase() const noexcept {return shared_decrementer_timebase_;}
+    [[nodiscard]] bool synchronize_shared_decrementer_timebase() noexcept;
     // Explicit producer only. Index zero/one selects channel 3/4.
     [[nodiscard]] bool host_write_signal(unsigned index,std::uint32_t value) noexcept;
     [[nodiscard]] std::optional<unsigned> signal_count(unsigned index) const noexcept {

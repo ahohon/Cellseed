@@ -121,8 +121,8 @@ void direct(const std::vector<std::uint8_t>& b,unsigned mode){
         }
     }
 }
-void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt,bool mfocrf,bool cror,bool pad_info,bool vrefp,bool lbzx_replay,bool shade=false,bool front=false,bool descriptor=false,bool cache=false,bool texdesc=false,bool generic_clear=false){
-    Harness h(b,true,true,true,true,true,255,pad_info);if(shade)CHECK(h.proc.enable_rsx_shade_model_metadata());if(front)CHECK(h.proc.enable_rsx_front_face_metadata());if(descriptor)CHECK(h.proc.enable_rsx_xrgb_descriptor_metadata());if(cache)CHECK(h.proc.enable_rsx_texture_cache_metadata());if(texdesc)CHECK(h.proc.enable_rsx_texture_descriptor_metadata());if(generic_clear)CHECK(h.proc.enable_generic_xrgb_preserve_clear());if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());if(vrefp)CHECK(h.p.enable_analytical_vrefp()&&!h.p.uncalibrated_vrefp_used());std::uint64_t retired=0;Lv2Result r{};
+void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt,bool mfocrf,bool cror,bool pad_info,bool vrefp,bool lbzx_replay,bool shade=false,bool front=false,bool descriptor=false,bool cache=false,bool texdesc=false,bool generic_clear=false,bool depth_control=false,bool viewport_clips=false){
+    Harness h(b,true,true,true,true,true,255,pad_info);if(shade)CHECK(h.proc.enable_rsx_shade_model_metadata());if(front)CHECK(h.proc.enable_rsx_front_face_metadata());if(descriptor)CHECK(h.proc.enable_rsx_xrgb_descriptor_metadata());if(cache)CHECK(h.proc.enable_rsx_texture_cache_metadata());if(texdesc)CHECK(h.proc.enable_rsx_texture_descriptor_metadata());if(generic_clear)CHECK(h.proc.enable_generic_xrgb_preserve_clear());if(depth_control)CHECK(h.proc.enable_rsx_depth_control_metadata());if(viewport_clips)CHECK(h.proc.enable_rsx_viewport_clip_metadata());if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());if(vrefp)CHECK(h.p.enable_analytical_vrefp()&&!h.p.uncalibrated_vrefp_used());std::uint64_t retired=0;Lv2Result r{};
     std::array<std::uint32_t,1024> before{};bool saw_put=false,commit=false,saw_poll=false,pre_fmadd=false,pre_fmadds=false;unsigned fmadd_count=0,fmadds_count=0,rsqrt_count=0,mfocrf_count=0,consumer_count=0,cror_count=0;bool pre_cror=false;unsigned pad_init_count=0,pad_info_count=0,vrefp_count=0,import_witnesses=0;bool pre_lbzx=false;unsigned lbzx_count=0;std::array<std::uint32_t,815> second_before{};std::array<std::uint32_t,1024> second_labels{};bool saw_second=false;
     // Actual source descriptor covers 1280*720 pixels at pitch5120.
     // Compare every eight-byte word in both active spans and 16-byte guards.
@@ -228,13 +228,30 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
                 else {
                     if(!generic_clear)CHECK(reject->io==0x124c&&reject->method==0x1d94&&reject->value==0xf3);
                     else {
-                        CHECK(reject->io==0x125c&&reject->method==0x1d78&&reject->value==0x10&&reject->staged_clear_operations==1&&
+                        if(!depth_control)CHECK(reject->io==0x125c&&reject->method==0x1d78&&reject->value==0x10);
+                        else {
+                            CHECK(reject->staged_z_min_max_control==0x10&&!h.proc.rsx_raster_state()->z_min_max_control);
+                            if(!viewport_clips)CHECK(reject->io==0x1264&&reject->method==0x2c0&&reject->value==0x04ff0000&&!reject->staged_viewport_clip_count);
+                            else {
+                                CHECK(reject->io==0x14b8&&reject->method==0x6188&&reject->value==0xfeed0000&&reject->staged_viewport_clip_count==8&&
+                                      reject->staged_transform_packets==3&&reject->staged_transform_writes==50&&reject->staged_uploaded_vp_instructions==12&&
+                                      reject->staged_parameter_packets==12&&reject->staged_parameter_writes==48&&reject->staged_uploaded_constant_vectors==9&&
+                                      reject->staged_vertex_packets==6&&reject->staged_vertex_writes==6);
+                                for(unsigned slot=0;slot<8;++slot){const auto j=(0x1264+12*slot-0x1030)/4;CHECK(second_before[j]==0x000802c0+8*slot&&second_before[j+1]==0x04ff0000&&second_before[j+2]==0x02cf0000&&!h.proc.rsx_raster_state()->viewport_clips[slot]);}
+                                const auto& vp=*h.proc.rsx_transform_state();CHECK(!vp.packets&&!vp.writes&&!vp.uploaded_instructions&&!vp.load&&!vp.start);for(const auto& inst:vp.program)CHECK(!inst);
+                                const auto& params=*h.proc.rsx_shader_parameters();CHECK(!params.packets&&!params.writes&&!params.uploaded_constants&&!params.input_mask&&!params.output_mask&&!params.constant_load);for(const auto& c:params.constants)CHECK(!c);
+                                const auto& vertices=*h.proc.rsx_vertex_arrays();CHECK(!vertices.packets&&!vertices.writes);for(const auto& a:vertices.attributes)CHECK(!a.format&&!a.offset);
+                                std::cout<<"viewport clips staged8 committed0; VP program staged12 instructions packets3 writes50; shader params staged9 vectors packets12 writes48; vertex bindings staged6 packets, all committed0\n";
+                            }
+                            std::cout<<"depth control staged=0x10 committed=absent\n";
+                        }
+                        CHECK(reject->staged_clear_operations==1&&
                               reject->staged_generic_xrgb_clears==1&&reject->staged_generic_xrgb_rgb_pixels==921600&&reject->staged_generic_xrgb_depth_pixels==921600&&reject->staged_generic_xrgb_uncalibrated);
                         const auto& policy=*h.proc.rsx_generic_xrgb_clear_model();CHECK(!policy.committed_clears&&!policy.committed_rgb_pixels&&!policy.committed_depth_pixels&&!policy.raw_x_uncalibrated);
                         CHECK(!h.proc.rsx_clear_state()->clears&&!h.proc.rsx_clear_state()->color_pixels&&!h.proc.rsx_clear_state()->depth_pixels);
                         std::cout<<"generic preserve-X staged clears=1 RGB=921600 depth=921600 X=uncalibrated; committed clears=0 RGB=0 depth=0 no committed X taint\n";
                     }
-                    CHECK(reject->staged_packets==22&&reject->staged_writes==54&&reject->staged_fragment_texture_generation==1&&!reject->staged_vertex_texture_generation&&
+                    CHECK(reject->staged_packets==(viewport_clips?31u:depth_control?23u:22u)&&reject->staged_writes==(viewport_clips?71u:depth_control?55u:54u)&&reject->staged_fragment_texture_generation==1&&!reject->staged_vertex_texture_generation&&
                           reject->staged_texture_packets==7&&reject->staged_texture_writes==8&&reject->staged_complete_textures==1);
                     const auto& tm=*h.proc.rsx_texture_metadata();CHECK(!tm.packets&&!tm.writes);
                     for(const auto& t:tm.slots)CHECK(!t.complete&&!t.offset);
@@ -359,10 +376,10 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
 
 }
 int main(int argc,char**argv){
-    CHECK(argc==2||argc==3);const bool generic_clear=argc==3&&std::string_view(argv[2])=="--generic-xrgb-clear";const bool texdesc=generic_clear||(argc==3&&std::string_view(argv[2])=="--texture-descriptor-metadata");const bool cache=texdesc||(argc==3&&std::string_view(argv[2])=="--texture-cache-metadata");const bool descriptor=cache||(argc==3&&std::string_view(argv[2])=="--xrgb-descriptor-metadata");const bool front=descriptor||(argc==3&&std::string_view(argv[2])=="--front-face-metadata");const bool shade=front||(argc==3&&std::string_view(argv[2])=="--shade-metadata");const bool lbzx_replay=shade||(argc==3&&std::string_view(argv[2])=="--lbzx-replay");const bool vrefp=lbzx_replay||(argc==3&&std::string_view(argv[2])=="--vrefp-analytical");const bool pad_info=vrefp||(argc==3&&std::string_view(argv[2])=="--pad-info");const bool cror=pad_info||(argc==3&&std::string_view(argv[2])=="--cror");const bool mfocrf=cror||(argc==3&&std::string_view(argv[2])=="--mfocrf-defined-mask");const bool rsqrt=mfocrf||(argc==3&&std::string_view(argv[2])=="--rsqrt-analytical");const bool fmadds=rsqrt||(argc==3&&std::string_view(argv[2])=="--fmadds");const bool fmadd=fmadds||(argc==3&&std::string_view(argv[2])=="--fmadd");CHECK(argc==2||fmadd);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
+    CHECK(argc==2||argc==3);const bool viewport_clips=argc==3&&std::string_view(argv[2])=="--viewport-clip-metadata";const bool depth_control=viewport_clips||(argc==3&&std::string_view(argv[2])=="--depth-control-metadata");const bool generic_clear=depth_control||(argc==3&&std::string_view(argv[2])=="--generic-xrgb-clear");const bool texdesc=generic_clear||(argc==3&&std::string_view(argv[2])=="--texture-descriptor-metadata");const bool cache=texdesc||(argc==3&&std::string_view(argv[2])=="--texture-cache-metadata");const bool descriptor=cache||(argc==3&&std::string_view(argv[2])=="--xrgb-descriptor-metadata");const bool front=descriptor||(argc==3&&std::string_view(argv[2])=="--front-face-metadata");const bool shade=front||(argc==3&&std::string_view(argv[2])=="--shade-metadata");const bool lbzx_replay=shade||(argc==3&&std::string_view(argv[2])=="--lbzx-replay");const bool vrefp=lbzx_replay||(argc==3&&std::string_view(argv[2])=="--vrefp-analytical");const bool pad_info=vrefp||(argc==3&&std::string_view(argv[2])=="--pad-info");const bool cror=pad_info||(argc==3&&std::string_view(argv[2])=="--cror");const bool mfocrf=cror||(argc==3&&std::string_view(argv[2])=="--mfocrf-defined-mask");const bool rsqrt=mfocrf||(argc==3&&std::string_view(argv[2])=="--rsqrt-analytical");const bool fmadds=rsqrt||(argc==3&&std::string_view(argv[2])=="--fmadds");const bool fmadd=fmadds||(argc==3&&std::string_view(argv[2])=="--fmadd");CHECK(argc==2||fmadd);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
     std::vector<std::uint8_t>b{std::istreambuf_iterator<char>(in),{}};
     {Lv2Process p;CHECK(!p.enable_rsx_idle_barrier_model(255));CHECK(p.enable_rsx_clear_state());CHECK(!p.enable_rsx_idle_barrier_model(1)&&!p.enable_rsx_idle_barrier_model(256));}
     if(!fmadd)for(unsigned mode=0;mode<=20;++mode)direct(b,mode);
-    actual(b,fmadd,fmadds,rsqrt,mfocrf,cror,pad_info,vrefp,lbzx_replay,shade,front,descriptor,cache,texdesc,generic_clear);
+    actual(b,fmadd,fmadds,rsqrt,mfocrf,cror,pad_info,vrefp,lbzx_replay,shade,front,descriptor,cache,texdesc,generic_clear,depth_control,viewport_clips);
     std::cout<<"idle barrier checks="<<checks<<"\n";return 0;
 }

@@ -892,6 +892,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto fragment=rsx_fragment_binding_;
     auto texture=rsx_texture_metadata_;
     std::array<bool,16> texture_dirty{};
+    std::array<bool,8> viewport_clip_written{};
     std::uint32_t texture_packets=0,texture_writes=0;
     auto surface=rsx_surface_state_;
     if(rsx_xrgb_clear_probe_)rsx_xrgb_clear_witness_.reset();
@@ -974,7 +975,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     bool surface_dirty=false;
     std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0,fragment_packets=0,fragment_writes=0,surface_packets=0,surface_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u,generic_xrgb_clear?generic_xrgb_clear->committed_clears:0u,generic_xrgb_clear?generic_xrgb_clear->committed_rgb_pixels:0u,generic_xrgb_clear?generic_xrgb_clear->committed_depth_pixels:0u,generic_xrgb_clear&&generic_xrgb_clear->raw_x_uncalibrated};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u,generic_xrgb_clear?generic_xrgb_clear->committed_clears:0u,generic_xrgb_clear?generic_xrgb_clear->committed_rgb_pixels:0u,generic_xrgb_clear?generic_xrgb_clear->committed_depth_pixels:0u,generic_xrgb_clear&&generic_xrgb_clear->raw_x_uncalibrated,staged->z_min_max_control,static_cast<std::uint32_t>(std::count_if(staged->viewport_clips.begin(),staged->viewport_clips.end(),[](const auto& clip){return clip.has_value();})),transform?transform->uploaded_instructions:0u,parameters?parameters->uploaded_constants:0u};
         return false;
     };
     if(xrgb_second){
@@ -1815,6 +1816,24 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             if(generation==UINT64_MAX)return reject(*word,method,*v);
             ++generation;++state_packets;++state_writes;next_get+=8;continue;
         }
+        // NV4097 ZMIN_MAX_CONTROL: SDK boolean fields at bits0/4/8.
+        if(rsx_depth_control_metadata_enabled_ && method==0x1d78){
+            const auto v=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !v || (*v&~0x111u))return reject(*word,method,v.value_or(0));
+            staged->z_min_max_control=*v;
+            ++state_packets;++state_writes;next_get+=8;continue;
+        }
+        // SDK SetViewportClip emits one two-word origin-zero rectangle
+        // at HORIZ(sel), then VERT(sel), with dimensions minus one. Admit
+        // each distinct slot at most once in this bounded transaction.
+        if(rsx_viewport_clip_metadata_enabled_ && method>=0x2c0u && method<=0x2f8u && !((method-0x2c0u)&7u)){
+            const auto v=m.read_rsx_io_word(next_get+4),h=count==2?m.read_rsx_io_word(next_get+8):std::nullopt;
+            const auto slot=(method-0x2c0u)/8u;
+            if(count!=2 || !v || !h || viewport_clip_written[slot] || (*v&0xffffu) || (*h&0xffffu) ||
+               (*v>>16)>4095u || (*h>>16)>4095u)return reject(*word,method,v.value_or(0));
+            staged->viewport_clips[slot]=std::array<std::uint32_t,2>{*v,*h};viewport_clip_written[slot]=true;
+            ++state_packets;state_writes+=2;next_get+=12;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -1837,6 +1856,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(surface && surface->metadata_only_xrgb)return reject(0,0x208,*surface->format);
         if(staged && (staged->fragment_texture_invalidation_generation || staged->vertex_texture_invalidation_generation))return reject(0,0x1fd8,0);
         if(texture)return reject(0,0x1a00,0);
+        if(staged && staged->z_min_max_control)return reject(0,0x1d78,*staged->z_min_max_control);
+        if(staged && std::any_of(staged->viewport_clips.begin(),staged->viewport_clips.end(),[](const auto& clip){return clip.has_value();}))return reject(0,0x2c0,0);
         if(second_frame){
             constexpr std::array<std::uint32_t,14> begins{0x1784,0x17c4,0x17fc,0x1834,0x1864,0x188c,0x18b4,0x18dc,0x1904,0x1934,0x196c,0x19a4,0x19d4,0x1a90};
             constexpr std::array<std::uint32_t,14> ends{0x179c,0x17dc,0x1814,0x184c,0x187c,0x18a4,0x18cc,0x18f4,0x191c,0x194c,0x1984,0x19bc,0x19ec,0x1aa8};
@@ -3260,17 +3281,33 @@ void Lv2Process::close_spu_thread_references() noexcept {
 Stop Lv2Process::initialize_spu_thread(Ppu& p,Memory& m) noexcept {
     const auto out=p.gpr[3],gid=p.gpr[4],slot=p.gpr[5],image=p.gpr[6],attr=p.gpr[7],args=p.gpr[8],sp=p.gpr[1];
     // A real dormant thread object only. No running state or guest-visible
-    // LS mapping, no loader/startup register setup, no async/DEC flags.
+    // LS mapping or startup register setup. DEC option2 may stage metadata
+    // only in the explicit shared-owner profile; async flags remain refused.
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_image_reference_ ||
        gid!=spu_group_reference_->id || spu_group_reference_->started || slot>=spu_group_reference_->count || slot>=spu_thread_references_.size() ||
        spu_thread_references_[slot] || spu_group_reference_->initialized_threads>=spu_group_reference_->count ||
        m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes ||
        m.spu_image_backing().size()!=Memory::spu_image_backing_bytes || image!=spu_image_reference_->descriptor ||
        ((out|image|attr)&3) || (args&7) || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30)return Stop::model_limit;
+    // raw172 output is a four-byte guest thread ID, not inherently a
+    // stack address. Separate opt-in admits only the process's first owned
+    // RW mmapper backing, no general HLE pointer/allocator relaxation.
+    constexpr auto map_base=Memory::mmapper_map_base,map_size=Memory::mmapper_object_bytes;
+    const bool mapped_out=spu_thread_mapped_output_reference_enabled_ && !mmapper_teardown_started_ && !rsx_context_ &&
+        !second_mmapper_object_ && !m.second_mmapper_backing_size() && mmapper_address_reservation_ &&
+        mmapper_address_reservation_->base==map_base && mmapper_address_reservation_->size==0x10000000 &&
+        mmapper_memory_object_ && mmapper_memory_object_->id==0x08000001 && mmapper_memory_object_->size==map_size &&
+        mmapper_memory_object_->alignment==map_size && mmapper_memory_object_->flags==0x400 &&
+        m.mmapper_mapped() && m.mmapper_backing_size()==map_size && m.owned_first_mmapper_range(out,4);
+    if(mapped_out){
+        for(const auto& q:lwmutex_queues())if(out<std::uint64_t{q.control}+24 && q.control<out+4)return Stop::model_limit;
+        for(std::size_t i=0;i<sparse_spinlock_count_;++i){const auto a=sparse_spinlocks_[i].address;
+            if(out<a+4 && a<out+4)return Stop::model_limit;}
+    }
     const std::array<std::uint64_t,4> addr{out,image,attr,args};
     constexpr std::array<std::uint64_t,4> size{4,16,12,32};
     for(unsigned i=0;i<addr.size();++i){
-        if(addr[i]<sp+0x30 || addr[i]>Memory::stack_end-size[i] || m.data_prefix(addr[i],size[i],i==0)!=size[i])return Stop::model_limit;
+        if(!(i==0&&mapped_out) && (addr[i]<sp+0x30 || addr[i]>Memory::stack_end-size[i] || m.data_prefix(addr[i],size[i],i==0)!=size[i]))return Stop::model_limit;
         for(unsigned j=0;j<i;++j)if(addr[i]<addr[j]+size[j]&&addr[j]<addr[i]+size[i])return Stop::model_limit;
     }
     const auto& img=*spu_image_reference_;const auto& group=*spu_group_reference_;
@@ -3278,10 +3315,11 @@ Stop Lv2Process::initialize_spu_thread(Ppu& p,Memory& m) noexcept {
        !img.elf_bytes || img.elf_bytes>m.spu_image_backing().size() || img.entry>Spu::local_size-4 || (img.entry&3) ||
        !img.segment_count || img.segment_count>img.segments.size())return Stop::model_limit;
     const auto name=m.read(attr,4),len=m.read(attr+4,4),option=m.read(attr+8,4);
-    if(option || len>128 || (!len&&name) || (len&&(!m.covers_sparse_image(name,len)||m.writable_sparse_range(name,len))))return Stop::model_limit;
+    const bool synchronized_dec=option==2 && spu_group_decrementer_sync_reference_enabled_ && p.timebase_reference();
+    if((option&&!synchronized_dec) || len>128 || (!len&&name) || (len&&(!m.covers_sparse_image(name,len)||m.writable_sparse_range(name,len))))return Stop::model_limit;
     const auto tid=(group.initialized_threads<<24)|(group.id&0xffffffu);
     Lv2DormantSpuThreadReference staged{tid,group.id,static_cast<std::uint32_t>(slot),img.id,img.entry,
-        static_cast<std::uint32_t>(len),0,{},{},nullptr};
+        static_cast<std::uint32_t>(len),static_cast<std::uint32_t>(option),{},{},nullptr};
     for(std::uint64_t i=0;i<len;++i){const auto ch=m.read(name+i,1);if((i==len-1)!=(!ch))return Stop::model_limit;
         staged.name[static_cast<std::size_t>(i)]=static_cast<std::uint8_t>(ch);}
     for(unsigned i=0;i<4;++i)staged.arguments[i]=m.read(args+8*i,8);
@@ -3386,7 +3424,8 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
         if(running_spu_references_[i])return Stop::model_limit;
         if(auto& t=spu_thread_references_[i]){
             if(!t->context||t->group_id!=spu_group_reference_->id||t->image_id!=spu_image_reference_->id||
-               t->slot!=i||i>=spu_group_reference_->count||t->entry!=spu_image_reference_->entry||t->option||t->signal_config>3)return Stop::model_limit;
+               t->slot!=i||i>=spu_group_reference_->count||t->entry!=spu_image_reference_->entry||
+               (t->option && !(t->option==2 && spu_group_decrementer_sync_reference_enabled_ && p.timebase_reference()))||t->signal_config>3)return Stop::model_limit;
             // Retain zero-only admission by default. The separate argument
             // reference admits four validated snapshots, not guest pointers.
             if(!spu_group_start_arguments_reference_enabled_ &&
@@ -3408,9 +3447,13 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
                     active->gpr[3+a]={static_cast<std::uint32_t>(scalar>>32),static_cast<std::uint32_t>(scalar),0,0};}
 
             std::unique_ptr<MfcChannels> signal_channels;
-            if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config});
+            if(t->option==2){
+                if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},p.timebase_reference());
+                else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},p.timebase_reference());
+                else return Stop::model_limit;
+            }else if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config});
             else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config});
-            staged[i].emplace(Lv2RunningSpuReference{std::move(active),0,{},std::move(signal_channels),{},0,0,{},0,{}});
+            staged[i].emplace(Lv2RunningSpuReference{std::move(active),0,{},std::move(signal_channels),{},0,0,{},{},0,{}});
         }
     } catch(const std::bad_alloc&) {return Stop::model_limit;}
     // All allocations and state checks before committing the transition.
@@ -3457,7 +3500,7 @@ bool Lv2Process::finish_spu_thread(std::size_t index,Lv2RunningSpuReference& act
     if(!spu_thread_exit_reference_enabled_ || stopped.reason!=Stop::signal || stopped.detail!=0x102 ||
        !spu_group_reference_ || !spu_group_reference_->started || spu_group_reference_->completed ||
        index>=spu_thread_references_.size() || !spu_thread_references_[index] || !active.context || !active.signal_channels ||
-       active.thread_exit_status || active.stop || active.signal_wait || active.mailbox_wait ||
+       active.thread_exit_status || active.stop || active.signal_wait || active.mailbox_wait || active.decrementer_wait ||
        spu_thread_references_[index]->group_id!=spu_group_reference_->id || !valid_spu_user_event_connections() ||
        active.signal_channels->outbound_count()!=1u || active.signal_channels->interrupt_outbound_count()!=0u ||
        active.signal_channels->inbound_count()!=0u || active.signal_channels->fault() ||
@@ -3497,6 +3540,22 @@ Stop Lv2Process::join_completed_spu_group(Ppu& p,Memory& m) noexcept {
 }
 bool Lv2Process::service_spu_group_execution() noexcept {
     if(!spu_group_reference_ || !spu_group_reference_->started)return true;
+    // Before any member executes, all live synchronized contexts observe
+    // the same explicit PPU owner. Preflight every context before updating
+    // its local DEC latch. No per-instruction tick or hidden timer wake.
+    if(spu_group_decrementer_sync_reference_enabled_){
+        const auto owner=main_cpu_?main_cpu_->timebase_reference():nullptr;
+        for(std::size_t i=0;i<running_spu_references_.size();++i)if(const auto& active=running_spu_references_[i];active){
+            const auto& thread=spu_thread_references_[i];if(!thread)return false;
+            const bool sync=thread->option==2;
+            const auto actual_owner=active->signal_channels?active->signal_channels->shared_decrementer_timebase():nullptr;
+            if(sync){const auto d=active->signal_channels?active->signal_channels->decrementer_state():std::nullopt;
+                if(!owner||actual_owner!=owner||!d||d->tick>owner->tick())return false;
+            }else if(actual_owner)return false;
+        }
+        for(auto& active:running_spu_references_)if(active && !active->stop && active->signal_channels && active->signal_channels->shared_decrementer_timebase())
+            if(!active->signal_channels->synchronize_shared_decrementer_timebase())return false;
+    }
     // Explicit deterministic cooperative model, one actual SPU CPU step per
     // PPU instruction opportunity, round-robin among owned initialized slots.
     // Signal-only opt-in blocks without retiring an empty RDCH, allowing the
@@ -3517,6 +3576,11 @@ bool Lv2Process::service_spu_group_execution() noexcept {
             if(!current->signal_channels || (ch!=3&&ch!=4))return false;
             if(current->signal_channels->signal_count(ch-3)!=1u)continue;
         }
+        if(current->decrementer_wait){
+            const auto d=current->signal_channels?current->signal_channels->decrementer_state():std::nullopt;
+            if(!current->signal_channels || !current->signal_channels->shared_decrementer_timebase() || !d || current->decrementer_wait->detail!=0)return false;
+            if(!d->event_count)continue;
+        }
         if(current->mailbox_wait){
             if(!spu_user_event_mailbox_reference_enabled_||!current->signal_channels)return false;
             const auto ch=current->mailbox_wait->detail;
@@ -3533,13 +3597,16 @@ bool Lv2Process::service_spu_group_execution() noexcept {
         if(result.reason==Stop::channel_wait && !result.retired && current->signal_channels && (result.detail==3||result.detail==4)){
             current->signal_wait=result;return true;
         }
+        if(result.reason==Stop::channel_wait&&!result.retired&&result.detail==0&&current->signal_channels&&current->signal_channels->shared_decrementer_timebase()){
+            current->decrementer_wait=result;return true;
+        }
         if(result.reason==Stop::channel_wait&&!result.retired&&spu_user_event_mailbox_reference_enabled_&&current->signal_channels&&
            (result.detail==28||result.detail==29||result.detail==30)){
             current->mailbox_wait=result;return true;
         }
         if(result.reason==Stop::running || (current->signal_channels&&result.reason==Stop::budget&&result.retired==1)){
             if(current->signal_channels&&fetched&&(opcode>>21)==0x00d && (((opcode>>7)&127u)==3||((opcode>>7)&127u)==4))++current->signal_reads;
-            current->signal_wait.reset();current->mailbox_wait.reset();
+            current->signal_wait.reset();current->mailbox_wait.reset();current->decrementer_wait.reset();
             if(spu_user_event_mailbox_reference_enabled_&&current->signal_channels&&fetched&&(opcode>>21)==0x10d&&((opcode>>7)&127u)==30){
                 // The actual guest word is present but no event or ACK may be
                 // fabricated on an invalid/unowned/full route. Preserve both
@@ -3554,7 +3621,7 @@ bool Lv2Process::service_spu_group_execution() noexcept {
         if(result.reason==Stop::signal&&result.detail==0x102&&finish_spu_thread(i,*current,result))return true;
         current->stop=result;return false;
     }
-    // All owned SPUs may be blocked on real empty SNRs. PPU still runnable.
+    // All owned SPUs may be blocked on genuine empty notifications/events. PPU still runnable.
     return found;
 }
 Stop Lv2Process::write_spu_thread_signal(Ppu& p,Memory& m) noexcept {

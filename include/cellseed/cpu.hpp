@@ -259,6 +259,11 @@ public:
     [[nodiscard]] bool unmap_single_mmapper_object(std::uint64_t base) noexcept;
     [[nodiscard]] bool free_unmapped_single_mmapper_object() noexcept;
     [[nodiscard]] bool mmapper_mapped() const noexcept {return mmapper_mapped_;}
+    // Explicit owner-only validated span of the first RW physical mapping.
+    // Does not change generic HLE valid_output/data_prefix permissions.
+    [[nodiscard]] bool owned_first_mmapper_range(std::uint64_t address,std::uint64_t bytes) const noexcept {
+        return bytes && covers_first_mmapper(address,bytes);
+    }
     [[nodiscard]] bool allocate_mmapper_object(std::uint64_t size) noexcept;
     [[nodiscard]] bool allocate_second_mmapper_object(std::uint64_t size) noexcept;
     [[nodiscard]] std::optional<std::uint32_t> map_second_mmapper_object(std::uint64_t reservation_base,std::uint64_t reservation_size) noexcept;

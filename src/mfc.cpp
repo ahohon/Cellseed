@@ -20,6 +20,19 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile prof
     // No class-2 IRQ mask/delivery and no generic MFC enabled by this profile.
     inbound_capacity_=4;outbound_capacity_=1;interrupt_capacity_=1;
 }
+void MfcChannels::initialize_synchronized_decrementer(std::shared_ptr<const TimebaseReference> owner) {
+    if(!owner)throw std::invalid_argument("synchronized decrementer requires explicit timebase owner");
+    const auto now=owner->tick();
+    // Public PS3 reference model: DEC synchronized to complement of TB
+    // low word initially, and counts down one per shared tick thereafter.
+    // The timer is running, event latches start empty. No calibration.
+    decrementer_=DecrementerReferenceState{now,~static_cast<std::uint32_t>(now),true};
+    shared_decrementer_timebase_=owner;
+}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,std::shared_ptr<const TimebaseReference> owner)
+    : MfcChannels(ram,spu,profile) {initialize_synchronized_decrementer(owner);}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,std::shared_ptr<const TimebaseReference> owner)
+    : MfcChannels(ram,spu,profile) {initialize_synchronized_decrementer(owner);}
 MfcChannels::MfcChannels(Memory& ram,Spu& spu,DecrementerReferenceProfile profile)
     : ram_(ram),spu_(spu),decrementer_(DecrementerReferenceState{profile.initial_tick,profile.initial_value,profile.running}) {}
 void MfcChannels::raise_decrementer_event() noexcept {
@@ -27,6 +40,13 @@ void MfcChannels::raise_decrementer_event() noexcept {
     if(d.mask)d.event_count=true;
 }
 bool MfcChannels::host_advance_decrementer_timebase(std::uint64_t tick) noexcept {
+    if(shared_decrementer_timebase_)return false;
+    return advance_decrementer_timebase(tick);
+}
+bool MfcChannels::synchronize_shared_decrementer_timebase() noexcept {
+    return shared_decrementer_timebase_&&advance_decrementer_timebase(shared_decrementer_timebase_->tick());
+}
+bool MfcChannels::advance_decrementer_timebase(std::uint64_t tick) noexcept {
     if(!decrementer_ || tick<decrementer_->tick)return false;
     auto& d=*decrementer_;const auto elapsed=tick-d.tick;
     if(d.running){
@@ -210,7 +230,7 @@ bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
             if(!(d.value&0x80000000u)&&(value&0x80000000u))raise_decrementer_event();
             d.value=value;d.running=true;return true;
         }
-        return fail(MfcFault::wrong_channel,ch,value);
+        if(!shared_decrementer_timebase_)return fail(MfcFault::wrong_channel,ch,value);
     }
     if(signal_only_)return fail(MfcFault::wrong_channel,ch,value);
     switch (ch) {
@@ -239,7 +259,7 @@ bool MfcChannels::read(unsigned ch, std::uint32_t& value) noexcept {
     if(decrementer_){
         if(ch==8){value=decrementer_->value;return true;}
         if(ch==11){value=decrementer_->mask?decrementer_event_:0u;return true;}
-        return fail(MfcFault::wrong_channel,ch);
+        if(!shared_decrementer_timebase_)return fail(MfcFault::wrong_channel,ch);
     }
     if(signal_only_)return fail(MfcFault::wrong_channel,ch);
     if (ch != mfc_rdtagstat) return fail(MfcFault::wrong_channel, ch);
@@ -251,6 +271,8 @@ bool MfcChannels::read(unsigned ch, std::uint32_t& value) noexcept {
 
 Result MfcChannels::run(std::uint64_t budget) {
     fault_.reset();
+    if(shared_decrementer_timebase_&&!synchronize_shared_decrementer_timebase())
+        return {Stop::model_limit,0,spu_.pc,0};
     return spu_.run_with_channels(budget, this);
 }
 } // namespace cellseed

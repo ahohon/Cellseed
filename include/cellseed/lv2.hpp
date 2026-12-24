@@ -234,8 +234,9 @@ struct FlipAppendState {
 // guessed initial defaults. Each optional word is absent until committed.
 struct RsxRasterState {
     std::optional<std::uint32_t> color_mask,mrt_mask,viewport_horizontal,viewport_vertical,clip_min,clip_max,
-        clear_color,depth_test,depth_func,shade_model,front_face;
+        clear_color,depth_test,depth_func,shade_model,front_face,z_min_max_control;
     std::array<std::optional<std::uint32_t>,8> viewport_transform{};
+    std::array<std::optional<std::array<std::uint32_t,2>>,8> viewport_clips{};
     // Logical ordered invalidation events only. No texture cache contents or
     // actual sampling exist in this metadata-only gate.
     std::uint64_t fragment_texture_invalidation_generation=0,vertex_texture_invalidation_generation=0;
@@ -411,6 +412,9 @@ struct RsxStateReject {
     std::uint32_t staged_texture_packets=0,staged_texture_writes=0,staged_complete_textures=0;
     std::uint64_t staged_generic_xrgb_clears=0,staged_generic_xrgb_rgb_pixels=0,staged_generic_xrgb_depth_pixels=0;
     bool staged_generic_xrgb_uncalibrated=false;
+    std::optional<std::uint32_t> staged_z_min_max_control{};
+    std::uint32_t staged_viewport_clip_count=0;
+    std::uint64_t staged_uploaded_vp_instructions=0,staged_uploaded_constant_vectors=0;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -519,6 +523,7 @@ struct Lv2RunningSpuReference {
     std::optional<Result> signal_wait;
     std::uint64_t signal_writes=0,signal_reads=0;
     std::optional<Result> mailbox_wait;
+    std::optional<Result> decrementer_wait;
     std::uint64_t user_events_admitted=0;
     std::optional<std::uint32_t> thread_exit_status; // actual STOP0x102 outbound status
 };
@@ -634,6 +639,7 @@ private:
     [[nodiscard]] Stop create_spu_group(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop destroy_spu_group(Ppu&,Memory&) noexcept;
     bool spu_thread_reference_enabled_=false;
+    bool spu_thread_mapped_output_reference_enabled_=false;
     std::array<std::optional<Lv2DormantSpuThreadReference>,6> spu_thread_references_{};
     [[nodiscard]] Stop initialize_spu_thread(Ppu&,Memory&) noexcept;
     void close_spu_thread_references() noexcept;
@@ -644,6 +650,7 @@ private:
     [[nodiscard]] Stop connect_spu_user_event(std::uint64_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_spu_user_event_connections() const noexcept;
     bool spu_group_start_reference_enabled_=false,spu_group_start_arguments_reference_enabled_=false;
+    bool spu_group_decrementer_sync_reference_enabled_=false;
     std::array<std::optional<Lv2RunningSpuReference>,6> running_spu_references_{};
     std::size_t next_running_spu_=0;
     [[nodiscard]] Stop start_spu_group(Ppu&,Memory&) noexcept;
@@ -705,6 +712,8 @@ private:
     std::optional<RsxIdleBarrierModel> rsx_idle_barrier_model_;
     bool rsx_shade_model_metadata_enabled_=false;
     bool rsx_front_face_metadata_enabled_=false;
+    bool rsx_depth_control_metadata_enabled_=false;
+    bool rsx_viewport_clip_metadata_enabled_=false;
     bool rsx_xrgb_descriptor_metadata_enabled_=false;
     bool rsx_texture_cache_metadata_enabled_=false;
     std::optional<RsxXrgbHeadlessReadback> rsx_xrgb_headless_readback_;
@@ -891,6 +900,10 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_image_reference_enabled_ || !spu_group_reference_enabled_ || spu_thread_reference_enabled_)return false;
         spu_thread_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spu_thread_mapped_output_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || !mmapper_search_map_enabled_ || spu_thread_mapped_output_reference_enabled_)return false;
+        spu_thread_mapped_output_reference_enabled_=true;return true;
+    }
     [[nodiscard]] const auto& spu_thread_references() const noexcept {return spu_thread_references_;}
     [[nodiscard]] bool enable_spu_signal_config_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || spu_signal_config_reference_enabled_)return false;
@@ -915,6 +928,10 @@ public:
     [[nodiscard]] bool enable_spu_signal_wait_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_config_reference_enabled_ || spu_signal_wait_reference_enabled_)return false;
         spu_signal_wait_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_group_decrementer_sync_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_wait_reference_enabled_ || spu_group_decrementer_sync_reference_enabled_)return false;
+        spu_group_decrementer_sync_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_user_event_mailbox_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_signal_wait_reference_enabled_ || !spu_user_event_connection_reference_enabled_ || spu_user_event_mailbox_reference_enabled_)return false;
@@ -1567,6 +1584,19 @@ public:
            rsx_generic_xrgb_clear_model_ || rsx_xrgb_clear_probe_ || rsx_point_bridge_ ||
            headless_flip_ || static1_capture_expected_)return false;
         rsx_generic_xrgb_clear_model_.emplace();return true;
+    }
+    // Explicit near/far clip, Z-clamp and ignore-W boolean metadata.
+    // No homogeneous clipping, depth clamping or draw interpretation.
+    bool enable_rsx_depth_control_metadata() noexcept {
+        if(main_cpu_ || !rsx_raster_state_ || rsx_depth_control_metadata_enabled_ ||
+           rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_depth_control_metadata_enabled_=true;return true;
+    }
+    // Explicit origin-zero viewport clip rectangles, no coverage rules.
+    bool enable_rsx_viewport_clip_metadata() noexcept {
+        if(main_cpu_ || !rsx_raster_state_ || rsx_viewport_clip_metadata_enabled_ ||
+           rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_viewport_clip_metadata_enabled_=true;return true;
     }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;

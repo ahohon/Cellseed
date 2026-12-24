@@ -3031,16 +3031,32 @@ $(BUILD)/rsxtest_mesh_witness: $(RSX_SHADER_DIAGNOSTIC_SRC)/mesh_observer.cpp $(
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 $(BUILD)/rsxtest_vp_models: $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.hpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) $(LDLIBS) -o $@
-$(BUILD)/rsxtest_fp_models: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/fp_prefix.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/round_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_math.hpp | $(BUILD)
+$(BUILD)/rsxtest_fp_models: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/fp_prefix.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/round_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/cc_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/transcendental_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/ieee_underflow.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/texture_math.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_trans_reference: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/trans_driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/transcendental_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/round_math.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_cc_reference: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/cc_driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/cc_math.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_divsq_reference: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/round_math.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_tiny_reference: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/tiny_driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/ieee_underflow.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/transcendental_math.hpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/round_math.hpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/rsxtest_texture_reference: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/texture_driver.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/texture_math.hpp | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 .PHONY: test-public-psl1ght-rsxtest-shader-models
-test-public-psl1ght-rsxtest-shader-models: $(BUILD)/rsxtest_mesh_witness $(BUILD)/rsxtest_vp_models $(BUILD)/rsxtest_fp_models
+test-public-psl1ght-rsxtest-shader-models: $(BUILD)/rsxtest_mesh_witness $(BUILD)/rsxtest_vp_models $(BUILD)/rsxtest_fp_models $(BUILD)/rsxtest_texture_reference $(BUILD)/rsxtest_tiny_reference $(BUILD)/rsxtest_trans_reference $(BUILD)/rsxtest_cc_reference $(BUILD)/rsxtest_divsq_reference
 	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b","ec0ea02770114abbc5e32c2334ae49375116faf7bbfbbc6be39a38e01a9be368"]' "$(RSXTEST_ELF)" "$(RSXTEST_FPO)"
-	mkdir -p "$(BUILD)/rsxtest-shader-witness/mesh" "$(BUILD)/rsxtest-shader-witness/vp" "$(BUILD)/rsxtest-shader-witness/fp"
+	mkdir -p "$(BUILD)/rsxtest-shader-witness/mesh" "$(BUILD)/rsxtest-shader-witness/vp" "$(BUILD)/rsxtest-shader-witness/fp" "$(BUILD)/rsxtest-shader-witness/texture"
 	cd "$(BUILD)/rsxtest-shader-witness/mesh" && "$(abspath $(BUILD)/rsxtest_mesh_witness)" "$(abspath $(RSXTEST_ELF))" --lbzx-replay > actual.log
 	cd "$(BUILD)/rsxtest-shader-witness/mesh" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/extract_fifo.py)" actual.log actual-second-fifo.bin
+	cd "$(BUILD)/rsxtest-shader-witness/mesh" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/extract_texture.py)"
 	cd "$(BUILD)/rsxtest-shader-witness/vp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/oracle.py)" ../mesh/actual-second-fifo.bin ../mesh "$(abspath $(BUILD)/rsxtest_vp_models)"
-	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/oracle.py)" ../mesh/actual-second-fifo.bin "$(abspath $(RSXTEST_FPO))" ../vp/separate-actual-vertex-model.bin "$(abspath $(BUILD)/rsxtest_fp_models)"
+	cd "$(BUILD)/rsxtest-shader-witness/texture" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/texture_oracle.py)" ../mesh/texture-guest.bin ../vp/separate-actual-vertex-model.bin ../mesh/actual-second-fifo.bin "$(abspath $(BUILD)/rsxtest_texture_reference)"
+	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_oracle.py)" "$(abspath $(BUILD)/rsxtest_divsq_reference)"
+	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/trans_oracle.py)" "$(abspath $(BUILD)/rsxtest_trans_reference)"
+	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/cc_oracle.py)" "$(abspath $(BUILD)/rsxtest_cc_reference)"
+	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/tiny_oracle.py)" "$(abspath $(BUILD)/rsxtest_tiny_reference)"
+	cd "$(BUILD)/rsxtest-shader-witness/fp" && $(PYTHON) -B "$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/oracle.py)" ../mesh/actual-second-fifo.bin "$(abspath $(RSXTEST_FPO))" ../vp/separate-actual-vertex-model.bin ../mesh/texture-guest.bin "$(abspath $(BUILD)/rsxtest_fp_models)"
 
 $(BUILD)/generic_xrgb_clear_tests: tests/generic_xrgb_clear_tests.cpp $(OBJ) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
@@ -3065,3 +3081,36 @@ $(BUILD)/tb_reference_tests: tests/optional/tb_reference_tests.cpp $(BUILD)/memo
 test-owned-ppu-timebase-reference: $(BUILD)/tb_reference_tests
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="49d0961305708aba4e2520c17e01e93208d3714e493d00f698e29933a01c0f7e"' "$(TB_REFERENCE_BIN)"
 	$(BUILD)/tb_reference_tests "$(TB_REFERENCE_BIN)"
+
+$(BUILD)/rsxtest_depth_viewport_metadata: tests/optional/rsxtest_depth_viewport_metadata.cpp tests/optional/psl1ght_rsxtest_idle_barrier.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_sputhread_shared_dec: tools/inspect_sputhread_shared_dec.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/shared_dec_owned_tests: tests/optional/shared_dec_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-shared-dec
+test-public-psl1ght-spu-shared-dec: $(BUILD)/inspect_sputhread_shared_dec $(BUILD)/shared_dec_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243","a4ca8b0169cbbfa4013410d417df5948b040133fb1ee7bbe1933e886c0c9ebbf","d6fe09c6e60d829307ca6c2b9ce099672ed66523ad26677085a3c23dd5dd22b6"]' "$(SPUTHREAD_ELF)" "$(SHARED_DEC_SPU_BIN)" "$(SHARED_DEC_PPU_BIN)"
+	$(BUILD)/shared_dec_owned_tests "$(SPUTHREAD_ELF)" "$(SHARED_DEC_SPU_BIN)" "$(SHARED_DEC_PPU_BIN)"
+	$(BUILD)/inspect_sputhread_shared_dec "$(SPUTHREAD_ELF)" --spu-limits-fstat teardown
+	$(BUILD)/inspect_sputhread_shared_dec "$(SPUTHREAD_ELF)" --spu-limits-fstat teardown-sync-zero
+	$(BUILD)/inspect_sputhread_shared_dec "$(SPUTHREAD_ELF)" --spu-limits-fstat teardown-sync-option
+
+.PHONY: test-public-psl1ght-rsxtest-depth-viewport-metadata
+test-public-psl1ght-rsxtest-depth-viewport-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier $(BUILD)/rsxtest_depth_viewport_metadata
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/rsxtest_depth_viewport_metadata "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --depth-control-metadata
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --viewport-clip-metadata
+
+$(BUILD)/inspect_spuparallel: tools/inspect_spuparallel.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spuparallel_mapped_output_tests: tests/optional/spuparallel_mapped_output_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-mapped-output
+test-public-psl1ght-spuparallel-mapped-output: $(BUILD)/inspect_spuparallel $(BUILD)/spuparallel_mapped_output_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spuparallel_mapped_output_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel "$(SPUPARALLEL_ELF)" --spu-limits-fstat join
+	$(BUILD)/inspect_spuparallel "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown

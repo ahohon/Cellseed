@@ -125,12 +125,14 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
     Harness h(b,true,true,true,true,true,255,pad_info);if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());if(vrefp)CHECK(h.p.enable_analytical_vrefp()&&!h.p.uncalibrated_vrefp_used());std::uint64_t retired=0;Lv2Result r{};
     std::array<std::uint32_t,1024> before{};bool saw_put=false,commit=false,saw_poll=false,pre_fmadd=false,pre_fmadds=false;unsigned fmadd_count=0,fmadds_count=0,rsqrt_count=0,mfocrf_count=0,consumer_count=0,cror_count=0;bool pre_cror=false;unsigned pad_init_count=0,pad_info_count=0,vrefp_count=0,import_witnesses=0;bool pre_lbzx=false;unsigned lbzx_count=0;std::array<std::uint32_t,815> second_before{};std::array<std::uint32_t,1024> second_labels{};bool saw_second=false;
     struct MeshSpan {std::uint32_t off,bytes,count;bool indices;const char* path;};
-    constexpr std::array<MeshSpan,4> spans{{
+    constexpr std::array<MeshSpan,6> spans{{
         {0x0ee49300,1058*48,1058,false,"sphere-vertices.bin"},
         {0x0ee46280,6144*2,1058,true,"sphere-indices.bin"},
         {0x0ee39600,1089*48,1089,false,"donut-vertices.bin"},
-        {0x0ee36580,6144*2,1089,true,"donut-indices.bin"}}};
-    std::array<std::vector<std::uint8_t>,4> mesh{};
+        {0x0ee36580,6144*2,1089,true,"donut-indices.bin"},
+        {0x0ee62bf0,65536+32,0,false,"texture-with-guards.bin"},
+        {0x0ee72c70,640+32,0,false,"fragment-with-guards.bin"}}};
+    std::array<std::vector<std::uint8_t>,6> mesh{};
 
     for(unsigned i=0;i<10000000;++i){
         std::uint32_t opcode=0;bool fetch=h.m.fetch32(h.p.pc,opcode);
@@ -146,6 +148,10 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
                 const auto k=(at-0x1030)/4;CHECK(second_before[k]==(std::uint32_t(vals.size())<<18|method));
                 unsigned j=1;for(auto val:vals)CHECK(second_before[k+j++]==val);
             };
+            packet(0x1200,0x1a00,{0x0ee62c00,0x0001a529});packet(0x120c,0x1a10,{0x0000aae4});
+            packet(0x1214,0x1a18,{0x00800080});packet(0x121c,0x1840,{0x00100200});
+            packet(0x1224,0x1a0c,{0x80060000});packet(0x122c,0x1a14,{0x02022000});packet(0x1234,0x1a08,{0x10030303});
+            packet(0x1670,0x08e4,{0x0ee72c81});packet(0x1ad4,0x08e4,{0x0ee72c81});
             packet(0x12c4,0x1740,{0x3032}); packet(0x12cc,0x1680,{0x0ee49300});
             packet(0x12d4,0x1748,{0x3032}); packet(0x12dc,0x1688,{0x0ee49310});
             packet(0x12e4,0x1760,{0x3022}); packet(0x12ec,0x16a0,{0x0ee49320});

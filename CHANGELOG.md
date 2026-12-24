@@ -2,6 +2,13 @@
 
 ## 0.61
 
+### Same-version shared explicit timebase SPU lifecycle and original RSX depth/viewport metadata
+
+- Separate synchronized DEC option2 gate requires actual shared PPU timebase owner, preflight all contexts before any SPU retirement; explicit injected-timebase synchronization, timer/SNR/mailbox composition, strict negative/async flags. Owned two six-SPU groups actual PPU TB stores, RDCH0 block and true underflow consumption/ACK freeze, exact LS3,145,728 bytes, 17/3,204,178 checks. Original option0 gate-off/on genuine process exit0 remains9206/53 SPU174 TTY97; separate synthetic option2 probe marked. No new scheduler wait semantics or hardware timing.
+- Explicit owned raw172 mapped output direct25/317,767, 25,165,824 full mapping bytes exact except admitted BE32. Unmodified original spuparallel strict PPU13,205/56 raw172 refusal, opt-in six real context activation, PPU47,534/141 and TTY597, all six SPU149 next WRCH16 fault. Six snapshots +48 independent poison controls preserve defined arg0/LSA; isolated WRCH16 accepted then ROTQMBYI unsupported before DMA. No undefined argument interpretation beyond observed source, no DMA or completion.
+- Independent depth metadata and all8 viewport clip slots direct185,353/24; authentic combined933,604 assertions: same815 words, stages 31 raster packets/71 writes, VP12 instructions/9 constants/6 vertex regs. Depth-only actual next1264/02c0/04ff0000, combined next14b8/6188/feed0000, all rollback; exact queued VP bytes192 SHA8189b09594995983d40e47f929927d779eec47de91e9c528c948c23110a08659. No clipping/draw execution, second commit or scene.
+- Updated one canonical standalone source-only FP diagnostic to all29 actual emitted ops, including TEX and MAD, using pinned regenerated original guest texture and exact guarded FP backing. 60,625 independent full-state oracle matches, 66 decode guards and short-footprint refusal. Explicit IEEE-tiny separate/fused math all2,147 endpoints; normal-only2,142/2,147; strict0. Final mathematical colors differ on600 vertices/1,092 words; no physical RSX coefficient/FTZ/filter calibration, raster interpolation, original frame or live renderer integration. Separate ideal sampler20,940 direct cases and independent DIVSQ/LG2-EX2/CC/tiny controls retained.
+
 ### Same-version owned SPU argument/decrementer, staged generic RSX clear and optional diagnostics
 
 - Opt-in group argument placement four nonzero u64 preferred doublewords, zero model undefined halves; direct13/7,136,692, two six-context independently owned consumers, 3,145,728 exact LS bytes; default zero-only preserved, original guest exit0 gate-off/on exact.
