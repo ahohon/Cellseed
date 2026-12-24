@@ -3269,3 +3269,145 @@ test-owned-rsxtest-ordered-draw-witness: $(RSX_ORDERED_BUILD)/test $(RSX_ORDERED
 	  PYTHONPATH="$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp)" $(PYTHON) -B "$(abspath $(RSX_ORDERED_SRC)/ordered_oracle.py)" ../rsxtest-shader-witness/vp/$$model-actual-vertex-model.bin ../rsxtest-shader-witness/mesh/sphere-indices.bin ../rsxtest-shader-witness/mesh/donut-indices.bin $$model.probes ../rsxtest-shader-witness/fp ../rsxtest-shader-witness/mesh/texture-guest.bin $$model; \
 	done
 	$(RSX_ORDERED_BUILD)/snapshot_test $(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin $(BUILD)/rsxtest-shader-witness/mesh $(BUILD)/rsxtest-shader-witness/vp/actual-vp.bin $(BUILD)/rsxtest-shader-witness/fp $(BUILD)/rsxtest-shader-witness/mesh/texture-guest.bin
+
+# Explicit opt-in GMP mathematical reference bridge. The default C++ build
+# does not depend on GMP, an external fixture, or these reference sources.
+# Callers supply previously verified source-only reference directories and
+# pinned private read-only open-homebrew witnesses; no ELF or raw is bundled.
+INDEXED_MATH_REFERENCE_DIR ?=
+INDEXED_VP_REFERENCE_DIR ?=
+INDEXED_FP_REFERENCE_DIR ?=
+INDEXED_FIFO_WITNESS ?=
+INDEXED_VERTEX_WITNESS ?=
+INDEXED_INDEX_WITNESS ?=
+INDEXED_FRAGMENT_WITNESS ?=
+INDEXED_TEXTURE_WITNESS ?=
+INDEXED_OFFLINE_OWNER ?=
+INDEXED_OFFLINE_RGB ?=
+INDEXED_OFFLINE_DEPTH ?=
+.PHONY: test-live-indexed-guest
+test-live-indexed-guest: $(OBJ)
+	@test -n "$(INDEXED_MATH_REFERENCE_DIR)" -a -n "$(INDEXED_VP_REFERENCE_DIR)" -a -n "$(INDEXED_FP_REFERENCE_DIR)"
+	@test -n "$(INDEXED_FIFO_WITNESS)" -a -n "$(INDEXED_VERTEX_WITNESS)" -a -n "$(INDEXED_INDEX_WITNESS)" -a -n "$(INDEXED_FRAGMENT_WITNESS)" -a -n "$(INDEXED_TEXTURE_WITNESS)"
+	@test -n "$(INDEXED_OFFLINE_OWNER)" -a -n "$(INDEXED_OFFLINE_RGB)" -a -n "$(INDEXED_OFFLINE_DEPTH)"
+	printf '%s  %s\n' f51aa590c71ff061db5b2c30adef25ece921d5b80d4d9970c6373bab57e9faef "$(INDEXED_OFFLINE_OWNER)" b1cae71708d1a60d6f870ecfaa054869628105974fa054112a94fe00ecbbb8aa "$(INDEXED_OFFLINE_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(INDEXED_OFFLINE_DEPTH)" | sha256sum -c -
+	mkdir -p $(BUILD)/live-indexed-fixtures $(BUILD)/live-indexed-output
+	for mode in valid late-tail missing-toggle; do python3 tools/make_live_indexed_fixture.py "$(BUILD)/live-indexed-fixtures/$$mode.elf" --mode $$mode --fifo "$(INDEXED_FIFO_WITNESS)" --vertices "$(INDEXED_VERTEX_WITNESS)" --indices "$(INDEXED_INDEX_WITNESS)" --fragment "$(INDEXED_FRAGMENT_WITNESS)" --texture "$(INDEXED_TEXTURE_WITNESS)"; done
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(INDEXED_MATH_REFERENCE_DIR)" -I"$(INDEXED_VP_REFERENCE_DIR)" -I"$(INDEXED_FP_REFERENCE_DIR)" tests/live_indexed_guest_tests.cpp "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw.cpp" "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw_snapshot.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_exact.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_rounded.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/live_indexed_guest_tests
+	$(BUILD)/live_indexed_guest_tests $(BUILD)/live-indexed-fixtures $(BUILD)/live-indexed-output "$(INDEXED_OFFLINE_OWNER)" "$(INDEXED_OFFLINE_RGB)" "$(INDEXED_OFFLINE_DEPTH)"
+
+INDEXED_TORUS_VERTICES ?=
+INDEXED_TORUS_INDICES ?=
+INDEXED_SPHERE_FP ?=
+INDEXED_TORUS_FP ?=
+.PHONY: test-live-indexed-multi-guest
+test-live-indexed-multi-guest: $(OBJ)
+	@test -n "$(INDEXED_MATH_REFERENCE_DIR)" -a -n "$(INDEXED_VP_REFERENCE_DIR)" -a -n "$(INDEXED_FP_REFERENCE_DIR)"
+	@test -n "$(INDEXED_FIFO_WITNESS)" -a -n "$(INDEXED_VERTEX_WITNESS)" -a -n "$(INDEXED_INDEX_WITNESS)" -a -n "$(INDEXED_FRAGMENT_WITNESS)" -a -n "$(INDEXED_TEXTURE_WITNESS)"
+	@test -n "$(INDEXED_OFFLINE_OWNER)" -a -n "$(INDEXED_OFFLINE_RGB)" -a -n "$(INDEXED_OFFLINE_DEPTH)" -a -n "$(INDEXED_TORUS_VERTICES)" -a -n "$(INDEXED_TORUS_INDICES)" -a -n "$(INDEXED_SPHERE_FP)" -a -n "$(INDEXED_TORUS_FP)"
+	printf '%s  %s\n' f51aa590c71ff061db5b2c30adef25ece921d5b80d4d9970c6373bab57e9faef "$(INDEXED_OFFLINE_OWNER)" b1cae71708d1a60d6f870ecfaa054869628105974fa054112a94fe00ecbbb8aa "$(INDEXED_OFFLINE_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(INDEXED_OFFLINE_DEPTH)" 1716933593de23c305a04d27399ccf42c75f338add56bca91c7428fcf973d8c2 "$(INDEXED_SPHERE_FP)" 692e051ef3b6b3b4ec3737c56e64fa4946134078f51dfc7d9a16ebe239ece015 "$(INDEXED_TORUS_FP)" | sha256sum -c -
+	mkdir -p $(BUILD)/live-indexed-multi-fixtures $(BUILD)/live-indexed-multi-output
+	for mode in valid late-tail missing-toggle; do python3 tools/make_live_indexed_multi_fixture.py "$(BUILD)/live-indexed-multi-fixtures/$$mode.elf" --mode $$mode --fifo "$(INDEXED_FIFO_WITNESS)" --vertices "$(INDEXED_VERTEX_WITNESS)" --indices "$(INDEXED_INDEX_WITNESS)" --donut-vertices "$(INDEXED_TORUS_VERTICES)" --donut-indices "$(INDEXED_TORUS_INDICES)" --fragment "$(INDEXED_FRAGMENT_WITNESS)" --texture "$(INDEXED_TEXTURE_WITNESS)"; done
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(INDEXED_MATH_REFERENCE_DIR)" -I"$(INDEXED_VP_REFERENCE_DIR)" -I"$(INDEXED_FP_REFERENCE_DIR)" tests/live_indexed_multi_guest_tests.cpp "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw.cpp" "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw_snapshot.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_exact.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_rounded.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/live_indexed_multi_guest_tests
+	$(BUILD)/live_indexed_multi_guest_tests $(BUILD)/live-indexed-multi-fixtures $(BUILD)/live-indexed-multi-output "$(INDEXED_OFFLINE_OWNER)" "$(INDEXED_OFFLINE_RGB)" "$(INDEXED_OFFLINE_DEPTH)" "$(INDEXED_SPHERE_FP)" "$(INDEXED_TORUS_FP)"
+
+INDEXED_FONT_FRAGMENT ?=
+INDEXED_FONT_TEXTURE ?=
+INDEXED_FONT_POSITION ?=
+INDEXED_FONT_UV ?=
+INDEXED_FONT_COLOR ?=
+.PHONY: test-font-metadata
+test-font-metadata: $(OBJ)
+	@test -n "$(INDEXED_FIFO_WITNESS)" -a -n "$(INDEXED_VERTEX_WITNESS)" -a -n "$(INDEXED_INDEX_WITNESS)" -a -n "$(INDEXED_FRAGMENT_WITNESS)" -a -n "$(INDEXED_TEXTURE_WITNESS)" -a -n "$(INDEXED_TORUS_VERTICES)" -a -n "$(INDEXED_TORUS_INDICES)"
+	@test -n "$(INDEXED_FONT_FRAGMENT)" -a -n "$(INDEXED_FONT_TEXTURE)" -a -n "$(INDEXED_FONT_POSITION)" -a -n "$(INDEXED_FONT_UV)" -a -n "$(INDEXED_FONT_COLOR)"
+	mkdir -p $(BUILD)/font-metadata-fixtures
+	for mode in valid bad-blend bad-equation bad-logic bad-depth bad-format bad-pitch bad-fp-control bad-color bad-count alias-vertex two-only; do python3 tools/make_font_metadata_fixture.py "$(BUILD)/font-metadata-fixtures/$$mode.elf" --mode $$mode --fifo "$(INDEXED_FIFO_WITNESS)" --vertices "$(INDEXED_VERTEX_WITNESS)" --indices "$(INDEXED_INDEX_WITNESS)" --donut-vertices "$(INDEXED_TORUS_VERTICES)" --donut-indices "$(INDEXED_TORUS_INDICES)" --fragment "$(INDEXED_FRAGMENT_WITNESS)" --texture "$(INDEXED_TEXTURE_WITNESS)" --font-fragment "$(INDEXED_FONT_FRAGMENT)" --font-texture "$(INDEXED_FONT_TEXTURE)" --font-position "$(INDEXED_FONT_POSITION)" --font-uv "$(INDEXED_FONT_UV)" --font-color "$(INDEXED_FONT_COLOR)"; done
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/font_metadata_tests.cpp $(OBJ) $(LDFLAGS) $(LDLIBS) -o $(BUILD)/font_metadata_tests
+	$(BUILD)/font_metadata_tests $(BUILD)/font-metadata-fixtures
+
+# Bounded DMA return and actual carry/borrow diagnostics; external open ELF only.
+$(BUILD)/spu_dma_put_tests: tests/optional/spu_dma_put_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/cg_bg_reference_tests: tests/optional/cg_bg_reference_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_spuparallel_cg_bg: tools/inspect_spuparallel_cg_bg.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/sfx_experimental_taint_tests: tests/optional/sfx_experimental_taint_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_spuparallel_sfx_experimental: tools/inspect_spuparallel_sfx_experimental.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_response_put_tests: tests/optional/spu_response_put_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_spuparallel_response_put: tools/inspect_spuparallel_response_put.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-dma-put-cgbg test-public-psl1ght-spuparallel-sfx-experimental test-public-psl1ght-spuparallel-response-put
+test-public-psl1ght-spuparallel-dma-put-cgbg: $(BUILD)/inspect_spuparallel_dma_second $(BUILD)/spu_dma_put_tests $(BUILD)/cg_bg_reference_tests $(BUILD)/inspect_spuparallel_cg_bg
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_dma_put_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/cg_bg_reference_tests
+	$(BUILD)/inspect_spuparallel_dma_second "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-second
+	$(BUILD)/inspect_spuparallel_cg_bg "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-put
+
+test-public-psl1ght-spuparallel-sfx-experimental: $(BUILD)/inspect_spuparallel_cg_bg $(BUILD)/sfx_experimental_taint_tests $(BUILD)/inspect_spuparallel_sfx_experimental
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/sfx_experimental_taint_tests
+	$(BUILD)/inspect_spuparallel_cg_bg "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-put
+	$(BUILD)/inspect_spuparallel_sfx_experimental "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-put-sfx-experimental
+
+test-public-psl1ght-spuparallel-response-put: $(BUILD)/spu_response_put_tests $(BUILD)/inspect_spuparallel_sfx_experimental $(BUILD)/inspect_spuparallel_response_put
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_response_put_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_sfx_experimental "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-put-sfx-experimental
+	$(BUILD)/inspect_spuparallel_response_put "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-response-put
+
+# Reuse the canonical, regenerated reference compiler output in the opt-in live bridge.
+.PHONY: test-public-psl1ght-rsxtest-live-indexed-sphere test-public-psl1ght-rsxtest-live-indexed-two
+# Run after test-public-psl1ght-rsxtest-ideal-raster (which regenerates the verified open witness files).
+test-public-psl1ght-rsxtest-live-indexed-sphere: $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
+	$(MAKE) test-live-indexed-guest INDEXED_MATH_REFERENCE_DIR="$(RSX_ORDERED_SRC)" INDEXED_VP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" INDEXED_FP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" CPPFLAGS="$(CPPFLAGS) -I$(RSX_ORDERED_BUILD)" $(RSX_LIVE_WITNESS_ARGS)
+test-public-psl1ght-rsxtest-live-indexed-two: $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
+	$(MAKE) test-live-indexed-multi-guest INDEXED_MATH_REFERENCE_DIR="$(RSX_ORDERED_SRC)" INDEXED_VP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" INDEXED_FP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" CPPFLAGS="$(CPPFLAGS) -I$(RSX_ORDERED_BUILD)" $(RSX_LIVE_WITNESS_ARGS)
+RSX_LIVE_WITNESS_ARGS = INDEXED_FIFO_WITNESS="$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" INDEXED_VERTEX_WITNESS="$(BUILD)/rsxtest-shader-witness/mesh/sphere-vertices.bin" INDEXED_INDEX_WITNESS="$(BUILD)/rsxtest-shader-witness/mesh/sphere-indices.bin" INDEXED_FRAGMENT_WITNESS="$(BUILD)/rsxtest-shader-witness/mesh/fragment-guest.bin" INDEXED_TEXTURE_WITNESS="$(BUILD)/rsxtest-shader-witness/mesh/texture-guest.bin" INDEXED_TORUS_VERTICES="$(BUILD)/rsxtest-shader-witness/mesh/donut-vertices.bin" INDEXED_TORUS_INDICES="$(BUILD)/rsxtest-shader-witness/mesh/donut-indices.bin" INDEXED_SPHERE_FP="$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" INDEXED_TORUS_FP="$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" INDEXED_OFFLINE_OWNER="$(BUILD)/rsxtest-ideal-raster/separate.owner.bin" INDEXED_OFFLINE_RGB="$(BUILD)/rsxtest-ideal-raster/separate-shaded.rgb.bin" INDEXED_OFFLINE_DEPTH="$(BUILD)/rsxtest-ideal-raster/separate.depth.bin"
+
+# Optional independent font and init-reference diagnostics. No external data is bundled.
+RSX_FONT_SRC := $(RSX_SHADER_DIAGNOSTIC_SRC)/font
+RSX_RESET_SRC := $(RSX_SHADER_DIAGNOSTIC_SRC)/reset
+RSX_FONT_BUILD := $(BUILD)/rsxtest-font
+FONT_WITNESS_DIR ?=
+$(RSX_FONT_BUILD)/test: $(RSX_FONT_SRC)/font_draw.cpp $(RSX_FONT_SRC)/font_draw.hpp $(RSX_FONT_SRC)/test.cpp
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(RSX_FONT_SRC)/font_draw.cpp $(RSX_FONT_SRC)/test.cpp -lgmpxx -lgmp -o $@
+.PHONY: test-public-psl1ght-rsxtest-font-metadata test-public-psl1ght-rsxtest-font-model test-public-psl1ght-rsxtest-reset-audit
+# The external font witness comes from the included read-only observer on the unchanged open guest; hash check preflights every blob.
+test-public-psl1ght-rsxtest-font-metadata:
+	@test -n "$(FONT_WITNESS_DIR)"
+	cd "$(FONT_WITNESS_DIR)" && sha256sum -c "$(abspath $(RSX_FONT_SRC)/WITNESS-SHA256.txt)"
+	$(MAKE) test-font-metadata $(RSX_LIVE_WITNESS_ARGS) INDEXED_FONT_FRAGMENT="$(FONT_WITNESS_DIR)/font-fragment-guest.bin" INDEXED_FONT_TEXTURE="$(FONT_WITNESS_DIR)/font-texture-guest.bin" INDEXED_FONT_POSITION="$(FONT_WITNESS_DIR)/font-position-guest.bin" INDEXED_FONT_UV="$(FONT_WITNESS_DIR)/font-uv-guest.bin" INDEXED_FONT_COLOR="$(FONT_WITNESS_DIR)/font-color-guest.bin"
+
+test-public-psl1ght-rsxtest-font-model: $(RSX_FONT_BUILD)/test
+	@test -n "$(FONT_WITNESS_DIR)"
+	cd "$(FONT_WITNESS_DIR)" && sha256sum -c "$(abspath $(RSX_FONT_SRC)/WITNESS-SHA256.txt)"
+	$(RSX_FONT_BUILD)/test "$(FONT_WITNESS_DIR)" $(BUILD)/rsxtest-ideal-raster/separate-shaded.rgb.bin $(BUILD)/rsxtest-ideal-raster/separate.depth.bin $(RSX_FONT_BUILD)/ideal
+	$(PYTHON) -B $(RSX_FONT_SRC)/oracle.py "$(FONT_WITNESS_DIR)" $(BUILD)/rsxtest-ideal-raster/separate-shaded.rgb.bin $(RSX_FONT_BUILD)/ideal
+
+test-public-psl1ght-rsxtest-reset-audit:
+	$(PYTHON) -B $(RSX_RESET_SRC)/audit.py $(BUILD)/rsxtest-first-fifo.bin $(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin
+	$(PYTHON) -B $(RSX_RESET_SRC)/policy_demo.py
+
+.PHONY: test-public-psl1ght-rsxtest-two-indexed-preflight test-public-psl1ght-rsxtest-font-preflight
+test-public-psl1ght-rsxtest-two-indexed-preflight: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --two-indexed-preflight
+test-public-psl1ght-rsxtest-font-preflight: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --font-metadata
+$(RSX_FONT_BUILD)/observer: $(RSX_FONT_SRC)/observer.cpp $(OBJ) | $(BUILD)
+	mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-font-witness
+# Strict witness observer refuses the original second PUT. Run after regenerating the verified FIFO witness.
+test-public-psl1ght-rsxtest-font-witness: $(RSX_FONT_BUILD)/observer
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	mkdir -p $(RSX_FONT_BUILD)/witness
+	cd $(RSX_FONT_BUILD)/witness && ../observer "$(abspath $(RSXTEST_ELF))" --lbzx-replay > actual.log
+	$(PYTHON) -B $(RSX_FONT_SRC)/extract_witness.py $(RSX_FONT_BUILD)/witness $(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin $(RSX_FONT_SRC)/WITNESS-SHA256.txt

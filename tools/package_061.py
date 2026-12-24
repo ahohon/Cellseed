@@ -22,7 +22,7 @@ SOURCE_ROOTS = (
 SOURCE_TOP = (".gitignore", "Makefile", "README.md", "README.ru.md", "CHANGELOG.md")
 SOURCE_SUFFIXES = {".py", ".cpp", ".md", ".hpp", ".hex", ".vcg", ".s", ".fcg", ".c", ".json", ".ld", ".yml", ".yaml", ".frag", ".vert", ".patch", ".h", ".inc", ".comp", ".csv", ".sh"}
 # Retain documented, versioned benchmark text only; other .txt may be logs.
-SOURCE_TEXT = {"docs/perf/gprof-compute.txt", "docs/perf/gprof-memory.txt"}
+SOURCE_TEXT = {"docs/perf/gprof-compute.txt", "docs/perf/gprof-memory.txt", "tests/optional/rsxtest_shader_models/font/WITNESS-SHA256.txt"}
 SOURCE_NAMES = {"Makefile", ".gitignore", "CMakeLists.txt", "LICENSE", "COPYING"}
 EXCLUDE_DIRS = {"__pycache__", ".out", ".git", ".agents", ".codex", ".aws", "fixtures", "qa-logs", "logs", "artifacts", "output", "out", "dist", "tmp", "temp", "node_modules", "__pypackages__"}
 WINDOWS_BUILD_FILES = (

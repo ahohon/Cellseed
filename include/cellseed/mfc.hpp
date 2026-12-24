@@ -51,6 +51,14 @@ struct OwnedMappedDmaGetProfile {};
 struct OwnedMappedDmaTagProfile {};
 // Separate two-epoch synchronous tag1 GET32 then GET16 reference.
 struct OwnedMappedDmaSecondGetProfile {};
+// One exact return PUT16 after the two GET epochs. All destinations are
+// guest-owned mapping spans; the LV2 owner must explicitly authorize the
+// exact latched transaction against its registered control spans.
+struct OwnedMappedDmaReturnPutProfile {};
+// Separate exact four-byte response field after real PUT16; no sync or fence.
+struct OwnedMappedDmaResponsePutProfile {};
+struct MfcMappedTransferSpan {std::uint64_t ea;std::uint32_t lsa,bytes;bool operator==(const MfcMappedTransferSpan&) const=default;};
+struct MfcProtectedGuestSpan {std::uint64_t address,bytes;};
 struct MfcOwnedMappedTagState {
     std::uint32_t mask=0;
     std::optional<std::uint32_t> status;
@@ -103,6 +111,12 @@ class MfcChannels {
     bool owned_mapped_dma_get_=false;
     bool owned_mapped_dma_tag_=false;
     bool owned_mapped_dma_second_get_=false;
+    bool owned_mapped_dma_return_put_=false;
+    bool owned_mapped_dma_response_put_=false;
+    std::array<std::optional<MfcMappedTransferSpan>,2> owned_mapped_read_spans_{};
+    std::optional<MfcMappedTransferSpan> owned_mapped_put_authorization_;
+    [[nodiscard]] std::optional<MfcMappedTransferSpan> owned_mapped_put_candidate() const noexcept;
+    [[nodiscard]] std::optional<MfcMappedTransferSpan> owned_mapped_response_candidate() const noexcept;
     unsigned owned_mapped_tag_reads_=0;
     std::uint32_t owned_mapped_get_completed_=0;
     unsigned signal_config_=0;
@@ -148,6 +162,13 @@ public:
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaTagProfile);
     MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaSecondGetProfile);
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaSecondGetProfile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaReturnPutProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaReturnPutProfile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaResponsePutProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaResponsePutProfile);
+    [[nodiscard]] const auto& owned_mapped_read_spans() const noexcept {return owned_mapped_read_spans_;}
+    [[nodiscard]] bool authorize_owned_mapped_return_put(std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;
+    [[nodiscard]] bool authorize_owned_mapped_response_put(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;
     [[nodiscard]] std::optional<MfcOwnedMappedTagState> owned_mapped_tag_state() const noexcept {
         if(!owned_mapped_dma_tag_)return std::nullopt;
         return MfcOwnedMappedTagState{mask_,status_,owned_mapped_tag_reads_};

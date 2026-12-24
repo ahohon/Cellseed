@@ -325,6 +325,19 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x0c0: // a
                 for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] + gpr[rb][i];
                 break;
+            case 0x0c2: { // cg: carry-out of each independent unsigned word, IBM SPU ISA 1.2 p67
+                Quad out{};
+                for(unsigned i=0;i<4;++i)
+                    out[i]=static_cast<std::uint32_t>((std::uint64_t(gpr[ra][i])+gpr[rb][i])>>32);
+                gpr[rt]=out;
+                break;
+            }
+            case 0x042: { // bg: no-borrow flag of RB minus RA, IBM SPU ISA 1.2 p70
+                Quad out{};
+                for(unsigned i=0;i<4;++i)out[i]=gpr[rb][i]>=gpr[ra][i]?1u:0u;
+                gpr[rt]=out;
+                break;
+            }
             case 0x340: { // addx: RA + RB + old RT low carry bit, word-wise
                 const auto carry=gpr[rt];
                 // ISA v1.2 p66 reserves the other 31 input bits of each
@@ -351,6 +364,9 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                         return {Stop::unsupported,0,cia,w};
                     out[i]=gpr[rb][i]-gpr[ra][i]-(1u-(carry[i]&1u));
                 }
+                // Nonzero reserved input is not a hardware-exact claim. Keep a
+                // sticky observer witness even after future valid instructions.
+                for(const auto word:carry)if(word>1u)sfx_reserved_input_experimental_used_=true;
                 gpr[rt]=out;
                 break;
             }

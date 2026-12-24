@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version actual authored indexed rendering, SPU return DMA, and font metadata
+
+- Optional complete authored one- and two-scope FIFO callback reference: exact 3,608,418 and 4,608,144 checks, 2,048 and 4,096 triangles respectively; second guest exits0 at344469/2, actual two callbacks116954 FP depth passes, 90,056 nonzero RGB pixels, all 6,451,200 RGB/Z24S8 bytes exactly match the independent mathematical reference. Full atomic rollback even after second callback; original unchanged second PUT merely stages both scopes, then font metadata reaches QUADS. No original frame/flip or commercial support.
+- Real owned return PUT16 passes461 direct/1407,603,193,344 bytes. Exact CG/BG132,315 full-state checks; actual strict SFX reserved-input limit retained. Separate opt-in SFX experimental sticky uncertainty tests1,984/7,937; no hardware exact claim. Actual response PUT4 direct506/1894,662,175,744 bytes, PPU68379/198, SPU274, response1 sync0, next raw fenced PUTF4 command22 PC2a4 refuses, no invented wake. Prior original sputhread exit0 remains.
+- Original font metadata direct11,279,593/12, original950,858 assertions at genuine QUADS1ca4/1808/8, both Release and ASan/UBSan exact; full source/backing rollback. Independent optional font model computes 288 genuine sample positions, 87 changed RGB pixels, all relevant guards and depth unchanged, no original full PUT. Reset audit records uncalibrated public reference initialization (including dither enabled), not physical PS3 default or production admission.
+
 ### Same-version actual MFC setup and transactional RSX literal updates
 
 - Explicit bounded MFC completed tag1 ALL status/read and second GET16: authentic six-member original spuparallel PPU68,323/198, member zero SPU218, seven genuine copies, LS result 2/4/6/8, source unchanged, next actual PUT refusal.

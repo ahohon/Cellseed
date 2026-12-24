@@ -44,6 +44,55 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,
     : MfcChannels(ram,spu,profile,OwnedMappedDmaTagProfile{}) { owned_mapped_dma_second_get_=true; }
 MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaSecondGetProfile)
     : MfcChannels(ram,spu,profile,OwnedMappedDmaTagProfile{}) { owned_mapped_dma_second_get_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,OwnedMappedDmaReturnPutProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaSecondGetProfile{}) { owned_mapped_dma_return_put_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaReturnPutProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaSecondGetProfile{}) { owned_mapped_dma_return_put_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,OwnedMappedDmaResponsePutProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaReturnPutProfile{}) { owned_mapped_dma_response_put_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaResponsePutProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaReturnPutProfile{}) { owned_mapped_dma_response_put_=true; }
+std::optional<MfcMappedTransferSpan> MfcChannels::owned_mapped_put_candidate() const noexcept {
+    if(!owned_mapped_dma_return_put_||counters_.gets!=2||counters_.puts||owned_mapped_get_completed_!=2u||owned_mapped_tag_reads_!=2||status_||
+       !owned_mapped_read_spans_[0]||!owned_mapped_read_spans_[1]||!lsa_||!eah_||!eal_||!size_||!tag_||*eah_||*size_!=16||*tag_!=1||(*lsa_|*eal_)&15u||
+       !ram_.owned_first_mmapper_range(*eal_,16)||ram_.second_mmapper_backing_size()||&ram_==&spu_.local||
+       spu_.local.size()!=Spu::local_size||spu_.local.has_sparse_image()||spu_.local.sparse_initial_tls_active()||!spu_.local.covers(*lsa_,16))return std::nullopt;
+    const MfcMappedTransferSpan span{*eal_,*lsa_,16};const auto first=*owned_mapped_read_spans_[0];
+    if(span!=*owned_mapped_read_spans_[1]||(span.ea<first.ea+first.bytes&&first.ea<span.ea+span.bytes))return std::nullopt;
+    return span;
+}
+bool MfcChannels::authorize_owned_mapped_return_put(std::span<const MfcProtectedGuestSpan> protected_spans) noexcept {
+    const auto span=owned_mapped_put_candidate();
+    if(!span||owned_mapped_put_authorization_)return false;
+    for(const auto& guard:protected_spans){
+        if(!guard.bytes||guard.address>UINT64_MAX-guard.bytes||
+           (span->ea<guard.address+guard.bytes&&guard.address<span->ea+span->bytes))return false;
+    }
+    owned_mapped_put_authorization_=span;return true;
+}
+std::optional<MfcMappedTransferSpan> MfcChannels::owned_mapped_response_candidate() const noexcept {
+    if(!owned_mapped_dma_response_put_||counters_.gets!=2||counters_.puts!=1||owned_mapped_get_completed_!=2u||owned_mapped_tag_reads_!=2||status_||
+       !owned_mapped_read_spans_[0]||!owned_mapped_read_spans_[1]||!lsa_||!eah_||!eal_||!size_||!tag_||*eah_||*size_!=4||*tag_!=1||(*lsa_|*eal_)&3u||
+       !ram_.owned_first_mmapper_range(*eal_,4)||ram_.second_mmapper_backing_size()||&ram_==&spu_.local||
+       spu_.local.size()!=Spu::local_size||spu_.local.has_sparse_image()||spu_.local.sparse_initial_tls_active()||!spu_.local.covers(*lsa_,4))return std::nullopt;
+    const auto first=*owned_mapped_read_spans_[0],second=*owned_mapped_read_spans_[1];
+    const MfcMappedTransferSpan span{*eal_,*lsa_,4};
+    // The verified structure's response word is offset16 of its actual
+    // first GET32. Sync at offset12 and all other words remain untouched.
+    if(first.bytes!=32||!ram_.owned_first_mmapper_range(first.ea,first.bytes)||!spu_.local.covers(first.lsa,first.bytes)||
+       span.ea!=first.ea+16||span.lsa!=first.lsa+16||(span.ea<second.ea+second.bytes&&second.ea<span.ea+span.bytes))return std::nullopt;
+    try{if(ram_.read(first.ea+12,4)!=0u||spu_.local.read(span.lsa,4)!=1u)return std::nullopt;}catch(const std::exception&){return std::nullopt;}
+    return span;
+}
+bool MfcChannels::authorize_owned_mapped_response_put(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept {
+    const auto span=owned_mapped_response_candidate();
+    if(!span||owned_mapped_put_authorization_||owned_arg0!=owned_mapped_read_spans_[0]->ea)return false;
+    for(const auto& guard:protected_spans){
+        if(!guard.bytes||guard.address>UINT64_MAX-guard.bytes||
+           (span->ea<guard.address+guard.bytes&&guard.address<span->ea+span->bytes))return false;
+    }
+    owned_mapped_put_authorization_=span;return true;
+}
 void MfcChannels::initialize_synchronized_decrementer(std::shared_ptr<const TimebaseReference> owner) {
     if(!owner)throw std::invalid_argument("synchronized decrementer requires explicit timebase owner");
     const auto now=owner->tick();
@@ -224,6 +273,19 @@ bool MfcChannels::issue(std::uint32_t word) noexcept {
     // (and separately opted-in second 16-byte transfer) from the real first
     // owned mapping into this SPU's flat LS. Do not widen Memory::copy_from.
     // Guest-visible status requires a separate completed-tag gate.
+    if(owned_mapped_dma_return_put_&&word==cmd_put){
+        const auto span=(owned_mapped_dma_response_put_&&counters_.puts==1)?owned_mapped_response_candidate():owned_mapped_put_candidate();
+        if(!span||span!=owned_mapped_put_authorization_)return fail(MfcFault::unsupported_command,mfc_cmd,word);
+        std::array<std::uint8_t,16> staged{};
+        // Both whole spans were validated; stage private LS bytes before
+        // one exact guest memory copy. Generic mapped DMA stays denied.
+        try {
+            for(unsigned k=0;k<span->bytes;++k)staged[k]=std::uint8_t(spu_.local.read(span->lsa+k,1));
+            ram_.copy(span->ea,std::span<const std::uint8_t>(staged).first(span->bytes));
+        }catch(const std::exception&){return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::ram_range);}
+        lsa_.reset();eah_.reset();eal_.reset();size_.reset();tag_.reset();owned_mapped_put_authorization_.reset();
+        owned_mapped_get_completed_=2u;++counters_.puts;return true;
+    }
     if(owned_mapped_dma_get_){
         // Preserve the single-transfer default. The separate second-GET
         // profile admits one more epoch only once its first ALL status was
@@ -247,6 +309,7 @@ bool MfcChannels::issue(std::uint32_t word) noexcept {
             for(unsigned k=0;k<bytes;++k)staged[k]=std::uint8_t(ram_.read(std::uint64_t(*eal_)+k,1));
             spu_.local.copy(*lsa_,std::span<const std::uint8_t>(staged).first(bytes));
         }catch(const std::exception&){return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::local_range);}
+        if(owned_mapped_dma_return_put_)owned_mapped_read_spans_[static_cast<std::size_t>(counters_.gets)]=MfcMappedTransferSpan{*eal_,*lsa_,bytes};
         lsa_.reset();eah_.reset();eal_.reset();size_.reset();tag_.reset();
         owned_mapped_get_completed_=2u; // observed tag 1 completes only after copy
         ++counters_.gets;return true;
@@ -294,7 +357,7 @@ bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
         if(!ram_.owned_first_mmapper_range(Memory::mmapper_map_base,Memory::mmapper_object_bytes))
             return fail(MfcFault::dma_error,ch,value,DmaStatus::ram_range);
         if(status_)return fail(MfcFault::unread_status,ch,value);
-        if(owned_mapped_get_completed_!=2u || owned_mapped_tag_reads_>=counters_.gets)
+        if(owned_mapped_get_completed_!=2u || owned_mapped_tag_reads_>=counters_.gets+counters_.puts)
             return fail(MfcFault::no_status,ch,value);
         if(ch==mfc_wrtagmask){
             if(value!=2u)return fail(MfcFault::unsupported_update,ch,value);
@@ -306,6 +369,9 @@ bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
     if(signal_only_ && !(owned_mapped_dma_setup_&&ch>=mfc_lsa&&ch<=mfc_tag) && !(owned_mapped_dma_get_&&ch==mfc_cmd))return fail(MfcFault::wrong_channel,ch,value);
     if(owned_mapped_dma_setup_ && !ram_.owned_first_mmapper_range(Memory::mmapper_map_base,Memory::mmapper_object_bytes))
         return fail(MfcFault::dma_error,ch,value,DmaStatus::ram_range);
+    // A changed DMA parameter always invalidates an exact pre-issued PUT
+    // authorization; the owner must re-check the real current transaction.
+    if(owned_mapped_dma_return_put_&&ch>=mfc_lsa&&ch<=mfc_tag && (ch!=mfc_tag||value<32))owned_mapped_put_authorization_.reset();
     switch (ch) {
     case mfc_lsa: lsa_ = value; return true;
     case mfc_eah: eah_ = value; return true;
@@ -337,7 +403,7 @@ bool MfcChannels::read(unsigned ch, std::uint32_t& value) noexcept {
     if(owned_mapped_dma_tag_&&ch==mfc_rdtagstat){
         if(!ram_.owned_first_mmapper_range(Memory::mmapper_map_base,Memory::mmapper_object_bytes))
             return fail(MfcFault::dma_error,ch,0,DmaStatus::ram_range);
-        if(!status_ || *status_!=2u || owned_mapped_get_completed_!=2u || owned_mapped_tag_reads_>=counters_.gets)
+        if(!status_ || *status_!=2u || owned_mapped_get_completed_!=2u || owned_mapped_tag_reads_>=counters_.gets+counters_.puts)
             return fail(MfcFault::no_status,ch);
         value=*status_;status_.reset();++owned_mapped_tag_reads_;return true;
     }

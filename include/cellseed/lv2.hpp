@@ -10,6 +10,7 @@
 #include <vector>
 #include "cellseed/ram_output.hpp"
 #include "cellseed/rsx_point_renderer.hpp"
+#include "cellseed/rsx_indexed_renderer.hpp"
 
 namespace cellseed {
 // CELL_LV2 initial r3/r4/r5/r6, above the 112-byte initial frame. Inputs
@@ -290,8 +291,15 @@ struct RsxInlineLiteralModel {
 struct RsxIndexedMetadata {
     static constexpr std::uint32_t max_indices=16384;
     std::optional<std::uint32_t> clip_planes,index_offset,index_dma;
+    std::array<std::optional<std::uint32_t>,6> disable_toggles{}; // cull, blend, alpha, logic, front/back stencil
     std::uint64_t cache_generation=0,packets=0,writes=0;
     std::uint32_t candidate_count=0,candidate_min=0,candidate_max=0,candidate_ranges=0,attribute_mask=0;
+};
+// Strict opt-in metadata only for the final rectilinear font scope.
+struct RsxFontMetadata {
+    std::optional<std::uint32_t> blend_src,blend_dst,blend_equation,blend,logic,depth;
+    std::uint32_t quads=0,vertices=0;
+    std::uint32_t validated_stage=0; // 1 state, 2 program/atlas, 3 VP, 4 attributes
 };
 struct RsxFragmentBinding {
     std::optional<std::uint32_t> address,local_offset,control;
@@ -442,6 +450,7 @@ struct RsxStateReject {
     std::array<RsxInlineLiteralWrite,RsxInlineLiteralModel::max_transfers> staged_inline_literals{};
     std::optional<RsxFragmentBinding> staged_fragment_metadata{};
     std::optional<RsxIndexedMetadata> staged_indexed_metadata{};
+    std::optional<RsxFontMetadata> staged_font_metadata{};
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -541,6 +550,7 @@ struct Lv2DormantSpuThreadReference {
     std::uint32_t signal_config=0; // two signal-notification OR/overwrite bits
     // Owned PPU event queue ID per user event port; zero means disconnected.
     std::array<std::uint32_t,64> user_event_connections{};
+    std::optional<std::uint32_t> mapped_id_output{}; // protected in explicit mapped PUT profile
 };
 struct Lv2RunningSpuReference {
     std::unique_ptr<Spu> context;
@@ -671,6 +681,10 @@ private:
     bool spu_owned_mapped_dma_get_reference_enabled_=false;
     bool spu_owned_mapped_dma_tag_reference_enabled_=false;
     bool spu_owned_mapped_dma_second_get_reference_enabled_=false;
+    bool spu_owned_mapped_dma_return_put_reference_enabled_=false;
+    bool spu_owned_mapped_dma_response_put_reference_enabled_=false;
+    bool spu_sfx_reserved_input_experimental_enabled_=false;
+    bool spu_sfx_reserved_input_experimental_used_=false;
     std::array<std::optional<Lv2DormantSpuThreadReference>,6> spu_thread_references_{};
     [[nodiscard]] Stop initialize_spu_thread(Ppu&,Memory&) noexcept;
     void close_spu_thread_references() noexcept;
@@ -734,6 +748,10 @@ private:
     std::optional<RsxInlineLiteralModel> rsx_inline_literal_model_;
     bool rsx_fragment_bind64_metadata_enabled_=false;
     std::optional<RsxIndexedMetadata> rsx_indexed_metadata_;
+    RsxIndexedRenderer rsx_indexed_renderer_=nullptr;
+    unsigned rsx_indexed_draw_limit_=1;
+    bool rsx_font_metadata_enabled_=false;
+    std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
     std::optional<RsxClearState> rsx_clear_state_;
@@ -978,6 +996,20 @@ public:
     [[nodiscard]] bool enable_spu_owned_mapped_dma_second_get_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_tag_reference_enabled_ || spu_owned_mapped_dma_second_get_reference_enabled_)return false;
         spu_owned_mapped_dma_second_get_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_owned_mapped_dma_return_put_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_second_get_reference_enabled_ || spu_owned_mapped_dma_return_put_reference_enabled_)return false;
+        spu_owned_mapped_dma_return_put_reference_enabled_=true;return true;
+    }
+    // Explicit, uncalibrated compatibility experiment; default remains strict.
+    [[nodiscard]] bool enable_spu_sfx_reserved_input_experimental() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_return_put_reference_enabled_ || spu_sfx_reserved_input_experimental_enabled_)return false;
+        spu_sfx_reserved_input_experimental_enabled_=true;return true;
+    }
+    [[nodiscard]] bool spu_sfx_reserved_input_experimental_used() const noexcept {return spu_sfx_reserved_input_experimental_used_;}
+    [[nodiscard]] bool enable_spu_owned_mapped_dma_response_put_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_sfx_reserved_input_experimental_enabled_ || spu_owned_mapped_dma_response_put_reference_enabled_)return false;
+        spu_owned_mapped_dma_response_put_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_group_decrementer_sync_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_wait_reference_enabled_ || spu_group_decrementer_sync_reference_enabled_)return false;
@@ -1669,6 +1701,14 @@ public:
            rsx_indexed_metadata_ || rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_)return false;
         rsx_indexed_metadata_.emplace();return true;
     }
+    bool enable_rsx_font_metadata() noexcept {
+        if(main_cpu_ || rsx_font_metadata_enabled_ || !rsx_indexed_renderer_ || rsx_indexed_draw_limit_!=2)return false;
+        rsx_font_metadata_enabled_=true;return true;
+    }
+    bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
+        if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
+        rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;
+    }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;
         rsx_xrgb_backend_label_model_.emplace(RsxXrgbBackendLabelModel{owned_index,{}});return true;
@@ -1819,6 +1859,7 @@ public:
     [[nodiscard]] const auto& rsx_idle_barrier_model() const noexcept {return rsx_idle_barrier_model_;}
     [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
     [[nodiscard]] const auto& rsx_indexed_metadata() const noexcept {return rsx_indexed_metadata_;}
+    [[nodiscard]] const auto& rsx_indexed_bridge_stats() const noexcept {return rsx_indexed_bridge_stats_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}

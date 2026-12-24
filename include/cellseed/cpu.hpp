@@ -393,6 +393,7 @@ class Spu {
     SpuFesdNanProfile fesd_nan_profile_=SpuFesdNanProfile::strict;
     SpuAddxCarryProfile addx_carry_profile_=SpuAddxCarryProfile::strict_reserved;
     SpuSfxCarryProfile sfx_carry_profile_=SpuSfxCarryProfile::strict_reserved;
+    bool sfx_reserved_input_experimental_used_=false;
     friend class MfcChannels;
     [[nodiscard]] Result step_with_channels(MfcChannels* channels);
     [[nodiscard]] Result run_with_channels(std::uint64_t budget, MfcChannels* channels);
@@ -405,6 +406,7 @@ public:
     static constexpr std::uint32_t local_size = 256 * 1024;
     using Quad = std::array<std::uint32_t, 4>; // lane 0 is preferred word
     [[nodiscard]] const Quad& floating_status() const noexcept { return fpscr_; }
+    [[nodiscard]] bool sfx_reserved_input_experimental_used() const noexcept {return sfx_reserved_input_experimental_used_;}
     Memory local{local_size};
     std::array<Quad, 128> gpr{};
     std::uint32_t pc = 0;
