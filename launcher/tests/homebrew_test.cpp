@@ -2,6 +2,8 @@
 #include <cassert>
 #include <vector>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -27,18 +29,24 @@ std::vector<std::wstring> split(const std::wstring& cmd){
 #endif
 }
 }
-int main(){using namespace homebrew;
+int main(int argc,char** argv){using namespace homebrew;
+ if(argc!=1&&argc!=2)return 2;
  const std::wstring exe=LR"(C:\Моё меню\cellseed.exe)";
- static_assert(routes.size()==4);
+ static_assert(routes.size()==8);
  static_assert(default_route_index==0);
  static_assert(route_at(default_route_index)->profile==Profile::ppu);
- static_assert(route_at(-1)==nullptr && route_at(4)==nullptr);
+ static_assert(route_at(-1)==nullptr && route_at(8)==nullptr);
  static_assert(route_at(0)->budget==100000 && route_at(1)->budget==100000);
  static_assert(route_at(2)->profile==Profile::cell_ramfs && route_at(2)->budget==50000000);
  static_assert(route_at(3)->profile==Profile::cell_ramfs_150m && route_at(3)->budget==150000000);
  static_assert(route_at(0)->timeout_ms==30000 && route_at(1)->timeout_ms==30000 && route_at(2)->timeout_ms==30000);
  static_assert(route_at(3)->timeout_ms==120000);
  static_assert(std::wstring_view(route_at(3)->label)==L"CELL_LV2 · RAMFS 150M");
+ static_assert(!route_at(0)->image_only&&!route_at(1)->image_only&&!route_at(2)->image_only&&!route_at(3)->image_only);
+ static_assert(std::wstring_view(route_at(4)->flag)==L"--elf-preflight-cell");
+ static_assert(std::wstring_view(route_at(5)->flag)==L"--elf-preflight-cell-sparse");
+ static_assert(std::wstring_view(route_at(6)->flag)==L"--elf-preflight-cell-legacy-param");
+ static_assert(std::wstring_view(route_at(7)->flag)==L"--elf-preflight-cell-sparse-psl1ght-param");
  for(std::size_t i=0;i<routes.size();++i)assert(route_at(static_cast<std::ptrdiff_t>(i))==route(routes[i].profile));
  const auto make_header=[](Profile prof){Header h{};h[0]=0x7f;h[1]='E';h[2]='L';h[3]='F';h[4]=2;h[5]=2;h[6]=1;h[17]=2;h[19]=21;h[23]=1;h[53]=64;
      if(prof!=Profile::ppu)h[7]=0x66;
@@ -57,6 +65,13 @@ int main(){using namespace homebrew;
     check(Profile::cell_thread,L"--lv2-cell-thread",L"100000");
     check(Profile::cell_ramfs,L"--lv2-cell-page-ramfs-summary",L"50000000");
     check(Profile::cell_ramfs_150m,L"--lv2-cell-page-ramfs-summary",L"150000000");
+    for(std::size_t i=4;i<routes.size();++i){
+        const auto& r=routes[i];const auto h=make_header(r.profile);
+        tested(r.image_only&&r.budget==0&&r.timeout_ms==normal_timeout_ms);
+        tested((split(command(exe,r.profile,file,h,h.size(),264))==std::vector<std::wstring>{exe,r.flag,file}));
+        tested(command(exe,r.profile,file,h,4,264).empty());
+        tested(route_scope(r)==L"только образ · гость не запускается");
+    }
     tested(command(exe,static_cast<Profile>(99),file,make_header(Profile::ppu),64,264).empty());
  }
  for(auto str:{L"",L"hi",L"a b",L"a \\",L"a\\\\",L"a\\\"b",L"\"x",L"\\\\"})
@@ -112,5 +127,32 @@ int main(){using namespace homebrew;
     auto wrong_abi=r.profile==Profile::ppu?cell:ppu;
     tested(command(exe,r.profile,valid_file,wrong_abi,64,264).empty());
  }
- std::cout<<"four fixed ELF routes, default/selection, budget/timeout, Unicode/space/quoted argument round trips; "<<format_checks<<" format/path/command checks OK; unsupported input never yields a launch command\n";
+ // Optional public fixture directory. Run the core's pinned matrix script
+ // for SHA verification and whole-image validation as documented separately.
+ if(argc==2){
+    const auto dir=std::filesystem::path(argv[1]);
+    struct Sample {const char* name;Profile profile;};
+    const std::array<Sample,8> ppu_samples{{
+        {"sys_event_flag.ppu.elf",Profile::validate_cell},{"sys_semaphore.ppu.elf",Profile::validate_cell},
+        {"static1.elf",Profile::validate_legacy},{"rsxtimestamp.elf",Profile::validate_sparse},
+        {"rsxtest.elf",Profile::validate_psl1ght},{"sputhread.elf",Profile::validate_sparse},
+        {"spuparallel.elf",Profile::validate_sparse},{"spurs.elf",Profile::validate_psl1ght}
+    }};
+    for(const auto& sample:ppu_samples){
+        const auto path=dir/sample.name;std::ifstream input(path,std::ios::binary);
+        Header h{};assert(input.read(reinterpret_cast<char*>(h.data()),h.size()));
+        const auto bytes=std::filesystem::file_size(path);const auto* r=route(sample.profile);
+        tested(r&&r->image_only);tested(!validate(h,h.size(),bytes,sample.profile));
+        tested((split(command(exe,sample.profile,valid_file,h,h.size(),bytes))==std::vector<std::wstring>{exe,r->flag,valid_file}));
+        std::cout<<sample.name<<": explicit image-only argv OK\n";
+    }
+    for(const auto* name:{"spu_alu.spu.elf","spu_fpu.spu.elf","spuparallel-spu.elf"}){
+        const auto path=dir/name;std::ifstream input(path,std::ios::binary);
+        Header h{};assert(input.read(reinterpret_cast<char*>(h.data()),h.size()));
+        const auto bytes=std::filesystem::file_size(path);
+        for(const auto& r:routes)tested(command(exe,r.profile,valid_file,h,h.size(),bytes).empty());
+        std::cout<<name<<": all eight PPC64 menu routes reject\n";
+    }
+ }
+ std::cout<<"four fixed ELF routes and four explicit image-only routes, default/selection, budget/timeout, Unicode/space/quoted argument round trips; "<<format_checks<<" format/path/command checks OK; unsupported input never yields a launch command\n";
 }

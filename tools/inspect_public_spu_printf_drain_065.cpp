@@ -12,14 +12,24 @@
 #include <source_location>
 #include <vector>
 using namespace cellseed;
+#ifdef CELLSEED_FPU_FREST_BOUNDARY
+static constexpr unsigned call_cap=72000, cumulative_cap=4194304;
+static constexpr auto sink_profile=SpuPrintfSinkProfile::drainable_256k_4m;
+#else
+static constexpr unsigned call_cap=18000, cumulative_cap=1048576;
+static constexpr auto sink_profile=SpuPrintfSinkProfile::drainable_256k_1m;
+#endif
 int main(int argc,char** argv)try{
     if(argc!=4)throw std::runtime_error("expected alu/fpu, pinned ELF and maximum call count");
     unsigned requested=0;const std::string_view limit=argv[3];
     const auto parsed=std::from_chars(limit.data(),limit.data()+limit.size(),requested);
-    if(parsed.ec!=std::errc{}||parsed.ptr!=limit.data()+limit.size()||requested<1||requested>18000)
-        throw std::runtime_error("call count outside 1..18000");
+    if(parsed.ec!=std::errc{}||parsed.ptr!=limit.data()+limit.size()||requested<1||requested>call_cap)
+        throw std::runtime_error("call count outside 1.."+std::to_string(call_cap));
     const bool alu=std::string_view(argv[1])=="alu";
     if(!alu&&std::string_view(argv[1])!="fpu")throw std::runtime_error("bad mode");
+#ifdef CELLSEED_FPU_FREST_BOUNDARY
+    if(alu)throw std::runtime_error("FPU mode required");
+#endif
     const unsigned size=alu?122932:30260,entry=alu?0xd0:0xf0,pc=alu?0x16d84:0x41c4,
         prefix=alu?184:275,arg=alu?0x3ccb0:0x3f470;
     auto require=[](bool pass,std::source_location loc=std::source_location::current()){if(!pass)throw std::runtime_error("pinned full-state oracle mismatch at line "+std::to_string(loc.line()));};
@@ -39,8 +49,8 @@ int main(int argc,char** argv)try{
     }
     Memory ram(64);
     MfcChannels channels(ram,spu,InboundMailboxProfile{4},OutboundMailboxProfile{1},InterruptMailboxProfile{1});
-    SpuPrintfEventHost host(spu,channels,{7,9,1},SpuPrintfSinkProfile::drainable_256k_1m);
-    require(host.attached()&&host.sink_capacity()==262144&&host.cumulative_capacity()==1048576);
+    SpuPrintfEventHost host(spu,channels,{7,9,1},sink_profile);
+    require(host.attached()&&host.sink_capacity()==262144&&host.cumulative_capacity()==cumulative_cap);
     spu.pc=entry;
     auto run=channels.run(prefix);
     require(run.reason==Stop::budget&&run.retired==prefix&&spu.pc==pc&&channels.host_peek_outbound()==arg);

@@ -51,3 +51,23 @@ word can change. Untouched original gate-off/on independently still
 refuses `spursInitializeWithAttribute` at 14,218 PPU / 61 imports, all
 4,640 instance/attribute and guard bytes unchanged. No SPURS initialization,
 semaphore wait/wake semantics, game launch or speed is claimed.
+
+## Optional immediate count operations
+
+The separate pre-entry `enable_sparse_owned_semaphore_count_ops()` requires
+`enable_sparse_owned_semaphores()` and cannot be selected after TLS setup.
+Raw 93 (trywait) and 94 (post) implement only the no-waiter count transition
+from the pinned ABI/reference above. Acquiring one succeeds only when the
+count is positive; zero returns `CELL_EBUSY`. Posting uses a signed 32-bit
+count, rejects nonpositive counts with `CELL_EINVAL`, and refuses a sum above
+maximum with `CELL_EBUSY`. A stale ID returns `CELL_ESRCH`; a non-32-bit ID
+remains a model-limit refusal. Count and bound are checked before mutation;
+subtraction of nonnegative existing count from maximum prevents signed
+arithmetic overflow. All previous byte/range/CPU ownership checks remain.
+Raw 92 (blocking wait), waiters, wakeup, IPC and cross-process scheduling
+are still unsupported. The preceding metadata-only scope remains available
+when the new gate is disabled. A controlled syscall test performs independent
+try/acquire/release cycles on 17 actual private objects, maximum-count and
+error boundary controls, with all unrelated state and mapped/stack bytes
+unchanged. A separate original guest run with the new gate again refuses its
+unchanged instance import; no original SPURS initialization or game claim.

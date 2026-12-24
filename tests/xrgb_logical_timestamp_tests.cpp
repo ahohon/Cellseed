@@ -13,8 +13,9 @@ std::string mode;
 constexpr std::uint64_t reports=0x60300000,control=0x60100040;
 void examine(const std::filesystem::path& path,std::string_view kind,bool enable=true){
     mode=std::string(kind)+(enable?"":" predecessor");
-    const auto test_kind=kind=="uncommitted"||kind=="bad-index"?kind:"valid";
-    const bool success=enable&&kind=="valid";
+    const auto test_kind=kind=="uncommitted"||kind=="bad-index"||kind=="repeat-reversed"?kind:"valid";
+    const bool success=enable&&(kind=="valid"||kind=="repeat-reversed");
+    const bool repeated=kind=="repeat-reversed";
     std::ifstream in(path/(std::string(test_kind)+".elf"),std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
     Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e);
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[12]=0x100000;
@@ -37,9 +38,11 @@ void examine(const std::filesystem::path& path,std::string_view kind,bool enable
             CHECK(m.read(reports+0x1400,8)==a&&m.read(reports+0x1410,8)==z&&m.read(reports+0x1408,8)==pad&&proc.clock_us()==clock);
             CHECK(m.read(control,4)==controls[0]&&m.read(control+4,4)==controls[1]&&m.read(control+8,4)==controls[2]);
             if(success){
-                expected[3]=calls==1?1u:3u;
+                const unsigned index=repeated?(calls%2?1u:0u):calls-1;
+                CHECK(before[3]==index);
+                expected[3]=index?3u:1u;
                 CHECK(r.cpu.reason==Stop::budget&&p.gpr==expected&&proc.rsx_xrgb_logical_timestamp_reads()->logical_timing_only);
-                CHECK(proc.rsx_xrgb_logical_timestamp_reads()->counts[calls-1]==1);
+                CHECK(proc.rsx_xrgb_logical_timestamp_reads()->counts[index]==(repeated?(calls+1)/2u:1u));
             }else{
                 CHECK(r.cpu.reason==(enable?Stop::model_limit:Stop::unhandled_import)&&p.gpr==expected);
                 if(enable)CHECK(!proc.rsx_xrgb_logical_timestamp_reads()->counts[0]&&!proc.rsx_xrgb_logical_timestamp_reads()->counts[1]);
@@ -55,12 +58,13 @@ void examine(const std::filesystem::path& path,std::string_view kind,bool enable
         }
         if(r.cpu.reason!=Stop::budget)break;
     }
-    CHECK(seeded&&calls==(success?2u:1u));
-    if(success)CHECK(r.cpu.reason==Stop::guest_exit&&r.exit_status==0&&proc.flip_waiting()->completed_queries==1&&!proc.flip_waiting()->done);
+    CHECK(seeded&&calls==(success?(repeated?4u:2u):1u));
+    if(success){CHECK(r.cpu.reason==Stop::guest_exit&&r.exit_status==0&&proc.flip_waiting()->completed_queries==1&&!proc.flip_waiting()->done);
+        CHECK(proc.rsx_xrgb_logical_timestamp_reads()->counts[0]==(repeated?2u:1u)&&proc.rsx_xrgb_logical_timestamp_reads()->counts[1]==(repeated?2u:1u));}
 }
 int main(int argc,char** argv){
     CHECK(argc==2);const std::filesystem::path dir(argv[1]);
-    for(std::string_view kind:{"valid","uncommitted","bad-index","out-of-bounds","high-index","stale-report","stale-padding"})examine(dir,kind);
+    for(std::string_view kind:{"valid","uncommitted","bad-index","out-of-bounds","high-index","stale-report","stale-padding","repeat-reversed"})examine(dir,kind);
     examine(dir,"valid",false);
-    std::cout<<"Explicit logical report timestamp getter checks="<<checks<<" cases=8; committed BE64 read only, model ordinals not physical nanos\n";
+    std::cout<<"Explicit logical report timestamp getter checks="<<checks<<" cases=9; committed BE64 read only, model ordinals not physical nanos\n";
 }

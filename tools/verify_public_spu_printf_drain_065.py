@@ -14,10 +14,10 @@ STOPS={
 }
 EXPECTED_GAPS={'alu':[], 'fpu':[8271,8740,9209,9678,12038,12507,14534]}
 
-def main():
+def main(*, capacity=1048576, call_limit=18000, stops=STOPS, expected_gaps=EXPECTED_GAPS, modes=PIN, final_note="ALU historical prefix is explicit caller limit after SFH, FPU genuine cumulative cap"):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('observer',type=Path)
-    parser.add_argument('mode',choices=PIN);parser.add_argument('elf',type=Path);parser.add_argument('reference',type=Path);parser.add_argument('historical_reference',type=Path)
+    parser.add_argument('mode',choices=modes);parser.add_argument('elf',type=Path);parser.add_argument('reference',type=Path);parser.add_argument('historical_reference',type=Path)
     args=parser.parse_args()
     size,elf_sha,ref_sha,first_count,first_pc=PIN[args.mode]
     original,reference,historical=args.elf.read_bytes(),args.reference.read_bytes(),args.historical_reference.read_bytes()
@@ -35,7 +35,7 @@ def main():
     first=lines[0]
     meta=f'completed=1 retired={first_count} bytes={len(first)} drained=0 chunks=0 tail_bytes={len(first)} special=0 signaling=0 negative_quiet=0 negative_canonical=0 negative_signaling=0 addx=0 reserved_addx=0 pc=0x{first_pc} boundary=call-limit blocked_opcode=0x0 blocker_input={ZERO} blocker_rhs={ZERO} blocker_dest={ZERO}'
     if run(1).stdout!=f'{meta} output_hex={first.hex()}\n':raise ValueError('first call changed')
-    actual=run(10143 if args.mode=="alu" else 18000).stdout.splitlines()
+    actual=run(10143 if args.mode=="alu" else call_limit).stdout.splitlines()
     if not actual:raise ValueError('no output')
     offset=0;aggregate=bytearray();record_count=0;missing=[];verified_bytes=0
     def compare_records(data, start):
@@ -78,7 +78,7 @@ def main():
     tail=bytes.fromhex(tail_hex);end=offset+len(tail)
     if fields['drained']!=str(offset) or fields['chunks']!=str(len(actual)-1) or fields['tail_bytes']!=str(len(tail)) or fields['bytes']!=str(end):
         raise ValueError('cumulative counters disagree with actual stream')
-    if len(tail)>=131072 or end>1048576 or (tail and tail[-1:]!=b'\n'):
+    if len(tail)>=131072 or end>capacity or (tail and tail[-1:]!=b'\n'):
         raise ValueError('actual retained tail or hard cumulative cap mismatch')
     previous_missing=len(missing)
     record_count+=compare_records(tail,record_count)
@@ -87,9 +87,9 @@ def main():
         raise ValueError('actual retained tail byte comparison differs')
     aggregate.extend(tail)
     completed=int(fields['completed'])
-    if len(aggregate)!=end or record_count!=completed or missing!=EXPECTED_GAPS[args.mode]:
+    if len(aggregate)!=end or record_count!=completed or missing!=expected_gaps[args.mode]:
         raise ValueError('actual stream record accounting or reference-gap status differs')
-    if args.mode not in STOPS or meta!=STOPS[args.mode]:
+    if args.mode not in stops or meta!=stops[args.mode]:
         raise ValueError(f'natural metadata mismatch: {meta}')
     # Negative control changes one concrete first record, checked by the
     # same independent comparison; restore counters after expected refusal.
@@ -104,14 +104,14 @@ def main():
     contiguous=b''.join(lines[:first_missing-1])
     if aggregate[:len(contiguous)]!=contiguous or aggregate[:len(contiguous)]!=b''.join(old_lines[:first_missing-1]):
         raise ValueError('contiguous exact prefix differs')
-    for invalid in ('0','18001','-1','1x','99999999999',''):
+    for invalid in ('0',str(call_limit+1),'-1','1x','99999999999',''):
         bad=run(invalid,1)
-        if bad.stdout or bad.stderr.strip()!='call count outside 1..18000':raise ValueError('invalid bound accepted')
+        if bad.stdout or bad.stderr.strip()!=f'call count outside 1..{call_limit}':raise ValueError('invalid bound accepted')
     print(f'tail={len(tail)} bytes SHA256={hashlib.sha256(tail).hexdigest()} {tail_status}')
     print(f'{meta}; actual aggregate SHA256={hashlib.sha256(aggregate).hexdigest()}; no guest exit')
     if missing:
         print(f'exact contiguous prefix {first_missing-1} records/{len(contiguous)} bytes; all {completed-len(missing)} concrete records/{verified_bytes} bytes exact, {len(missing)} missing records not verified: {missing}')
     else:
         print(f'exact all {completed} records/{end} bytes against both references')
-    print('one-call unchanged; invalid bounds and negative oracle rejected; sources unchanged; ALU historical prefix is explicit caller limit after SFH, FPU genuine cumulative cap; bounded explicit drains only')
+    print(f'one-call unchanged; invalid bounds and negative oracle rejected; sources unchanged; {final_note}; bounded explicit drains only')
 if __name__=='__main__':main()

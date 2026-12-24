@@ -21,3 +21,20 @@ The public [initializer and helpers](https://github.com/RPCS3/rpcs3/blob/master/
 3. Implement actual per-member SPU threads, context/MFC channels, normal scheduling, wake/block/join semantics and guest-owned event routing. Ensure SPU image entry is lawful, implemented and verifiable; no proprietary SPURS kernel blob or invented kernel success. Prioritize a small independent open sample over a full SPURS fake.
 4. Extend PPU lifecycle/synchronization/event support to coexist in this sparse main process. The existing bounded PPU thread pair and semaphore arrays are isolated models; priority reference profile denies thread-pair setup. Need 17 genuine semaphores, mutex and condition variable with real wait/signal semantics, local PPU event queue capacity42, port connect/disconnect and SPU group event attachment, handler/event-helper execution and exception routing. All new objects must be cleaned up on errors.
 5. Only after each subsystem is independently proven, implement transactional first-generation instance initialization, corresponding handler/system service semantics, exit-if-no-work wake, finalize and rollback. Test actual original guest's `spursGetNumSpuThread`/`spursGetSpuThreadId`/`spursGetInfo` against genuine live entities, not synthetic thread IDs. Do not claim game launch from this fixture.
+
+## Combined prerequisite regression
+
+`make test-public-psl1ght-spurs-combined-prerequisites SPURS_ELF=/path/to/original.elf`
+selects the exact pinned original and verifies byte-identical observer output with
+and without the combined opt-in image/group/thread, event queue/port/receive,
+semaphore, lightweight condition, SPU start, signal, bounded DMA GET/tag/PUT,
+mailbox/exit and join prerequisites. It verifies the PPU thread-pair setup
+continues to refuse coexistence with these sparse profiles. Before and after the
+same real instance import it additionally verifies empty image, group, dormant
+and running SPU, event queues/ports, semaphore and condition registries. No
+service is invoked speculatively; these are dormant gates, not an SPURS kernel.
+The original still reaches 14,218 PPU instructions, 61 imports, 206 TTY bytes,
+and unhandled `aa6269a8`; all 4,640 object/attribute/guard bytes remain exact.
+A multi-PPU worker lifecycle compatible with the sparse main process, real
+SPURS kernel and reservation semantics are still required. There is no
+production admission change or instance initialization claim.

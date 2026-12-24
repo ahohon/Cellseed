@@ -868,6 +868,8 @@ private:
     bool rsx_indexed_wait_acquire_prefix_enabled_=false;
     bool rsx_indexed_second_draw_enabled_=false;
     std::optional<RsxIndexedBackendLabelWitness> rsx_indexed_second_draw_;
+    bool gcm_indexed_second_flip_enqueue_enabled_=false;
+    bool rsx_indexed_second_flip_submission_enabled_=false;
 
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
@@ -1030,6 +1032,7 @@ private:
     // Single-main sparse ownership only; never shares a scheduler or waiters
     // with the independent thread-pair semaphore profile.
     bool sparse_owned_semaphore_enabled_=false;
+    bool sparse_owned_semaphore_count_ops_enabled_=false;
     std::array<SemaphoreState,32> sparse_owned_semaphores_{};
     std::size_t sparse_owned_semaphore_count_=0;
     std::uint32_t sparse_owned_semaphore_generation_=0;
@@ -1482,6 +1485,11 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !tls_ || !mmapper_search_map_enabled_ || sparse_owned_semaphore_enabled_)return false;
         sparse_owned_semaphore_enabled_=true;return true;
     }
+    // Separate immediate count operations; the single-main profile never creates waiters.
+    [[nodiscard]] bool enable_sparse_owned_semaphore_count_ops() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !sparse_owned_semaphore_enabled_ || sparse_owned_semaphore_count_ops_enabled_)return false;
+        sparse_owned_semaphore_count_ops_enabled_=true;return true;
+    }
     [[nodiscard]] std::span<const SemaphoreState> semaphores() const noexcept {
         if(!thread_pair_)return {sparse_owned_semaphores_.data(),sparse_owned_semaphore_count_};
         return {thread_pair_->semaphores.data(),thread_pair_->semaphore_count};
@@ -1926,6 +1934,16 @@ public:
         rsx_indexed_second_draw_enabled_=true;return true;
     }
     [[nodiscard]] const auto& rsx_indexed_second_draw() const noexcept {return rsx_indexed_second_draw_;}
+    // Bounded second SDK append after a real completed first acquire and
+    // disjoint second draw. No automatic PUT, completion or host present.
+    bool enable_gcm_indexed_second_flip_enqueue() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_indexed_second_draw_enabled_ || gcm_indexed_second_flip_enqueue_enabled_)return false;
+        gcm_indexed_second_flip_enqueue_enabled_=true;return true;
+    }
+    bool enable_rsx_indexed_second_flip_submission() noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_indexed_second_flip_enqueue_enabled_ || rsx_indexed_second_flip_submission_enabled_)return false;
+        rsx_indexed_second_flip_submission_enabled_=true;return true;
+    }
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;

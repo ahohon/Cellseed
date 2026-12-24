@@ -89,6 +89,7 @@ test-scheduler: $(APP) $(SCHED_TEST)
 test-spu-elf: $(APP) $(SPU_ELF_TEST) $(BUILD)/spu_longjmp_ops $(BUILD)/spu_memset_ops $(BUILD)/spu_memset_o2_ops $(BUILD)/spu_memcpy_ops $(BUILD)/spu_strlen_ops $(BUILD)/spu_strcmp_ops $(BUILD)/spu_widen_shift_ops $(BUILD)/spu_shlqbyi_ops $(BUILD)/spu_dfa_driver
 	$(SPU_ELF_TEST)
 	$(PYTHON) tests/spu_elf_cli.py $(APP) -v
+	$(PYTHON) tests/test_spu_preflight_cli.py $(APP) -v
 	$(PYTHON) tests/spu_bytes_cli.py $(APP) -v
 	$(BUILD)/spu_longjmp_ops
 	$(BUILD)/spu_memset_ops
@@ -3629,3 +3630,22 @@ test-prx-empty: $(APP) $(BUILD)/prx_empty_tests
 	$(PYTHON) tools/make_prx_empty_fixture.py $(BUILD)/empty-v4.elf --version 4 --compact
 	$(BUILD)/prx_empty_tests $(BUILD)/empty-v2.elf $(BUILD)/empty-v2compact.elf $(BUILD)/empty-v4.elf
 	$(PYTHON) tests/prx_empty_cli.py $(APP) -v
+
+# All compatible existing open SPURS startup prerequisites, without instance initialization.
+.PHONY: test-public-psl1ght-spurs-combined-prerequisites
+test-public-psl1ght-spurs-combined-prerequisites: $(BUILD)/inspect_psl1ght_spurs_startup
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review > "$(BUILD)/spurs-combined-gate-off.log"
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review-combined > "$(BUILD)/spurs-combined-gate-on.log"
+	$(PYTHON) -c 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_bytes()==pathlib.Path(sys.argv[2]).read_bytes()' "$(BUILD)/spurs-combined-gate-off.log" "$(BUILD)/spurs-combined-gate-on.log"
+
+# Optional pinned open FPU diagnostic; no fixture fetched or bundled.
+$(BUILD)/inspect_public_spu_frest_boundary: tools/inspect_public_spu_frest_boundary.cpp tools/inspect_public_spu_printf_drain_065.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-cntb-086
+test: test-spu-cntb-086
+test-spu-cntb-086: $(BUILD)/spu_cntb_086
+	$(BUILD)/spu_cntb_086
+$(BUILD)/spu_cntb_086: tests/spu_cntb_086.cpp $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@

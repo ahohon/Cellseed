@@ -11,7 +11,7 @@ using U=std::uint64_t;
 #define CHECK(b) do{if(!(b)){std::cerr<<__LINE__<<": " #b "\n";std::abort();}}while(false)
 U read(std::span<const std::uint8_t> b,U at,unsigned n){U r=0;for(unsigned i=0;i<n;++i)r=(r<<8)|b[at+i];return r;}
 int main(int argc,char** argv){
-    CHECK(argc==2||argc==3);const bool exception_queue_review=argc==3&&std::string_view(argv[2])=="--spu-limits-instance-review-exception-queue";const bool instance_review=exception_queue_review||(argc==3&&std::string_view(argv[2])=="--spu-limits-instance-review");const bool prefix=instance_review||(argc==3&&std::string_view(argv[2])=="--spu-limits-prefix");const bool attribute=prefix||(argc==3&&std::string_view(argv[2])=="--spu-limits-attribute");const bool priority=attribute||(argc==3&&std::string_view(argv[2])=="--spu-limits-priority");const bool lbzx=priority||(argc==3&&std::string_view(argv[2])=="--spu-limits-lbzx");const bool fstat=lbzx||(argc==3&&std::string_view(argv[2])=="--spu-limits-fstat");const bool ro=fstat||(argc==3&&std::string_view(argv[2])=="--spu-limits-tls-ro");const bool limits=ro||(argc==3&&std::string_view(argv[2])=="--spu-limits");std::ifstream in(argv[1],std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
+    CHECK(argc==2||argc==3);const bool combined_review=argc==3&&std::string_view(argv[2])=="--spu-limits-instance-review-combined";const bool exception_queue_review=combined_review||(argc==3&&std::string_view(argv[2])=="--spu-limits-instance-review-exception-queue");const bool instance_review=exception_queue_review||(argc==3&&std::string_view(argv[2])=="--spu-limits-instance-review");const bool prefix=instance_review||(argc==3&&std::string_view(argv[2])=="--spu-limits-prefix");const bool attribute=prefix||(argc==3&&std::string_view(argv[2])=="--spu-limits-attribute");const bool priority=attribute||(argc==3&&std::string_view(argv[2])=="--spu-limits-priority");const bool lbzx=priority||(argc==3&&std::string_view(argv[2])=="--spu-limits-lbzx");const bool fstat=lbzx||(argc==3&&std::string_view(argv[2])=="--spu-limits-fstat");const bool ro=fstat||(argc==3&&std::string_view(argv[2])=="--spu-limits-tls-ro");const bool limits=ro||(argc==3&&std::string_view(argv[2])=="--spu-limits");std::ifstream in(argv[1],std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
     Memory m(1u<<25);auto e=load_elf(b,m,{false,true,false,true,argc==3});
     if(!e){std::cerr<<"loader failure: "<<e.error<<"\n";return 1;}CHECK(e.tls&&e.process_parameters);const auto params=*e.process_parameters;
     std::cout<<"record version=0x"<<std::hex<<params.version<<" sdk=0x"<<params.sdk_version<<std::dec<<" prio="<<params.primary_prio<<" stack="<<params.primary_stacksize<<" page="<<params.malloc_pagesize<<"\n";
@@ -22,6 +22,21 @@ int main(int argc,char** argv){
     CHECK(proc.enable_initial_tls_second_lwmutex_create()&&proc.enable_initial_tls_third_lwmutex_create()&&proc.enable_mapped_lwmutex_recursive_lock()&&proc.enable_mapped_lwmutex_recursive_unlock());
     CHECK(proc.enable_rsxtimestamp_virtual_fstat()&&proc.enable_rsxtimestamp_virtual_lseek()&&proc.enable_mapped_lwmutex_final_unlock()&&proc.enable_initial_tls_second_lwmutex_lock());
     CHECK(proc.enable_rsxtimestamp_stdout_fstat_error()&&proc.enable_initial_tls_owned_lwmutex_operations()&&proc.enable_rsxtimestamp_mapped_tty_capture()&&proc.enable_rsxtimestamp_mapped_ramfs_append());if(fstat)CHECK(proc.enable_stdout_fstat_owned_stack());
+    if(combined_review){
+        CHECK(proc.enable_sparse_owned_semaphores()&&proc.enable_lwcond_reference()&&proc.enable_owned_local_event_port_reference()&&proc.enable_spu_user_event_connection_reference()&&proc.enable_spu_common_event_port_reference()&&proc.enable_owned_event_receive_reference());
+        CHECK(proc.enable_spu_thread_mapped_output_reference()&&proc.enable_spu_signal_config_reference()&&proc.enable_spu_group_start_reference()&&proc.enable_spu_group_start_arguments_reference()&&proc.enable_spu_signal_wait_reference());
+        CHECK(proc.enable_spu_owned_mapped_dma_setup_reference()&&proc.enable_spu_owned_mapped_dma_get_reference()&&proc.enable_spu_owned_mapped_dma_tag_reference()&&proc.enable_spu_owned_mapped_dma_second_get_reference()&&proc.enable_spu_owned_mapped_dma_return_put_reference());
+        CHECK(proc.enable_spu_user_event_mailbox_reference()&&proc.enable_spu_thread_exit_reference()&&proc.enable_spu_group_join_reference());
+        // The current PPU worker scheduler and sparse resource profiles cannot coexist.
+        CHECK(!proc.enable_thread_pair());
+    }
+    const auto no_instances=[&](){
+        CHECK(!proc.spu_image_reference()&&!proc.spu_group_reference()&&proc.semaphores().empty()&&proc.lwcond_queues().empty());
+        for(const auto& t:proc.spu_thread_references())CHECK(!t);
+        for(const auto& t:proc.running_spu_references())CHECK(!t);
+        for(const auto& q:proc.owned_event_queues())CHECK(!q);
+        for(const auto& port:proc.owned_local_event_ports())CHECK(!port);
+    };
     const auto err=proc.imports().bind(b,m,true);if(!err.empty()){std::cerr<<"bind failure: "<<err<<"\n";return 1;}
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);
     p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=params.malloc_pagesize;
@@ -54,6 +69,7 @@ int main(int argc,char** argv){
         const auto instance_regs=p.gpr;const auto instance_lr=p.lr,instance_ctr=p.ctr;
         const auto sem_before=proc.semaphores().size(),mutex_before=proc.lwmutex_queues().size();
         if(observed_instance){
+            if(combined_review)no_instances();
             const auto dest=p.gpr[3],attr=p.gpr[4];
             CHECK(instance_calls==0&&allocation_returns==1&&dest==allocation_pointer&&p.gpr[28]==dest&&!(dest&127)&&attr==0xd0100b00);
             CHECK(m.mmapper_mapped()&&proc.mmapper_memory_object()&&dest>=Memory::mmapper_map_base+8&&dest-Memory::mmapper_map_base+4104<=m.mmapper_backing_size());
@@ -107,6 +123,7 @@ int main(int argc,char** argv){
         const auto before=p.gpr;const auto quota=m.user_memory_size();const auto clock=proc.clock_us(),imports=proc.import_calls(),tty=proc.tty().size();
         r=proc.run(p,m,1);retired+=r.cpu.retired;
         if(observed_instance){
+            if(combined_review)no_instances();
             CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.detail==0xaa6269a8&&r.cpu.retired==1&&p.gpr==instance_regs&&p.lr==instance_lr&&p.ctr==instance_ctr&&p.cr==old_cr&&p.xer==old_xer&&retired==14218);
             CHECK(proc.semaphores().size()==sem_before&&proc.lwmutex_queues().size()==mutex_before&&proc.clock_us()==clock&&proc.tty().size()==tty&&proc.import_calls()==imports+1&&m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available);
             for(unsigned i=0;i<instance_before.size();++i)CHECK(m.read(instance_regs[3]-8+i,1)==instance_before[i]);

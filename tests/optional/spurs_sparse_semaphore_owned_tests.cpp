@@ -13,19 +13,21 @@ using U=std::uint64_t;
 U checks=0;
 #define CHECK(x) do{++checks;if(!(x)){std::cerr<<__LINE__<<": " #x "\n";std::abort();}}while(false)
 constexpr U signed_code(std::uint32_t x){return static_cast<U>(static_cast<std::int64_t>(std::bit_cast<std::int32_t>(x)));}
-constexpr U einval=signed_code(0x80010002u),esrch=signed_code(0x80010005u);
+constexpr U einval=signed_code(0x80010002u),esrch=signed_code(0x80010005u),ebusy=signed_code(0x8001000au);
 U read(std::span<const std::uint8_t> b,U at,unsigned n){U r=0;for(unsigned i=0;i<n;++i)r=(r<<8)|b[at+i];return r;}
 using Object=std::tuple<U,U,int,int,U>;
 struct Harness {
     Memory m{1u<<25};ElfResult e;Lv2Process proc;Ppu p;
     U syscall_pc=0,base=0,attr=0,stack=0;
-    explicit Harness(std::span<const std::uint8_t> b,bool enabled=true,bool controlled=true):e(load_elf(b,m,{false,true,false,true,true})),proc(e.tls){
+    explicit Harness(std::span<const std::uint8_t> b,bool enabled=true,bool controlled=true,bool count_ops=false):e(load_elf(b,m,{false,true,false,true,true})),proc(e.tls){
         CHECK(e&&e.tls&&e.process_parameters);const auto params=*e.process_parameters;
         CHECK(m.enable_large_user_arena());CHECK(proc.enable_spu_resource_limits_reference()&&proc.enable_main_priority_query()&&proc.enable_spurs_attribute_reference()&&proc.enable_spurs_prefix_reference());
         CHECK(!proc.enable_sparse_owned_semaphores()); // mapping setup must be enabled first
         CHECK(proc.enable_sparse_spinlock_initialize()&&proc.enable_mmapper_address_reservation()&&proc.enable_sparse_spinlock_lock()&&proc.enable_sparse_spinlock_unlock());
         CHECK(proc.enable_mmapper_memory_object()&&proc.enable_mmapper_search_map()&&proc.enable_mapped_lwmutex_create()&&proc.enable_mapped_lwmutex_lock()&&proc.enable_initial_tls_lwmutex_create());CHECK(proc.enable_tls_ro_lwmutex_attributes());
+        CHECK(!proc.enable_sparse_owned_semaphore_count_ops());
         if(enabled)CHECK(proc.enable_sparse_owned_semaphores()&&!proc.enable_sparse_owned_semaphores());
+        if(count_ops)CHECK(proc.enable_sparse_owned_semaphore_count_ops()&&!proc.enable_sparse_owned_semaphore_count_ops());
         CHECK(!proc.enable_thread_pair());
         CHECK(proc.enable_rsxtimestamp_ram_output()&&proc.enable_rsxtimestamp_virtual_chmod());
         CHECK(proc.enable_initial_tls_second_lwmutex_create()&&proc.enable_initial_tls_third_lwmutex_create()&&proc.enable_mapped_lwmutex_recursive_lock()&&proc.enable_mapped_lwmutex_recursive_unlock());
@@ -35,6 +37,7 @@ struct Harness {
         p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=read(b,24,8);p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=params.malloc_pagesize;
         CHECK(m.map_main_stack(params.primary_stacksize));p.gpr[1]=Memory::initial_sp;
         const std::array<std::string_view,1> args{"spurs.elf"};CHECK(install_entry_arguments(p,m,args,{})&&proc.prepare_sparse_main_tls(p,m,e));
+        CHECK(!proc.enable_sparse_owned_semaphore_count_ops()); // never enable after TLS preparation
         U retired=0;while(p.pc!=0x1ff0a88){std::uint32_t w=0;if(!proc.imports().at_trap(p.pc)&&m.fetch32(p.pc,w)&&w==0x44000002)syscall_pc=p.pc;auto r=proc.run(p,m,1);retired+=r.cpu.retired;CHECK(retired<15000&&r.cpu.reason==Stop::budget);}
         CHECK(retired==14217&&proc.import_calls()==60&&syscall_pc==0x113dc&&p.gpr[3]==0x20000480&&proc.spurs_attribute_reference()&&proc.semaphores().empty()&&proc.tty().size()==206);
         CHECK(m.owned_first_mmapper_range(p.gpr[3],4096)&&m.data_prefix(p.gpr[3],4096,true)==0);
@@ -55,7 +58,7 @@ struct Harness {
         std::array<U,4096> mapped{};std::array<U,64> stack_guard{};
         for(unsigned i=0;i<mapped.size();++i)mapped[i]=m.read(base+i,1);
         for(unsigned i=0;i<stack_guard.size();++i)stack_guard[i]=m.read(attr-16+i,1);
-        auto r=proc.run(p,m,1);CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&r.syscall== (reason==Stop::budget?0:old[11]));
+        auto r=proc.run(p,m,1);if(r.cpu.reason!=reason||r.cpu.retired!=1||r.syscall!=(reason==Stop::budget?0:old[11]))std::cerr<<"syscall "<<old[11]<<" got "<<int(r.cpu.reason)<<" retired="<<r.cpu.retired<<" syscall="<<r.syscall<<" expected "<<int(reason)<<"\n";CHECK(r.cpu.reason==reason&&r.cpu.retired==1&&r.syscall== (reason==Stop::budget?0:old[11]));
         auto expected=old;if(reason==Stop::budget)expected[3]=rc;CHECK(p.gpr==expected&&p.pc==old_pc+4);
         CHECK(proc.clock_us()==clock&&proc.tty().size()==tty&&proc.import_calls()==imports&&proc.semaphore_waiters()==0);
         CHECK(m.user_memory_size().total==quota.total&&m.user_memory_size().available==quota.available);
@@ -69,6 +72,7 @@ struct Harness {
     }
     void destroy(U id){auto old=state();auto it=std::find_if(old.begin(),old.end(),[&](const auto& x){return std::get<0>(x)==id;});CHECK(it!=old.end());*it=old.back();old.pop_back();call(91,id);invoke(Stop::budget,0);CHECK(state()==old);}
     void get(U id,U out,U val){const auto old=state();call(114,id,out);invoke(Stop::budget,0,{{out,val}});CHECK(state()==old);}
+    void change(U n,U id,U arg,int delta){auto old=state();auto it=std::find_if(old.begin(),old.end(),[&](const auto& x){return std::get<0>(x)==id;});CHECK(it!=old.end());std::get<2>(*it)+=delta;call(n,id,arg);invoke(Stop::budget,0);CHECK(state()==old);}
     void fail(U n,U a,U b,U c,U d,Stop reason,U rc=0){auto old=state();call(n,a,b,c,d);invoke(reason,rc);CHECK(state()==old);}
 };
 int main(int argc,char** argv){
@@ -92,5 +96,21 @@ int main(int argc,char** argv){
         std::array<U,4096> mapped{};for(unsigned i=0;i<mapped.size();++i)mapped[i]=h.m.read(h.base+i,1);
         for(unsigned mode=0;mode<3;++mode){Ppu& cpu=mode==1?h.p:foreign_cpu;Memory& mem=mode==0?h.m:foreign_memory;const auto r=h.proc.run(cpu,mem,1);CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==0&&cpu.pc==pc&&cpu.gpr==regs&&h.state()==records&&h.m.user_memory_size().available==quota.available&&h.m.mmapper_mapped());for(unsigned i=0;i<mapped.size();++i)CHECK(h.m.read(h.base+i,1)==mapped[i]);}
         const auto r=h.proc.run(h.p,h.m,1);CHECK(r.cpu.reason==Stop::guest_exit&&r.exit_status==0&&h.proc.semaphores().empty()&&h.m.user_memory_size().available==33554432u);++cases;}
-    std::cout<<"Sparse owned single-main semaphore cases="<<cases<<" checks="<<checks<<" PASS; controlled real raw syscall harness; no SPURS instance/waits/posts\n";
+    {Harness h(b,true,true,true);std::array<U,17> ids{};for(unsigned i=0;i<17;++i)ids[i]=h.create(h.base+4*i,0,1,h.first_id+i);
+        for(const auto id:ids){h.fail(93,id,0,0,0,Stop::budget,ebusy);h.change(94,id,1,1);h.fail(94,id,1,0,0,Stop::budget,ebusy);h.change(93,id,0,-1);h.get(id,h.base+0x100,0);}
+        for(const auto id:ids){h.destroy(id);}CHECK(h.proc.semaphores().empty());++cases;}
+    {Harness h(b,true,true,true);auto id=h.create(h.base,2,INT32_MAX,h.first_id);h.change(94,id,INT32_MAX-2,INT32_MAX-2);h.get(id,h.base+4,INT32_MAX);h.fail(94,id,1,0,0,Stop::budget,ebusy);h.change(93,id,0,-1);h.get(id,h.base+4,INT32_MAX-1);
+        for(U bad:{U{0},U{0x80000000u},U{0xffffffffu},UINT64_MAX})h.fail(94,id,bad,0,0,Stop::budget,einval);
+        h.fail(94,id,INT32_MAX,0,0,Stop::budget,ebusy);h.destroy(id);
+        for(U n:{U{93},U{94}}){h.fail(n,id,1,0,0,Stop::budget,esrch);}++cases;}
+    for(U n:{U{92},U{93},U{94}}){Harness h(b,true,true,true);const auto id=h.create(h.base,0,1,h.first_id);h.fail(n,n==92?id:id+0x100000000ull,1,0,0,n==92?Stop::unhandled_syscall:Stop::model_limit);++cases;}
+    for(U n:{U{93},U{94}}){Harness h(b,true,true,true);const auto id=h.create(h.base,1,2,h.first_id);h.call(n,id,1);const auto records=h.state();const auto regs=h.p.gpr;const auto pc=h.p.pc;Ppu foreign_cpu=h.p;Memory foreign_memory(4096);
+        for(unsigned mode=0;mode<3;++mode){Ppu& cpu=mode==1?h.p:foreign_cpu;Memory& mem=mode==0?h.m:foreign_memory;const auto r=h.proc.run(cpu,mem,1);CHECK(r.cpu.reason==Stop::model_limit&&r.cpu.retired==0&&cpu.pc==pc&&cpu.gpr==regs&&h.state()==records);}
+        h.change(n,id,1,n==93?-1:1);h.get(id,h.base+4,n==93?0:2);h.destroy(id);++cases;}
+    // Existing strict gates and unchanged original are already covered above; count gate similarly must not synthesize init.
+    {Harness h(b,true,false,true);const auto regs=h.p.gpr;const auto q=h.m.user_memory_size();const auto clock=h.proc.clock_us();std::array<U,4640> snapshot{};
+        for(unsigned i=0;i<4112;++i){snapshot[i]=h.m.read(h.base-8+i,1);}for(unsigned i=0;i<528;++i){snapshot[4112+i]=h.m.read(regs[4]-8+i,1);}
+        const auto r=h.proc.run(h.p,h.m,1);CHECK(r.cpu.reason==Stop::unhandled_import&&r.cpu.detail==0xaa6269a8&&r.cpu.retired==1&&h.proc.import_calls()==61&&h.proc.tty().size()==206&&h.p.gpr==regs&&h.proc.semaphores().empty()&&h.proc.clock_us()==clock&&h.m.user_memory_size().available==q.available);
+        for(unsigned i=0;i<4112;++i){CHECK(snapshot[i]==h.m.read(h.base-8+i,1));}for(unsigned i=0;i<528;++i){CHECK(snapshot[4112+i]==h.m.read(regs[4]-8+i,1));}++cases;}
+    std::cout<<"Sparse owned single-main semaphore cases="<<cases<<" checks="<<checks<<" PASS; controlled real raw syscall harness; no SPURS instance/blocking waits/wakes\n";
 }

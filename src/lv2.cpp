@@ -1033,24 +1033,37 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             return false;
         };
         const auto& model=*rsx_indexed_backend_label_model_;
-        const auto& previous=*model.committed;
+        const bool second_flip=rsx_indexed_second_flip_submission_enabled_ && rsx_indexed_second_draw_ &&
+            rsx_indexed_flip_completion_model_ && rsx_indexed_flip_completion_model_->completed &&
+            rsx_indexed_flip_completion_model_->acquired && flip_append_ && flip_append_->commands==2;
+        const unsigned buffer_id=second_flip?1u:0u;
+        const auto& previous=second_flip?*rsx_indexed_second_draw_:*model.committed;
+        if(second_flip){
+            const auto& complete=rsx_indexed_flip_completion_model_->completed->submission;
+            const auto& acquire=*rsx_indexed_flip_completion_model_->acquired;
+            if(complete.selected.id!=0 || complete.context_id!=ctx.id || acquire.context_id!=ctx.id ||
+               acquire.buffer_id!=0 || acquire.guest_put!=start || acquire.guest_ref!=ctx.fifo_ref ||
+               previous.release.before!=complete.backend_value || previous.release.before!=1u ||
+               previous.release.value!=2u || m.read(reports+0x10,4)!=0)
+                return reject_flip(start,0,0);
+        }
         if(rsx_indexed_pending_flip_ || !gcm_first_segment_ || !rsx_idle_barrier_model_ || !rsx_idle_barrier_model_->committed ||
            !rsx_indexed_metadata_ || !rsx_indexed_metadata_->reference_init || !rsx_raster_state_ ||
-           !rsx_indexed_bridge_stats_ || rsx_indexed_bridge_stats_->committed_draws!=2u || !rsx_indexed_bridge_stats_->uncalibrated ||
-           !rsx_font_bridge_stats_ || rsx_font_bridge_stats_->committed_draws!=1u || !rsx_font_bridge_stats_->uncalibrated ||
+           !rsx_indexed_bridge_stats_ || rsx_indexed_bridge_stats_->committed_draws!=(second_flip?4u:2u) || !rsx_indexed_bridge_stats_->uncalibrated ||
+           !rsx_font_bridge_stats_ || rsx_font_bridge_stats_->committed_draws!=(second_flip?2u:1u) || !rsx_font_bridge_stats_->uncalibrated ||
            !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_surface_state_->metadata_only_xrgb ||
            !rsx_surface_state_->format || (*rsx_surface_state_->format&0xffffu)!=0x145u ||
-           !rsx_surface_state_->offset[0] || !rsx_surface_state_->pitch[0] || !display_setup_ || !display_setup_->buffers[0] ||
-           !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || flip_waiting_->resets!=1 ||
-           flip_waiting_->completed_queries || !flip_append_ || flip_append_->commands!=1 || flip_append_->last_id!=0 ||
+           !rsx_surface_state_->offset[0] || !rsx_surface_state_->pitch[0] || !display_setup_ || !display_setup_->buffers[buffer_id] ||
+           !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || flip_waiting_->resets!=(second_flip?2u:1u) ||
+           flip_waiting_->completed_queries!=(second_flip?1u:0u) || !flip_append_ || flip_append_->commands!=(second_flip?2u:1u) || flip_append_->last_id!=buffer_id ||
            previous.context_id!=ctx.id || previous.output_get!=start || previous.release.index!=model.owned_index ||
            model.owned_index>=256 || model.owned_index==1 || model.owned_index==rsx_idle_barrier_model_->owned_index ||
-           rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || rsx_fifo_stats_.publishes!=2 || ctx.pending ||
+           rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || rsx_fifo_stats_.publishes!=(second_flip?4u:2u) || ctx.pending ||
            ctx.fifo_ref!=rsx_idle_barrier_model_->committed->guest_ref)
             return reject_flip(start,0,0);
         const auto& g=*gcm_first_segment_;
         const auto& surface=*rsx_surface_state_;
-        const auto d=*display_setup_->buffers[0];
+        const auto d=*display_setup_->buffers[buffer_id];
         auto raster=*rsx_raster_state_;
         auto indexed=*rsx_indexed_metadata_;
         auto& quality=*indexed.reference_init;
@@ -1073,18 +1086,18 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         const auto local=m.rsx_local_size();
         if(!d.width || !d.height || d.width>1280u || d.height>720u || d.pitch<d.width*4u ||
            d.offset!=*surface.offset[0] || d.pitch!=*surface.pitch[0] || d.width!=surface.width || d.height!=surface.height)
-            return reject_flip(start+16u,0x0004feacu,0);
+            return reject_flip(start+16u,0x0004feacu,buffer_id);
         const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height-1u)+static_cast<std::uint64_t>(d.width)*4u;
         const auto color=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
         const auto label=reports+16u*previous.release.index;
         if(d.offset>=local || span>local-d.offset || surface.color_span!=span ||
            m.data_prefix(color,span,false)!=span || m.data_prefix(label,16,false)!=16 ||
            m.read(label,4)!=previous.release.value)
-            return reject_flip(start+16u,0x0004feacu,0);
+            return reject_flip(start+16u,0x0004feacu,buffer_id);
         // Freeze the six actually published words. No inferred state,
         // synthesized FIFO traffic, or consumption of a valid-looking prefix.
         constexpr std::array<std::uint32_t,3> headers{0x00040a74u,0x00040310u,0x0004feacu};
-        constexpr std::array<std::uint32_t,3> args{1u,0u,0u};
+        const std::array<std::uint32_t,3> args{1u,0u,buffer_id};
         for(unsigned n=0;n<headers.size();++n){
             const auto io=start+8u*n;
             const auto h=m.read_rsx_io_word(io),v=m.read_rsx_io_word(io+4u);
@@ -1095,7 +1108,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         raster.depth_test=1u;++raster.packets;++raster.writes;
         indexed.disable_toggles[1]=0u;++indexed.packets;++indexed.writes;
         const RsxIndexedPendingFlip pending{ctx.id,start,start+16u,published,published,ctx.fifo_ref,
-            HeadlessFlipBuffer{0u,d},previous.release.index,previous.release.value};
+            HeadlessFlipBuffer{buffer_id,d},previous.release.index,previous.release.value};
         // Whole transaction commits only the two actual restores and logical
         // submission. No label write, status DONE, capture, timing or present.
         m.write(get,4,published);ctx.fifo_get=published;
@@ -3192,7 +3205,41 @@ Stop Lv2Process::gcm_sdk_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     if(id>7){p.gpr[3]=signed_result(0x802100ffu);return Stop::running;}
     const bool second=flip_append_->commands==xrgb_epoch() && (rsx_xrgb_sequential_frames_ || rsx_xrgb_repeatable_frames_) &&
         ready_xrgb_second_frame(m) && id!=active_xrgb_readback()->captured->selected.id;
-    if(!display_setup_->buffers[static_cast<std::size_t>(id)] || (flip_append_->commands && !second) ||
+    bool indexed_second=false;
+    if(gcm_indexed_second_flip_enqueue_enabled_ && id==1 && flip_append_->commands==1 &&
+       flip_append_->last_id==0 && rsx_indexed_second_draw_ && rsx_indexed_flip_completion_model_ &&
+       rsx_indexed_flip_completion_model_->completed && rsx_indexed_flip_completion_model_->acquired &&
+       !rsx_indexed_pending_flip_ && rsx_surface_state_ && rsx_surface_state_->complete &&
+       rsx_surface_state_->offset[0] && rsx_surface_state_->pitch[0] && display_setup_->buffers[1] &&
+       rsx_indexed_backend_label_model_ && rsx_indexed_backend_label_model_->committed &&
+       rsx_indexed_bridge_stats_ && rsx_indexed_bridge_stats_->committed_draws==4 &&
+       rsx_font_bridge_stats_ && rsx_font_bridge_stats_->committed_draws==2 &&
+       flip_waiting_->resets==2 && flip_waiting_->completed_queries==1 && !flip_waiting_->waiting_queries &&
+       !rsx_context_->pending && rsx_fifo_stats_.publishes==4){
+        const auto& first=rsx_indexed_flip_completion_model_->completed->submission;
+        const auto& acquire=*rsx_indexed_flip_completion_model_->acquired;
+        const auto& draw=*rsx_indexed_second_draw_;
+        const auto& d=*display_setup_->buffers[1];
+        const auto& surface=*rsx_surface_state_;
+        const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height?d.height-1u:0u)+static_cast<std::uint64_t>(d.width)*4u;
+        const auto color=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+        indexed_second=first.selected.id==0 && first.context_id==rsx_context_->id &&
+            acquire.context_id==rsx_context_->id && acquire.buffer_id==0 && acquire.guest_put==draw.output_get &&
+            draw.context_id==rsx_context_->id && draw.output_get==rsx_context_->fifo_get &&
+            acquire.guest_ref==rsx_context_->fifo_ref && m.read(get,4)==draw.output_get && m.read(put,4)==draw.output_get &&
+            m.read(ref,4)==rsx_context_->fifo_ref && m.read(g.context+8,4)==static_cast<std::uint64_t>(g.io)+draw.output_get+16u &&
+            draw.release.index==rsx_indexed_backend_label_model_->owned_index && draw.release.index<256 &&
+            draw.release.index!=1 && draw.release.before==first.backend_value &&
+            draw.release.before==1u && draw.release.value==2u &&
+            m.read(reports+16u*draw.release.index,4)==draw.release.value &&
+            m.read(reports+0x10,4)==0 && d.offset!=first.selected.descriptor.offset &&
+            d.width && d.height && d.pitch>=d.width*4u && d.offset==*surface.offset[0] &&
+            d.pitch==*surface.pitch[0] && d.width==surface.width && d.height==surface.height &&
+            span==surface.color_span && m.data_prefix(color,span,false)==span &&
+            m.read_rsx_io_word(draw.output_get)==0x00040a74u && m.read_rsx_io_word(draw.output_get+4u)==1u &&
+            m.read_rsx_io_word(draw.output_get+8u)==0x00040310u && m.read_rsx_io_word(draw.output_get+12u)==0u;
+    }
+    if(!display_setup_->buffers[static_cast<std::size_t>(id)] || (flip_append_->commands && !second && !indexed_second) ||
        !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) || !m.covers(g.context,16))return Stop::model_limit;
     const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
     const auto ctrl_put=m.read(put,4),ctrl_get=m.read(get,4);
@@ -5317,6 +5364,18 @@ Stop Lv2Process::sparse_owned_semaphore_syscall(std::uint64_t n,Ppu& p,Memory& m
         *it=sparse_owned_semaphores_[--sparse_owned_semaphore_count_];
         sparse_owned_semaphores_[sparse_owned_semaphore_count_]={};return ret(0);
     }
+    if(n==93 || n==94){
+        if(!sparse_owned_semaphore_count_ops_enabled_ || it->value<0 || it->value>it->maximum || it->maximum<=0)return Stop::model_limit;
+        constexpr std::uint32_t busy=0x8001000a;
+        if(n==93){
+            if(it->value==0)return ret(busy);
+            --it->value;return ret(0);
+        }
+        const auto count=std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(p.gpr[4]));
+        if(count<=0)return ret(invalid);
+        if(count>it->maximum-it->value)return ret(busy);
+        it->value+=count;return ret(0);
+    }
     if(n==114){
         if(!output(p.gpr[4]))return Stop::model_limit;
         m.write(p.gpr[4],4,static_cast<std::uint32_t>(it->value));return ret(0);
@@ -6572,8 +6631,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
-        case 90: case 91: case 114: { // independent sparse owned semaphore metadata only
-            const auto outcome=sparse_owned_semaphore_enabled_?sparse_owned_semaphore_syscall(number,ppu,memory):Stop::unhandled_syscall;
+        case 90: case 91: case 93: case 94: case 114: { // independent sparse owned semaphores, optional immediate count operations
+            const auto outcome=(sparse_owned_semaphore_enabled_ && ((number!=93 && number!=94) || sparse_owned_semaphore_count_ops_enabled_))?sparse_owned_semaphore_syscall(number,ppu,memory):Stop::unhandled_syscall;
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

@@ -650,6 +650,13 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 gpr[rt] = out;
                 break;
             }
+            case 0x2b4: { // cntb: one population count per architectural byte (SPU ISA 1.2 p.84)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
+                gpr[rt] = make_bytes([&](unsigned i) {
+                    return static_cast<std::uint32_t>(std::popcount(byte_at(gpr[ra], i)));
+                });
+                break;
+            }
             case 0x2a5: // clz: four unsigned 32-bit counts; zero input gives 32
                 if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
                 for (unsigned i = 0; i != 4; ++i)

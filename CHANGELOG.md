@@ -2,6 +2,16 @@
 
 ## 0.61
 
+### Same-version open executable diagnostics and owned runtime progression
+
+- Separate explicit original RSXTest second SDK enqueue and pending PUT. After the genuine first acquire and disjoint second buffer commit, SDK appends for buffer 1. Append-only reaches 5,253,515/175 at actual fifth PUT refusal (24 bytes, GET0x2928/PUT0x2940); the separate exact pending-PUT gate commits all six words and restores depth/blend, GET=PUT0x2940, five publications, owned pending buffer1. Existing backing, guards and prior acquire remain unchanged; three negative modes per stage. Independent next observer reaches gcmSetWaitFlip at 5,253,536/176. Neither completion of the second flip nor physical presentation is admitted.
+
+- Four explicit image-only PPC64 menu entries expose the existing CLI profiles without a budget or guest execution; the previous execution routes and strict signature checks remain unchanged. Native menu routes: 3,232 owned checks, 3,280 with pinned open fixtures; Windows x64 cross-link only. Two explicit SPU ELF32 image preflight routes use the existing bounded loader and a private local store, not an SPU CPU; selected strict or legacy-name profile only. Pinned three-SPU matrix across both profiles, six checks; no automatic fallback or protected SELF handling.
+- Optional Static1 compact startup chain checks exact image metadata, immutable input, explicit prior guest observers (14,672/60 and 54,125/133) and 30,413,189 state-prefix checks. Authentic first color/depth clear remains refused; no renderer claim. Optional original rsxtimestamp four-epoch capture verifier compares 12 RGB/XRGB/Z24S8 digests across two separate invocations; fifth deliberate bound remains 32,347/169. Owned finite 2/3/4 capacity cases: 3,283 checks; logical report reads 200 checks/9 cases and authored guest exit 0. No physical timing.
+- Sparse SPURS combined-prerequisite observer preserves the actual 14,218/61 instance-import refusal and 4,640 guard bytes. Separate pre-entry opt-in immediate semaphore trywait/post in single-main owned mode: 52 cases/3,444,977 assertions; busy, invalid, stale, overflow and foreign-owner controls. No blocking waits, wakeup or SPURS initialization.
+- Optional original SPU FPU observer uses existing 4 MiB cumulative output profile and reaches FREST at PC0x1118 after 5,171,738 retired; 33,396 records/2,130,084 actual bytes, 33,388 concrete records/2,129,572 exact against both references, eight missing records unverified. No FREST coefficient inference. Architectural CNTB is now implemented: 32,768 accepted vectors and 32,512 atomic reserved-field refusals; 21 separate original ALU fragments execute 861 instructions and emit 1,134 exact bytes against both references. The full original ALU still stops at reserved CGX and FPU at FREST.
+- Additional pinned open sys_process observer validates the image, executes 7,869 instructions/25 imports and captures 25 original stdout bytes with the virtual process ID 1, naturally refusing raw18; no guessed parent-process identity.
+
 ### Same-version plaintext ELF loader compatibility and signature preflight
 
 - Process-parameter CLI regression tests compare the exact directory contents by entry name to avoid MSYS2 path-separator differences; input bytes and single-entry isolation assertions remain unchanged. No loader behavior change.

@@ -43,7 +43,7 @@ struct Canvas{
   if(v==L"@DESC1")v=homeShown?L"Открытый ELF64 · big-endian · PPC64 ET_EXEC":demos[selected].desc1;
   if(v==L"@DESC2"){
    if(!homeShown)v=demos[selected].desc2;
-   else v=std::wstring(homeRoute->label)+L" · до "+std::to_wstring(homeRoute->budget)+L" инструкций";
+   else v=std::wstring(homeRoute->label)+L" · "+homebrew::route_scope(*homeRoute);
   }
   if(v.find(L"@TAG")!=v.npos)v.replace(v.find(L"@TAG"),4,homeShown?L"ELF":demos[selected].tag);
   auto old=SelectObject(dc,font(s,char(*k)));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color(c));TextOutW(dc,x,y-2,v.c_str(),int(v.size()));SelectObject(dc,old);
@@ -66,7 +66,7 @@ void layout(){RECT r;GetClientRect(mainwin,&r);scale=std::max(0.1,std::min(doubl
  auto pos=[](HWND ctrl,int x,int y,int w,int h){MoveWindow(ctrl,ox+int(x*scale),oy+int(y*scale),int(w*scale),int(h*scale),TRUE);};
  for(int i=0;i<5;i++)pos(buttons[i],17,154+56*i,200,45);
  pos(buttons[5],290,286,200,39);pos(output,287,516,738,78);
- pos(modes,17,466,200,140);pos(pick,17,503,200,37);
+ pos(modes,17,466,200,240);pos(pick,17,503,200,37);
  for(auto c:{modes,pick})SendMessageW(c,WM_SETFONT,(WPARAM)font(std::max(1,int(14*scale)),'r'),TRUE);
  SendMessageW(output,WM_SETFONT,(WPARAM)font(std::max(1,int(14*scale)),'m'),TRUE);
 }
@@ -100,7 +100,7 @@ void openHomebrew(){
  if(child)return;std::vector<wchar_t> filename(32768);
  OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=mainwin;
  const auto examples=base+L"examples";dialog.lpstrInitialDir=examples.c_str();
- dialog.lpstrTitle=L"Проверить локальный файл (запускается только открытый ELF)";
+ dialog.lpstrTitle=L"Выберите локальный файл и явно заданный профиль ELF";
  dialog.lpstrFilter=L"Файлы для проверки (*.elf;*.bin;*.self)\0*.elf;*.bin;*.self\0Все файлы (*.*)\0*.*\0\0";dialog.lpstrFile=filename.data();
  dialog.nMaxFile=static_cast<DWORD>(filename.size());dialog.nFilterIndex=1;
  dialog.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_NODEREFERENCELINKS|OFN_HIDEREADONLY;
@@ -138,7 +138,7 @@ void openHomebrew(){
  homeRoute=&route;homeShown=true;lastInput=chosen.substr(chosen.find_last_of(L'\\')+1);
  SetWindowTextW(buttons[5],L"Выбрать другой файл");InvalidateRect(mainwin,nullptr,FALSE);for(auto b:buttons)InvalidateRect(b,nullptr,FALSE);
  launch(path,std::move(cmd),
-     lastInput+L"  "+route.label+L"  |  бюджет "+std::to_wstring(route.budget)+
+     lastInput+L"  "+route.label+L"  |  "+homebrew::route_scope(route)+
      L"  |  лимит "+std::to_wstring(route.timeout_ms/1000)+L" с",route.timeout_ms);
  if(child){heldElf=fh;hold.h=nullptr;} // read-only handle prevents replacement/write until exit
 }
@@ -152,8 +152,8 @@ void poll(){
  if(WaitForSingleObject(child,0)!=WAIT_OBJECT_0)return;
  if(PeekNamedPipe(reader,nullptr,0,nullptr,&avail,nullptr)&&avail)return; // drain next tick
  DWORD code=0;const BOOL haveCode=GetExitCodeProcess(child,&code);const DWORD exitErr=haveCode?0:GetLastError();KillTimer(mainwin,Timer);closeH(child);closeH(reader);closeH(heldElf);
- std::wstring out=!haveCode?L"Не удалось прочитать код завершения: "+sysError(exitErr):(timed?L"Остановлено: превышен лимит "+std::to_wstring(activeTimeout/1000)+L" секунд.":(homeShown?(code==0?L"ELF: CLI завершился успешно.":L"ELF: CLI вернул ошибку."):(code==0?L"Демо завершено.":L"Ошибка демо.")));if(haveCode)out+=L"  Код: "+std::to_wstring(code);out+=L"\r\n";
- if(homeShown)out+=lastInput+L"  "+homeRoute->label+L"\r\n"+homeRoute->flag+L"  |  бюджет "+std::to_wstring(homeRoute->budget)+L"  |  лимит "+std::to_wstring(activeTimeout/1000)+L" с\r\n";
+ std::wstring out=!haveCode?L"Не удалось прочитать код завершения: "+sysError(exitErr):(timed?L"Остановлено: превышен лимит "+std::to_wstring(activeTimeout/1000)+L" секунд.":(homeShown?(homeRoute->image_only?(code==0?L"ELF: образ проверен; гость не запускался.":L"ELF: проверка не прошла; гость не запускался."):(code==0?L"ELF: CLI завершился успешно.":L"ELF: CLI вернул ошибку.")):(code==0?L"Демо завершено.":L"Ошибка демо.")));if(haveCode)out+=L"  Код: "+std::to_wstring(code);out+=L"\r\n";
+ if(homeShown)out+=lastInput+L"  "+homeRoute->label+L"\r\n"+homeRoute->flag+L"  |  "+homebrew::route_scope(*homeRoute)+L"  |  лимит "+std::to_wstring(activeTimeout/1000)+L" с\r\n";
  int len=MultiByteToWideChar(CP_UTF8,0,capture.data(),int(capture.size()),nullptr,0);std::wstring data(len,0);if(len)MultiByteToWideChar(CP_UTF8,0,capture.data(),int(capture.size()),data.data(),len);
  for(size_t i=0;i<data.size();i++){if(data[i]==L'\n'&&(i==0||data[i-1]!=L'\r'))out+=L'\r';out+=data[i];}
  if(clipped)out+=L"\r\n[Вывод ограничен: 32 КиБ.]";msg(out);enable(true);SetFocus(buttons[5]);

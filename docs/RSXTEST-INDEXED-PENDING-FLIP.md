@@ -196,3 +196,21 @@ backend label, indexed renderer refusal and font renderer refusal. Input data
 and label snapshots are compared on refusal and no partial acquire, render,
 GET, metadata, or new second witness commits. The prefix-only gate and original
 strict wait/flip boundaries remain independent.
+
+
+## Second SDK enqueue and fifth logical pending PUT
+
+Following the authentic first acquire and disjoint second indexed/font buffer
+commit, a separate explicit opt-in admits the SDK enqueue for buffer 1. The
+unchanged open guest issues six real fifth FIFO words (24 bytes, SHA-256
+`c31806db35633ca1a73f5ae6f44cb05db09f3e76f29b73fd739b6e05dc51b253`).
+The append-only mode refuses the fifth PUT at PC0x1afb8, 5,253,515 PPU / 175
+imports, PUT0x2940 and GET0x2928, four publications. A separate exact
+pending submission gate validates ownership and the previous acquire,
+commits all six words, restores depth1/blend0 and leaves a pending buffer 1
+with GET=PUT0x2940 and five publications. The prior color/depth backing,
+first acquired owner, labels and guards stay intact. Three negative modes
+for each new gate preserve the earlier refusal. An independent observer
+then reaches the genuine `gcmSetWaitFlip` import at 5,253,536 / 176.
+No second completion, physical presentation, cadence, or game frame is
+claimed.

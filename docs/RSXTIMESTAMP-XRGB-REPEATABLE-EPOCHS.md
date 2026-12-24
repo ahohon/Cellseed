@@ -71,3 +71,28 @@ See predecessor completion event model for reserved-label reference provenance.
 Run make test-xrgb-repeatable-frames and original observer
 --sdk-flip-xrgb-repeatable [capture-prefix]. The finite capacity never
 implies a physical refresh rate.
+
+The advertised two-epoch limit also has a direct owned regression using
+an unchanged existing multi-epoch fixture; two accepted captures are
+followed by refusal of the third before changing either live target.
+An optional independent artifact verification checks actual four-epoch
+captures and the fifth refusal twice, comparing all 12 archival SHA-256
+digests across replays:
+
+```
+make build/psl1ght_initial_tls_lwmutex
+python3 tools/verify_public_rsxtimestamp_epochs.py build/psl1ght_initial_tls_lwmutex /absolute/path/rsxtimestamp.elf
+```
+
+The script checks the exact pinned public ELF size and digest before
+execution and its digest afterward, uses temporary capture directories,
+validates all RGB and depth bytes, compares raw X per reused physical
+buffer (without calibrating it), verifies exact guest checkpoints, and
+rejects missing or unexpected capture files. No output is bundled.
+
+Separate owned logical-report fixture requests committed reports in
+order 1,0,1,0 after the existing explicit completion/reset. All four
+reads return the existing BE64 values 3,1,3,1, both per-index counters
+reach 2, the guest exits normally, and report/padding/control/virtual
+clock values are unchanged. This is coverage of the already implemented
+read-only semantics, not added report indices or hardware timing.

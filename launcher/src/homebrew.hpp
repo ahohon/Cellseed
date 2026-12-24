@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace homebrew {
-enum class Profile { ppu, cell_thread, cell_ramfs, cell_ramfs_150m };
+enum class Profile { ppu, cell_thread, cell_ramfs, cell_ramfs_150m, validate_cell, validate_sparse, validate_legacy, validate_psl1ght };
 inline constexpr std::uint64_t normal_timeout_ms=30000;
 inline constexpr std::size_t default_route_index=0;
 struct Route {
@@ -16,12 +16,17 @@ struct Route {
     const wchar_t* flag;
     std::uint64_t budget;
     std::uint64_t timeout_ms;
+    bool image_only=false;
 };
-inline constexpr std::array<Route,4> routes{{
+inline constexpr std::array<Route,8> routes{{
     {Profile::ppu, L"PPU · прямой вход", L"--elf", 100000, normal_timeout_ms},
     {Profile::cell_thread, L"CELL_LV2 · TLS", L"--lv2-cell-thread", 100000, normal_timeout_ms},
     {Profile::cell_ramfs, L"CELL_LV2 · RAMFS", L"--lv2-cell-page-ramfs-summary", 50000000, normal_timeout_ms},
-    {Profile::cell_ramfs_150m, L"CELL_LV2 · RAMFS 150M", L"--lv2-cell-page-ramfs-summary", 150000000, 120000}
+    {Profile::cell_ramfs_150m, L"CELL_LV2 · RAMFS 150M", L"--lv2-cell-page-ramfs-summary", 150000000, 120000},
+    {Profile::validate_cell, L"Проверка · compact", L"--elf-preflight-cell", 0, normal_timeout_ms, true},
+    {Profile::validate_sparse, L"Проверка · sparse", L"--elf-preflight-cell-sparse", 0, normal_timeout_ms, true},
+    {Profile::validate_legacy, L"Проверка · legacy param", L"--elf-preflight-cell-legacy-param", 0, normal_timeout_ms, true},
+    {Profile::validate_psl1ght, L"Проверка · PSL1GHT param", L"--elf-preflight-cell-sparse-psl1ght-param", 0, normal_timeout_ms, true}
 }};
 inline constexpr const Route* route_at(std::ptrdiff_t selection) {
     return selection>=0 && static_cast<std::size_t>(selection)<routes.size()
@@ -107,6 +112,11 @@ inline const wchar_t* validate(const Header& b,std::size_t available,std::uint64
     if(mode==Profile::ppu&&(b[7]||b[8]))return L"Профиль PPU принимает System V ELF с прямой точкой входа (ABI 0). Для компактного CELL_LV2 выберите профиль TLS. Гость не запущен.";
     return nullptr;
 }
+// Description is explicit for both display and log; image-only is never
+// described as an execution budget or successful guest boot.
+inline std::wstring route_scope(const Route& r){
+    return r.image_only?L"только образ · гость не запускается":L"до "+std::to_wstring(r.budget)+L" инструкций";
+}
 // A lexical filename (including .elf) alone cannot produce a launch
 // command. The held file's complete compatible header is required here
 // as well as in the dialog; the child CLI still validates the entire ELF.
@@ -115,7 +125,8 @@ inline std::wstring command(std::wstring_view exe,Profile mode,std::wstring_view
     if(exe.empty()||exe.find(L'"')!=exe.npos||exe.find(L'\0')!=exe.npos||!local_input_path(chosen)||validate(header,available,len,mode))return {};
     const auto* r=route(mode);
     if(!r)return {};
-    auto cmd=quote(exe)+L" "+r->flag+L" "+quote(chosen)+L" "+std::to_wstring(r->budget);
+    auto cmd=quote(exe)+L" "+r->flag+L" "+quote(chosen);
+    if(!r->image_only)cmd+=L" "+std::to_wstring(r->budget);
     return cmd.size()<32767?cmd:std::wstring{};
 }
 }

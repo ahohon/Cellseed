@@ -1,6 +1,6 @@
 # Cellseed Menu 0.29 • Windows x64
 
-Меню запускает пять встроенных демонстраций и поддерживает четыре профиля открытых программ ELF. God of War III пока не запускается. Меню не измеряет игровой FPS.
+Меню запускает пять встроенных демонстраций и поддерживает четыре исполняемых и четыре проверочных профиля открытых программ ELF. God of War III пока не запускается. Меню не измеряет игровой FPS.
 
 ## Как открыть ELF
 
@@ -12,6 +12,13 @@
 | CELL_LV2 · TLS | Компактный дескриптор точки входа, ABI 0x66 версии 0, TLS и ограниченный набор импортов | `--lv2-cell-thread FILE 100000` |
 | CELL_LV2 · RAMFS | Программы CELL_LV2 с тем же ABI, размером страницы по умолчанию и виртуальным файлом вывода | `--lv2-cell-page-ramfs-summary FILE 50000000` |
 | CELL_LV2 · RAMFS 150M | Те же открытые CELL_LV2 ELF, длительные CPU-тесты; увеличенный бюджет исполнения | `--lv2-cell-page-ramfs-summary FILE 150000000` |
+
+| Проверка · compact | Только образ, явный compact CELL_LV2 | `--elf-preflight-cell FILE` |
+| Проверка · sparse | Только образ, явный sparse CELL_LV2 | `--elf-preflight-cell-sparse FILE` |
+| Проверка · legacy param | Только образ, явный компактный legacy process record | `--elf-preflight-cell-legacy-param FILE` |
+| Проверка · PSL1GHT param | Только образ, явный sparse PSL1GHT process record | `--elf-preflight-cell-sparse-psl1ght-param FILE` |
+
+Четыре проверочных режима не запускают гостя и не передают бюджет инструкций. Они показывают результат проверки полного образа в CLI, включая `guest_started=0 retired=0`; успех означает лишь проверенный образ выбранного профиля, а не работающую программу. Лимит времени проверки — 30 секунд. Автоматического угадывания или перехода к другому профилю нет.
 
 **Для CPU-тестов с выводом в файл** выберите третий профиль (не более 50 млн инструкций). Если оригинальные длительные CPU-тесты исчерпывают этот бюджет, выберите четвёртый профиль **CELL_LV2 · RAMFS 150M**. Гостевая программа может открыть `/app_home/output.txt` в оперативной памяти. После завершения виртуальный файл исчезнет. На диске компьютера он не создаётся. В журнале найдите строку `lv2.ramfs.path`. Поле `bytes` показывает объём данных, а поля `opens`, `writes` и `closes` — количество открытий, записей и закрытий. Чтобы не переполнить журнал, профиль не выводит содержимое файла в `data_hex`. Для проверки отдельных байтов используйте CLI с полным выводом `--lv2-cell-page-ramfs FILE 50000000` (или `150000000` для длительного теста).
 
@@ -39,6 +46,8 @@
 
 Выполняйте команды в каталоге `launcher`.
 
-- Команда `make test` запускает переносимые тесты маршрутизации демо и четырёх профилей ELF в Linux/Unix.
+- Команда `make test` запускает переносимые тесты маршрутизации демо и восьми профилей ELF в Linux/Unix.
 - Для LLVM-MinGW UCRT x64 выполните `make win WINCXX=/путь/к/x86_64-w64-mingw32-clang++`. Рядом с `.out/CellseedMenu.exe` разместите собранные отдельно `cellseed.exe`, `rsx-draw.exe` и два файла .bin из таблицы. Их генерирует `rsx-draw-seed/examples/make_fixture.py`.
 - Координаты интерфейса уже включены в `src/scene.inc`. Для пересоздания координат и PNG-макета в Linux выполните `python3 tools/design.py` с Pillow и шрифтами DejaVu Sans/Mono. Реальное окно использует системную рамку, Win32 EDIT и доступные шрифты. Проверка маршрутизации не заменяет интерактивную проверку GUI в Windows.
+
+**Image-only menu routes (English):** four new explicit entries expose the existing compact, sparse, legacy-param and PSL1GHT-param CLI preflights. They pass only the executable, flag and selected input (no instruction budget), preserve the original four execution routes, use the same local/read-only/header rules, and report image validation separately from guest execution. No new executable format or loader behavior is added. For the optional real open-fixture menu routing check, run `.out/homebrew-test /path/to/public-fixtures` after `make test`; pair it with the core's `tools/verify_public_plaintext_loader_profiles.py` exact-hash matrix (see `docs/CELL-PROCESS-PREFLIGHT.md`).

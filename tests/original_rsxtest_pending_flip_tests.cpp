@@ -19,6 +19,8 @@ std::string_view mode;
 bool ref_profile(){return true;}
 bool successful(){return true;}
 bool fourth_mode(){return mode.starts_with("wait-fourth-");}
+bool second_enqueue_mode(){return mode.starts_with("wait-fourth-enqueue-")||mode.starts_with("wait-fourth-put2-");}
+bool second_put_mode(){return mode.starts_with("wait-fourth-put2-");}
 bool completion_mode(){return mode.starts_with("completion-")||fourth_mode();}
 bool wait_mode(){return mode.starts_with("wait-")||completion_mode();}
 bool flip_success(){return mode=="valid"||wait_mode();}
@@ -181,6 +183,8 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
             if(mode!="wait-fourth-gate-off"){CHECK(proc.enable_rsx_indexed_second_draw());CHECK(!proc.enable_rsx_indexed_second_draw());CHECK(!proc.enable_rsx_indexed_wait_acquire_prefix());}
         }else if(mode!="completion-acquire-gate-off"){CHECK(proc.enable_rsx_indexed_wait_acquire_prefix());CHECK(!proc.enable_rsx_indexed_wait_acquire_prefix());}
     }
+    if(second_enqueue_mode()&&mode!="wait-fourth-enqueue-gate-off"){CHECK(proc.enable_gcm_indexed_second_flip_enqueue());CHECK(!proc.enable_gcm_indexed_second_flip_enqueue());}
+    if(second_put_mode()&&mode!="wait-fourth-put2-gate-off"){CHECK(proc.enable_rsx_indexed_second_flip_submission());CHECK(!proc.enable_rsx_indexed_second_flip_submission());}
     CHECK(p.enable_analytical_vrsqrte());CHECK(p.enable_mfocrf_defined_mask());CHECK(p.enable_analytical_vrefp());
     bool first=false,second=false,finished=false,flip_enqueued=false,third=false;std::uint64_t retired=0;Lv2Result r{};
     std::optional<std::array<std::uint32_t,1024>> pending_labels;std::optional<std::uint64_t> pending_clock;
@@ -507,7 +511,7 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                     std::cout<<"WAIT NEXT natural stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" detail="<<r.cpu.detail<<" CURRENT="<<m.read(context+8,4)<<" PUT="<<m.read(put,4)<<" GET="<<m.read(put+4,4)<<std::dec<<" publishes="<<proc.rsx_fifo_stats().publishes<<"\n";
                     if(fourth_mode()){
                     CHECK(next_put&&r.cpu.retired==1&&retired==5253251&&proc.import_calls()==170);
-                    const bool good=mode=="wait-fourth-valid";
+                    const bool good=mode=="wait-fourth-valid"||second_enqueue_mode();
                     CHECK(r.cpu.reason==(good?Stop::budget:Stop::model_limit)&&r.cpu.pc==(good?0x1afbcu:0x1afb8u));
                     CHECK(m.read(put,4)==0x2928u&&m.read(put+4,4)==(good?0x2928u:0x1d04u)&&m.read(put+8,4)==UINT32_MAX);
                     CHECK(proc.rsx_fifo_stats().publishes==(good?4u:3u)&&proc.flip_waiting()->done==deliver&&proc.clock_us()==old_clock);
@@ -541,6 +545,65 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                     }
                     CHECK(labels(m)==post&&snapshot(m,spans[0])==fourth_before[0]&&snapshot(m,font_color)==fourth_font_before);
                     for(unsigned k=0;k<queued_after_mutation.size();++k)CHECK(m.read(ea+0x1d04u+4u*k,4)==queued_after_mutation[k]);
+                    if(second_enqueue_mode()){
+                        const auto after_a=snapshot(m,spans[0]),after_b=snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n}),after_z=snapshot(m,spans[1]);
+                        bool found=false;
+                        for(unsigned k=0;k<10000;++k){
+                            if(const auto* imp3=proc.imports().at_trap(p.pc);imp3&&imp3->nid==0xdc09357eu){found=true;break;}
+                            r=proc.run(p,m,1);retired+=r.cpu.retired;CHECK(r.cpu.reason==Stop::budget);
+                        }
+                        CHECK(found&&retired==5253450&&proc.import_calls()==172&&p.gpr[4]==1u&&p.gpr[3]==context);
+                        CHECK(m.read(context+8,4)==ea+0x2938u&&m.read(put,4)==0x2928u&&m.read(put+4,4)==0x2928u);
+                        CHECK(!proc.flip_waiting()->done&&proc.flip_waiting()->completed_queries==1&&proc.flip_waiting()->resets==2);
+                        if(mode=="wait-fourth-enqueue-stale-label")m.write(bank+0xfe0u,4,1u);
+                        if(mode=="wait-fourth-enqueue-wrong-id")p.gpr[4]=0u;
+                        auto prior_labels=labels(m);
+                        const auto old0=m.read(ea+0x2938u,4),old1=m.read(ea+0x293cu,4);
+                        const bool appended=mode=="wait-fourth-enqueue-valid"||second_put_mode();
+                        r=proc.run(p,m,1);retired+=r.cpu.retired;
+                        CHECK(r.cpu.reason==(appended?Stop::budget:Stop::model_limit)&&retired==5253451&&proc.import_calls()==173);
+                        CHECK(proc.flip_append()->commands==(appended?2u:1u)&&proc.flip_append()->last_id==(appended?1u:0u));
+                        CHECK(m.read(context+8,4)==ea+(appended?0x2940u:0x2938u));
+                        CHECK(m.read(ea+0x2938u,4)==(appended?0x0004feacu:old0)&&m.read(ea+0x293cu,4)==(appended?1u:old1));
+                        CHECK(proc.rsx_fifo_stats().publishes==4&&m.read(put,4)==0x2928u&&m.read(put+4,4)==0x2928u&&!proc.rsx_indexed_pending_flip());
+                        CHECK(labels(m)==prior_labels&&snapshot(m,spans[0])==after_a&&snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==after_b&&snapshot(m,spans[1])==after_z);
+                        CHECK(calls==4&&font_calls==2&&!proc.flip_waiting()->done&&proc.clock_us()==old_clock);
+                        std::cout<<"SECOND SDK ENQUEUE "<<mode<<" result="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" current="<<std::hex<<m.read(context+8,4)<<" put="<<m.read(put,4)<<" get="<<m.read(put+4,4)<<std::dec<<" publications=4; no second publication or completion\n";
+                        if(appended){
+                            bool fifth=false;
+                            for(unsigned k=0;k<10000;++k){
+                                std::uint32_t op=0;
+                                if(m.fetch32(p.pc,op)&&p.pc==0x1afb8&&op==0x913f0000u&&p.gpr[31]==put){
+                                    fifth=true;CHECK(p.gpr[9]==0x2940u&&m.read(put,4)==0x2928u&&m.read(put+4,4)==0x2928u);
+                                    std::vector<std::uint8_t> real;
+                                    for(unsigned io=0x2928;io<0x2940;io+=4){
+                                        auto w=m.read_rsx_io_word(io);CHECK(w&&m.read(ea+io,4)==*w);
+                                        for(unsigned j=0;j<4;++j)real.push_back(static_cast<std::uint8_t>(*w>>(24-8*j)));
+                                    }
+                                    CHECK(real.size()==24u&&be(real,0)==0x00040a74u&&be(real,4)==1u&&be(real,8)==0x00040310u&&be(real,12)==0u&&be(real,16)==0x0004feacu&&be(real,20)==1u);
+                                    write(outdir/"actual-fifth-fifo.bin",real);
+                                    if(mode=="wait-fourth-put2-wrong-id")m.write(ea+0x293cu,4,0u);
+                                    if(mode=="wait-fourth-put2-label-stale"){m.write(bank+0xfe0u,4,1u);prior_labels=labels(m);}
+                                }
+                                r=proc.run(p,m,1);retired+=r.cpu.retired;
+                                if(fifth||r.cpu.reason!=Stop::budget)break;
+                            }
+                            std::cout<<"FIFTH observed stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<std::dec<<"\n";
+                            const bool admitted=mode=="wait-fourth-put2-valid";
+                            CHECK(fifth&&r.cpu.reason==(admitted?Stop::budget:Stop::model_limit)&&r.cpu.pc==(admitted?0x1afbcu:0x1afb8u)&&retired==5253515u&&proc.import_calls()==175u);
+                            CHECK(m.read(put,4)==0x2940u&&m.read(put+4,4)==(admitted?0x2940u:0x2928u)&&proc.rsx_fifo_stats().publishes==(admitted?5u:4u)&&proc.rsx_indexed_pending_flip().has_value()==admitted);
+                            if(admitted){
+                                const auto& pending=*proc.rsx_indexed_pending_flip();
+                                CHECK(pending.selected.id==1&&pending.selected.descriptor==d1&&pending.input_get==0x2928u&&pending.flip_io==0x2938u&&pending.guest_put==0x2940u&&pending.guest_get==0x2940u&&pending.backend_index==254u&&pending.backend_value==2u);
+                                CHECK(pending.uncalibrated_render&&pending.uncalibrated_reference_init&&pending.uncalibrated_dither_quantization);
+                                CHECK(proc.rsx_raster_state()->depth_test==1u&&proc.rsx_indexed_metadata()->reference_init->raw[1]==0u);
+                                CHECK(proc.rsx_indexed_flip_completion_model()->completed->submission.selected.id==0u&&proc.rsx_indexed_flip_completion_model()->acquired->buffer_id==0u);
+                            }
+                            CHECK(!proc.flip_waiting()->done&&proc.flip_waiting()->resets==2u&&proc.flip_waiting()->completed_queries==1u&&proc.clock_us()==old_clock);
+                            CHECK(labels(m)==prior_labels&&snapshot(m,spans[0])==after_a&&snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==after_b&&snapshot(m,spans[1])==after_z);
+                            std::cout<<"FIFTH actual PUT "<<(admitted?"pending logical id1":"refusal")<<" retired="<<retired<<" imports="<<proc.import_calls()<<" put="<<std::hex<<m.read(put,4)<<" get="<<m.read(put+4,4)<<std::dec<<" publications="<<proc.rsx_fifo_stats().publishes<<"; no second completion\n";
+                        }
+                    }
                     return;
 
                     }
@@ -618,7 +681,7 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
 }
 int main(int argc,char** argv){
     CHECK(argc==8||argc==9||argc==10);
-    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());CHECK(!p.enable_rsx_indexed_flip_completion_model());CHECK(!p.enable_rsx_indexed_wait_acquire_prefix());CHECK(!p.enable_rsx_indexed_second_draw());}
+    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());CHECK(!p.enable_rsx_indexed_flip_completion_model());CHECK(!p.enable_rsx_indexed_wait_acquire_prefix());CHECK(!p.enable_rsx_indexed_second_draw());CHECK(!p.enable_gcm_indexed_second_flip_enqueue());CHECK(!p.enable_rsx_indexed_second_flip_submission());}
     auto b=read(argv[1]);auto fifo=read(argv[2]);auto expected=read(argv[4]);auto depth=read(argv[5]);sphere_fp=read(argv[6]);torus_fp=read(argv[7]);
     CHECK(expected.size()==W*H*3&&depth.size()==W*H*4&&sphere_fp.size()==640&&torus_fp.size()==640);
     constexpr std::array<std::string_view,30> modes{"valid","flip-gate-off","flip-bad-depth","flip-bad-blend","flip-bad-header","flip-wrong-id","flip-truncated","flip-late-tail","flip-label-stale","flip-current-stale","wait-valid","wait-bad-context","wait-high-context","wait-bad-callback","wait-stale-current","wait-stale-owner-label","wait-stale-flip-id","wait-stale-get","wait-short-range","completion-valid","completion-event-controls","completion-gate-off","completion-no-event","completion-acquire-gate-off","completion-bad-header","completion-bad-offset","completion-bad-value","completion-stale-slot","completion-stale-owner-label","completion-truncated"};
@@ -626,7 +689,7 @@ int main(int argc,char** argv){
     if(argc==10){const std::filesystem::path ref=argv[9];second_sphere_fp=read(ref/"frame2-sphere-fp.bin");second_torus_fp=read(ref/"frame2-donut-fp.bin");second_rgb=read(ref/"frame2.rgb.bin");second_depth=read(ref/"frame2.depth.bin");
         CHECK(second_sphere_fp.size()==640&&second_torus_fp.size()==640&&second_rgb.size()==W*H*3&&second_depth.size()==W*H*4);
         mode=argv[8];if(mode=="fourth-all"){for(auto m0:fourth_modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}}
-        else{CHECK(std::find(fourth_modes.begin(),fourth_modes.end(),mode)!=fourth_modes.end());run_original(b,argv[3],fifo,expected,depth);}
+        else{CHECK(std::find(fourth_modes.begin(),fourth_modes.end(),mode)!=fourth_modes.end()||mode=="wait-fourth-enqueue-valid"||mode=="wait-fourth-enqueue-gate-off"||mode=="wait-fourth-enqueue-stale-label"||mode=="wait-fourth-enqueue-wrong-id"||mode=="wait-fourth-put2-valid"||mode=="wait-fourth-put2-gate-off"||mode=="wait-fourth-put2-wrong-id"||mode=="wait-fourth-put2-label-stale");run_original(b,argv[3],fifo,expected,depth);}
     }else if(argc==9){mode=argv[8];CHECK(std::find(modes.begin(),modes.end(),mode)!=modes.end());run_original(b,argv[3],fifo,expected,depth);}
     else for(auto m0:modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}
     std::cout<<"original-indexed-pending-flip checks="<<checks<<"; explicit uncalibrated ideal render and synchronous label, no physical frame/flip claim\n";

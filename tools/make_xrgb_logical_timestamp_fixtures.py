@@ -3,7 +3,7 @@
 import argparse, struct
 from pathlib import Path
 from make_gcm_first_segment_fixture import image as base
-MODES=('valid','uncommitted','bad-index','high-index')
+MODES=('valid','uncommitted','bad-index','high-index','repeat-reversed')
 def label_value(index):return (0x12345678 + index * 0x0103070b) & 0xffffffff
 def image(mode,index):
     assert mode in MODES and 0<=index<=255
@@ -90,8 +90,11 @@ def image(mode,index):
     if mode!='no-query':call(6);eq(3,1)
     args(201 if mode=='bad-duration' else 200);sys(141);eq(3,0)
     call(6);eq(3,0);call(1)
-    args(2 if mode=='bad-index' else 0)
-    call(7);eq(3,1);args(1);call(7);eq(3,3)
+    if mode=='repeat-reversed':
+        for report in (1,0,1,0):args(report);call(7);eq(3,3 if report else 1)
+    else:
+        args(2 if mode=='bad-index' else 0)
+        call(7);eq(3,1);args(1);call(7);eq(3,3)
 
 
     imm(3,0);add(0x48000008)
@@ -103,4 +106,4 @@ def image(mode,index):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('directory',type=Path);a=p.parse_args();d=a.directory;d.mkdir(parents=True,exist_ok=True)
     for mode in MODES: (d/f'{mode}.elf').write_bytes(image(mode,255))
-    (d/'complete.stamp').write_text('4 owned logical timestamp fixtures\n')
+    (d/'complete.stamp').write_text('5 owned logical timestamp fixtures\n')

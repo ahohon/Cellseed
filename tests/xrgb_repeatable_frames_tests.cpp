@@ -12,9 +12,9 @@ std::string mode;
 #define CHECK(b) do{++checks;if(!(b)){std::cerr<<mode<<":"<<__LINE__<<": " #b "\n";std::abort();}}while(false)
 constexpr std::uint64_t reports=0x60300000,control=0x60100040;
 constexpr std::uint64_t color=std::uint64_t(Memory::rsx_local_base)+0x100,other=std::uint64_t(Memory::rsx_local_base)+0x500,depth=std::uint64_t(Memory::rsx_local_base)+0x300;
-void examine(const std::filesystem::path& path,std::string_view kind,bool enable=true){
-    mode=std::string(kind)+(enable?"":" predecessor");
-    const unsigned limit=kind=="three"?3u:4u,expected=enable?(kind=="four"?4u:kind=="three"?3u:2u):1u;
+void examine(const std::filesystem::path& path,std::string_view kind,bool enable=true,unsigned explicit_limit=0){
+    mode=std::string(kind)+(enable?"":" predecessor")+(explicit_limit?" limit="+std::to_string(explicit_limit):"");
+    const unsigned limit=explicit_limit?explicit_limit:(kind=="three"?3u:4u),expected=enable?(kind=="four"||kind=="three"?limit:2u):1u;
     std::ifstream in(path/(std::string(kind)+".elf"),std::ios::binary);CHECK(in);std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in),{}};
     Memory m(1u<<25);auto e=load_elf(b,m,{false,true});CHECK(e);
     Ppu p;p.pc=e.entry;p.gpr[2]=e.toc;p.gpr[11]=e.environment;p.gpr[12]=0x100000;
@@ -90,5 +90,6 @@ int main(int argc,char** argv){
     CHECK(argc==2);const std::filesystem::path dir(argv[1]);
     for(std::string_view kind:{"four","three","bad-tail","stale-slot","bad-id","rebind"})examine(dir,kind);
     examine(dir,"three",false);
-    std::cout<<"Explicit repeatable XRGB epoch checks="<<checks<<" cases=7; 3/4 finite caps, alternating registered buffers and immutable archive, no physical cadence\\n";
+    examine(dir,"three",true,2);
+    std::cout<<"Explicit repeatable XRGB epoch checks="<<checks<<" cases=8; 2/3/4 finite caps, alternating registered buffers and immutable archive, no physical cadence\\n";
 }

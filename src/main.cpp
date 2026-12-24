@@ -243,6 +243,36 @@ int preflight_cell_elf(const char* path, CellImageProfile profile) {
     }
 }
 
+// Image-only static SPU ELF diagnostic. A private bounded local store is
+// populated by the existing loader; no SPU CPU, PC, registers or scheduler.
+int preflight_spu_elf(const char* path, SpuElfNoteProfile profile) {
+    const auto* profile_name=profile==SpuElfNoteProfile::legacy_fixed32?"spu-legacy-name":"spu";
+    const auto report=[&](const char* status) {
+        std::cout << "preflight.profile=" << profile_name << " stage=elf-image status="
+                  << status << " guest_started=0 retired=0\n";
+    };
+    try {
+        const auto data=read_file(input_path(path),4u*1024u*1024u,InputProfile::spu_elf);
+        Memory image(Spu::local_size);
+        const auto elf=load_spu_elf(data,image,profile);
+        if(!elf) {
+            report("rejected");
+            std::cerr << "spu-elf: " << name(elf.status);
+            if(elf.index)std::cerr << " (index " << *elf.index << ')';
+            std::cerr << '\n';
+            return 1;
+        }
+        report("validated-image-only");
+        std::cout << "preflight.entry=0x" << std::hex << elf.entry << std::dec
+                  << " file_bytes=" << data.size() << " local_store_bytes=" << image.size() << '\n';
+        return 0;
+    } catch (const std::exception& e) {
+        report("rejected");
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+
 // Diagnostic execution only of two explicitly pinned plaintext fixtures.
 // This is the existing 0.82 observer profile, not a generic sparse fallback.
 int run_sparse_startup_082(const char* name_arg,std::uint64_t budget) {
@@ -305,6 +335,7 @@ int usage() {
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
               << "       cellseed --elf-preflight-cell FILE | --elf-preflight-cell-sparse FILE (validate image only; no guest execution)\n"
+              << "       cellseed --elf-preflight-spu FILE | --elf-preflight-spu-legacy-name FILE (validate image only; no guest execution)\n"
               << "       cellseed --elf-preflight-cell-legacy-param FILE | --elf-preflight-cell-sparse-psl1ght-param FILE (explicit process record; validate image only; no guest execution)\n"
               << "       cellseed --sce-header-preflight FILE (outer metadata only; execution unsupported)\n"
               << "       cellseed --lv2-cell-sparse-startup-082 FILE [budget] (pinned plaintext diagnostic only; max 100000)\n"
@@ -490,6 +521,11 @@ int main(int argc, char** argv) {
             return preflight_cell_elf(argv[2],profile);
         }
         if (argc < 3 || argc > 4) return usage();
+        if(command=="--elf-preflight-spu" || command=="--elf-preflight-spu-legacy-name") {
+            if(argc!=3)return usage();
+            return preflight_spu_elf(argv[2], command=="--elf-preflight-spu-legacy-name"
+                ? SpuElfNoteProfile::legacy_fixed32 : SpuElfNoteProfile::strict);
+        }
         if(command=="--lv2-cell-sparse-startup-082") {
             std::uint64_t limit=100000;
             if((argc==4 && !parse(argv[3],limit)) || limit>100000)return usage();
