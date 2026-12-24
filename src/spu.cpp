@@ -722,6 +722,32 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 next = target;
                 break;
             }
+            case 0x1b6: { // fsmb: expand low 16 bits of preferred word into byte masks (SPU ISA 1.2 p.85)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
+                const auto bits = gpr[ra][0] & 0xffffu;
+                gpr[rt] = make_bytes([&](unsigned i) {
+                    return (bits & (1u << (15u-i))) ? 0xffu : 0u;
+                });
+                break;
+            }
+            case 0x1b5: { // fsmh: expand low 8 bits of preferred word into halfword masks (SPU ISA 1.2 p.86)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
+                const auto bits = gpr[ra][0] & 0xffu;
+                Quad out{};
+                for (unsigned i=0;i<8;++i)
+                    if(bits & (1u << (7u-i))) out[i/2] |= 0xffffu << (16u*(1u-i%2));
+                gpr[rt]=out;
+                break;
+            }
+            case 0x1b4: { // fsm: expand low 4 bits of preferred word into word masks (SPU ISA 1.2 p.87)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
+                const auto bits = gpr[ra][0] & 0xfu;
+                Quad out{};
+                for (unsigned i=0;i<4;++i)
+                    if(bits & (1u << (3u-i))) out[i]=0xffffffffu;
+                gpr[rt]=out;
+                break;
+            }
             case 0x1b2: { // gbb: pack each architectural byte's low bit into preferred word
                 if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
                 std::uint32_t collected = 0;

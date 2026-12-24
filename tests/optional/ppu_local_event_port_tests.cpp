@@ -14,9 +14,9 @@ U checks=0;
 U read(std::span<const std::uint8_t> b,U at,unsigned n){U r=0;for(unsigned i=0;i<n;++i)r=(r<<8)|b[at+i];return r;}
 struct Harness {
     Memory m{1u<<25};ElfResult e;Lv2Process proc;Ppu p;
-    explicit Harness(std::span<const std::uint8_t> b,bool enabled=true,bool shared=false):e(load_elf(b,m,{false,true,false,true,true})),proc(e.tls){
+    explicit Harness(std::span<const std::uint8_t> b,bool enabled=true,bool shared=false,bool batch_enabled=false,bool idle_rsx=false,bool cleanup=false):e(load_elf(b,m,{false,true,false,true,true})),proc(e.tls){
     CHECK(e&&e.tls&&!e.process_parameters);
-    CHECK(m.enable_large_user_arena());CHECK(proc.enable_spu_resource_limits_reference());CHECK(proc.enable_spu_image_reference());CHECK(proc.enable_spu_group_reference());CHECK(proc.enable_owned_event_queue_reference()&&!proc.enable_owned_event_queue_reference());if(enabled){CHECK(proc.enable_owned_local_event_port_reference()&&!proc.enable_owned_local_event_port_reference());CHECK(proc.enable_owned_event_receive_reference()&&!proc.enable_owned_event_receive_reference());}if(shared)CHECK(proc.enable_spu_thread_reference()&&proc.enable_spu_signal_config_reference()&&proc.enable_spu_user_event_connection_reference()&&proc.enable_spu_group_exception_queue_reference());
+    CHECK(m.enable_large_user_arena());if(idle_rsx)CHECK(proc.enable_rsx_idle_context());CHECK(proc.enable_spu_resource_limits_reference());CHECK(proc.enable_spu_image_reference());CHECK(proc.enable_spu_group_reference());CHECK(!proc.enable_owned_event_tryreceive_reference()&&!proc.enable_owned_event_queue_quiescent_cleanup_reference());CHECK(proc.enable_owned_event_queue_reference()&&!proc.enable_owned_event_queue_reference());if(batch_enabled)CHECK(proc.enable_owned_event_tryreceive_reference()&&!proc.enable_owned_event_tryreceive_reference());if(cleanup)CHECK(proc.enable_owned_event_queue_quiescent_cleanup_reference()&&!proc.enable_owned_event_queue_quiescent_cleanup_reference());if(enabled){CHECK(proc.enable_owned_local_event_port_reference()&&!proc.enable_owned_local_event_port_reference());CHECK(proc.enable_owned_event_receive_reference()&&!proc.enable_owned_event_receive_reference());}if(shared)CHECK(proc.enable_spu_thread_reference()&&proc.enable_spu_signal_config_reference()&&proc.enable_spu_user_event_connection_reference()&&proc.enable_spu_group_exception_queue_reference());
     CHECK(proc.enable_sparse_spinlock_initialize()&&proc.enable_mmapper_address_reservation()&&proc.enable_sparse_spinlock_lock()&&proc.enable_sparse_spinlock_unlock());
     CHECK(proc.enable_mmapper_memory_object()&&proc.enable_mmapper_search_map()&&proc.enable_mapped_lwmutex_create()&&proc.enable_mapped_lwmutex_lock()&&proc.enable_initial_tls_lwmutex_create());CHECK(proc.enable_tls_ro_lwmutex_attributes());
     CHECK(proc.enable_rsxtimestamp_ram_output()&&proc.enable_rsxtimestamp_virtual_chmod());
@@ -28,6 +28,7 @@ struct Harness {
     p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
     CHECK(m.map_main_stack(Memory::stack_bytes));p.gpr[1]=Memory::initial_sp;
     const std::array<std::string_view,1> args{"sputhread.elf"};CHECK(install_entry_arguments(p,m,args,{})&&proc.prepare_sparse_main_tls(p,m,e));
+    CHECK(!proc.enable_owned_event_tryreceive_reference()&&!proc.enable_owned_event_queue_quiescent_cleanup_reference());
     U retired=0;
     while(p.pc!=0x106d0){const auto r=proc.run(p,m,1);retired+=r.cpu.retired;CHECK(retired<10000&&r.cpu.reason==Stop::budget);}
     CHECK(retired==2147&&proc.spu_resource_limits()&&proc.spu_image_reference()&&proc.spu_group_reference()&&!proc.spu_group_reference()->initialized_threads);
@@ -98,12 +99,28 @@ struct Harness {
         execute(Stop::budget,rc);
     }
     void receive(U queue){call(130,queue,dummy,0);auto& expected=q(queue);CHECK(!expected.events.empty());const auto ev=expected.events.front();expected.events.pop_front();execute(Stop::budget,0,0,0,ev);}
+    U batch_out()const{return m.main_stack_begin()+0x80;}
+    U batch_count()const{return batch_out()+4096;}
+    void batch_frame(){p.gpr[1]=m.main_stack_begin()+0x20;for(U i=0;i<4128;++i)m.write(batch_out()-8+i,1,0x79u^(i&0xff));}
+    U batch(U id,U size,U addr,U count,Stop stop=Stop::budget,U code=0){
+        std::array<U,4128> guard{};const auto start=batch_out()-8;
+        for(unsigned i=0;i<guard.size();++i)guard[i]=m.read(start+i,1);
+        U n=0;if(stop==Stop::budget&&!code){
+            auto& fifo=q(id).events;n=std::min<U>(size,fifo.size());
+            for(U i=0;i<n;++i){const auto ev=fifo.front();fifo.pop_front();CHECK(addr>=start&&addr+32*(i+1)<=start+guard.size());for(unsigned j=0;j<4;++j)for(unsigned k=0;k<8;++k)guard[addr-start+i*32+j*8+k]=(ev[j]>>(56-8*k))&255u;}
+            CHECK(count>=start&&count+4<=start+guard.size());for(unsigned k=0;k<4;++k)guard[count-start+k]=(n>>(24-8*k))&255u;
+        }
+        call(131,id,addr,size,count);execute(stop,code);
+        for(unsigned i=0;i<guard.size();++i){CHECK(m.read(start+i,1)==guard[i]);}return n;
+    }
     void complete_original_members(){
         U retired=0;
         while(p.pc!=0x10718){const auto r=proc.run(p,m,1);retired+=r.cpu.retired;if(r.cpu.reason!=Stop::budget)std::cerr<<"member stop pc "<<std::hex<<r.cpu.pc<<" r3 "<<p.gpr[3]<<" r11 "<<p.gpr[11]<<" detail "<<r.cpu.detail<<std::dec<<" reason "<<static_cast<int>(r.cpu.reason)<<" retired "<<retired<<"\n";CHECK(retired<1000&&r.cpu.reason==Stop::budget);}
         CHECK(retired==17&&proc.spu_group_reference()->initialized_threads==1&&proc.spu_thread_references()[0]&&proc.spu_thread_references()[0]->id==0x100);
         member_count=1;verify();
     }
+    U drain_queue(U id){auto& fifo=q(id).events;const auto n=fifo.size();fifo.clear();call(133,id);execute();return n;}
+    U force_destroy_queue(U id){const auto n=q(id).events.size();call(129,id,1);for(auto& slot:queues)if(slot&&slot->id==id){slot.reset();break;}execute();return n;}
     void destroy_queue(U id){call(129,id,0);for(auto& slot:queues)if(slot&&slot->id==id){slot.reset();break;}execute();}
 };
 int main(int argc,char** argv){
@@ -176,5 +193,48 @@ int main(int argc,char** argv){
     {Harness h(b);const auto q=h.create_queue(1);const auto p0=h.create_port(0);h.connect(p0,q);h.send(p0,1,2,3);
         h.call(3,0);const auto r=h.proc.run(h.p,h.m,1);CHECK(r.cpu.reason==Stop::guest_exit&&r.exit_status==0);
         CHECK(!h.proc.spu_group_reference()&&!h.proc.spu_image_reference());for(const auto& port:h.proc.owned_local_event_ports())CHECK(!port);for(const auto& queue:h.proc.owned_event_queues())CHECK(!queue);++cases;}
-    std::cout<<"Owned local PPU event port cases="<<cases<<" checks="<<checks<<" exact FIFO receives="<<received<<" full-queue EBUSY="<<full<<" PASS (modified public startup harness)\n";
+    U batched=0;
+    for(U protocol:{1u,2u})for(U capacity:{1u,2u,7u,16u,42u,127u}){
+        Harness h(b,true,false,true);const auto queue=h.create_queue(capacity,protocol),other=h.create_queue(2,protocol);const auto named=h.create_port(5),anon=h.create_port(0);h.connect(named,queue);h.connect(anon,other);h.send(anon,0x11,0x22,0x33);h.batch_frame();
+        CHECK(h.batch(queue,7,h.batch_out(),h.batch_count())==0);
+        for(U i=0;i<capacity;++i){h.send(named,i,UINT64_MAX-i,0x1234567890abcdefULL^i);}
+        CHECK(h.batch(queue,0,0,h.batch_count())==0);
+        const auto first=std::min<U>(7,capacity);CHECK(h.batch(queue,7,h.batch_out(),h.batch_count())==first);batched+=first;
+        h.send(named,8,7,6);const auto rest=capacity-first+1;CHECK(h.batch(queue,127,h.batch_out(),h.batch_count())==rest);batched+=rest;
+        CHECK(h.batch(queue,1,h.batch_out(),h.batch_count())==0);h.receive(other);++received;
+        h.disconnect(named);h.destroy_port(named);h.disconnect(anon);h.destroy_port(anon);h.destroy_queue(queue);h.destroy_queue(other);++cases;
+    }
+    {Harness h(b,true,false,false);auto q=h.create_queue(2);auto p=h.create_port(4);h.connect(p,q);h.send(p,1,2,3);h.batch_frame();h.batch(q,1,h.batch_out(),h.batch_count(),Stop::unhandled_syscall);++cases;}
+    {Harness h(b,true,false,true);auto q=h.create_queue(2);h.destroy_queue(q);h.batch_frame();h.batch(q,1,h.batch_out(),h.batch_count(),Stop::budget,Harness::esrch);++cases;}
+    {Harness h(b,true,false,true);auto q=h.create_queue(2,1,2);h.batch_frame();h.batch(q,1,h.batch_out(),h.batch_count(),Stop::budget,0x80010002u);++cases;}
+    for(unsigned bad=0;bad<14;++bad){Harness h(b,true,false,true);auto q=h.create_queue(2);auto p=h.create_port(4);h.connect(p,q);h.send(p,1,2,3);h.batch_frame();U a=h.batch_out(),c=h.batch_count(),s=2,id=q;
+        switch(bad){case 0:a=0;break;case 1:a++;break;case 2:a=Memory::stack_end-32;break;case 3:a=0x20000000;break;case 4:c=0;break;case 5:c++;break;case 6:c=a+4;break;case 7:c=Memory::stack_end;break;case 8:s=128;break;case 9:s=UINT64_MAX;break;case 10:id|=0x100000000ULL;break;case 11:a=UINT64_MAX-7;break;case 12:c=UINT64_MAX-3;break;case 13:a=h.p.gpr[1]+0x28;break;}
+        h.batch(id,s,a,c,Stop::model_limit);++cases;
+    }
+    {Harness h(b,true,false,true);auto q=h.create_queue(2);auto p=h.create_port(4);h.connect(p,q);h.send(p,1,2,3);h.batch_frame();h.call(131,q,h.batch_out(),2,h.batch_count());auto foreign=h.p;Memory other(4096);
+        CHECK(h.proc.run(foreign,h.m,1).cpu.retired==0&&h.proc.run(h.p,other,1).cpu.retired==0);h.verify();CHECK(h.batch(q,2,h.batch_out(),h.batch_count())==1);++batched;++cases;}
+    for(bool cleanup:{false,true}){Harness h(b,true,false,true,true,cleanup);const auto queue=h.create_queue(2);const auto port=h.create_port(5);h.connect(port,queue);h.send(port,1,2,3);h.batch_frame();
+        const auto output=h.batch_out();h.call(668,output,output+8,0x100000,8);h.p.gpr[7]=0x300000;h.p.gpr[8]=16;h.p.gpr[9]=8;h.execute();CHECK(h.m.rsx_local_size()==0x100000);const auto handle=h.m.read(output,4);
+        h.call(670,output+16,output+24,output+32,output+40);h.p.gpr[7]=handle;h.p.gpr[8]=0x200;h.execute();const auto context=h.m.read(output+16,4);const auto driver=h.m.read(output+32,8);const auto rsx_queue=h.m.read(driver+0x12d0,4);CHECK(rsx_queue==0x8d000001&&queue==0x8d010000&&h.m.has_rsx_context());
+        if(cleanup){h.call(133,rsx_queue);h.execute(Stop::budget,Harness::esrch);h.call(129,rsx_queue,1);h.execute(Stop::budget,Harness::esrch);CHECK(h.m.has_rsx_context());}
+        h.m.write(h.batch_count(),4,0xaabbccdd);h.call(131,rsx_queue,0,0,h.batch_count());h.execute();CHECK(h.m.read(h.batch_count(),4)==0);
+        CHECK(h.batch(queue,127,output,h.batch_count())==1);++batched;h.disconnect(port);h.destroy_port(port);h.destroy_queue(queue);h.batch(queue,1,output,h.batch_count(),Stop::budget,Harness::esrch);
+        h.call(671,context);h.execute();h.call(669,handle);h.execute();CHECK(!h.m.has_rsx_context()&&!h.m.rsx_local_size());++cases;}
+    U drained=0,discarded=0;
+    for(U protocol:{1u,2u})for(U capacity:{1u,7u,42u,127u}){
+        Harness h(b,true,false,true,false,true);const auto queue=h.create_queue(capacity,protocol),other=h.create_queue(2,protocol);const auto p=h.create_port(5),op=h.create_port(1);h.connect(p,queue);h.connect(op,other);h.send(op,0x33,0x44,0x55);
+        CHECK(h.drain_queue(queue)==0);for(U i=0;i<capacity;++i){h.send(p,i,UINT64_MAX-i,0x1234+i);}CHECK(h.drain_queue(queue)==capacity);drained+=capacity;CHECK(h.drain_queue(queue)==0);
+        h.send(p,0x111,0x222,0x333);h.receive(queue);++received;for(U i=0;i<capacity;++i){h.send(p,i,0x53,0x42);}
+        h.disconnect(p);h.destroy_port(p);CHECK(h.force_destroy_queue(queue)==capacity);discarded+=capacity;h.call(133,queue);h.execute(Stop::budget,Harness::esrch);h.call(129,queue,1);h.execute(Stop::budget,Harness::esrch);
+        const auto replacement=h.create_queue(1,protocol);CHECK(replacement!=queue);CHECK(h.force_destroy_queue(replacement)==0);h.receive(other);++received;h.disconnect(op);h.destroy_port(op);h.destroy_queue(other);++cases;
+    }
+    {Harness h(b,true,true,true,false,true);const auto q=h.create_queue(16,1,1,0x4242);h.complete_original_members();const auto p=h.create_port(0x55);h.connect(p,q);h.call(191,0x100,q,1,7);h.user_queue=q;h.execute();h.call(185,0x04000100,q,2);h.exception_queue=q;h.execute();h.send(p,1,2,3);CHECK(h.drain_queue(q)==1);++drained;
+        h.send(p,4,5,6);h.receive(q);++received;h.disconnect(p);h.destroy_port(p);h.call(171,0x04000100);h.live_group=false;h.user_queue=h.exception_queue=0;h.execute(Stop::budget,0,0,0,{},Spu::local_size);CHECK(h.force_destroy_queue(q)==0);++cases;}
+    for(unsigned mode=0;mode<3;++mode){Harness h(b,true,true,true,false,true);const auto q=h.create_queue(16,1,1,0x4242);h.complete_original_members();if(mode==0){const auto p=h.create_port(9);h.connect(p,q);}if(mode==1){h.call(191,0x100,q,1,7);h.user_queue=q;h.execute();}if(mode==2){h.call(185,0x04000100,q,2);h.exception_queue=q;h.execute();}h.call(129,q,1);h.execute(Stop::model_limit);++cases;}
+    for(unsigned mode=0;mode<2;++mode){Harness h(b);const auto q=h.create_queue(1);const auto p=h.create_port(5);h.connect(p,q);h.send(p,1,2,3);h.disconnect(p);h.destroy_port(p);h.call(mode?129:133,q,mode);h.execute(mode?Stop::model_limit:Stop::unhandled_syscall);++cases;}
+    for(unsigned mode=0;mode<3;++mode){Harness h(b,true,false,true,false,true);const auto q=h.create_queue(1);const auto p=h.create_port(5);h.connect(p,q);h.send(p,1,2,3);h.disconnect(p);h.destroy_port(p);h.call(mode==2?133:129,mode==2?q+0x100000000ULL:q,mode==1?2:0);h.execute(Stop::model_limit);++cases;}
+    for(U n:{U{129},U{133}}){Harness h(b,true,false,true,false,true);const auto q=h.create_queue(2,1,2);h.call(n,q,1);h.execute(Stop::model_limit);++cases;}
+    for(U n:{U{129},U{133}}){Harness h(b,true,false,true,false,true);const auto q=h.create_queue(1);const auto p=h.create_port(5);h.connect(p,q);h.send(p,1,2,3);h.disconnect(p);h.destroy_port(p);h.call(n,q,1);auto foreign=h.p;Memory other(4096);
+        CHECK(h.proc.run(foreign,h.m,1).cpu.retired==0&&h.proc.run(h.p,other,1).cpu.retired==0);h.verify();if(n==129){CHECK(h.force_destroy_queue(q)==1);++discarded;}else{CHECK(h.drain_queue(q)==1);++drained;h.destroy_queue(q);}++cases;}
+    std::cout<<"Owned local PPU event port cases="<<cases<<" checks="<<checks<<" exact FIFO receives="<<received<<" exact batch dequeues="<<batched<<" drain events="<<drained<<" force discarded="<<discarded<<" full-queue EBUSY="<<full<<" PASS (modified public startup harness)\n";
 }

@@ -3375,22 +3375,43 @@ Stop Lv2Process::gcm_xrgb_logical_timestamp_import(Ppu& p,Memory& m) noexcept {
 Stop Lv2Process::gcm_indexed_wait_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     // Only the explicit, owned indexed pending submission permits this void SDK append.
     // This does not consume any queue, produce a completion, or modify labels.
+    const bool second=gcm_indexed_second_wait_flip_enqueue_enabled_ && rsx_indexed_pending_flip_ &&
+        rsx_indexed_pending_flip_->selected.id==1 && rsx_indexed_second_draw_ &&
+        rsx_indexed_flip_completion_model_ && rsx_indexed_flip_completion_model_->completed &&
+        rsx_indexed_flip_completion_model_->acquired && gcm_indexed_wait_flip_ea_;
     if(main_cpu_!=&p || main_memory_!=&m || terminal_ || thread_pair_ ||
-       gcm_indexed_wait_flip_ea_ || !rsx_indexed_pending_flip_ ||
+       (second?gcm_indexed_second_wait_flip_ea_:gcm_indexed_wait_flip_ea_) || !rsx_indexed_pending_flip_ ||
        !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
-       flip_waiting_->resets!=1 || flip_waiting_->completed_queries ||
-       !flip_append_ || flip_append_->commands!=1 || !gcm_first_segment_ ||
+       flip_waiting_->resets!=(second?2u:1u) || flip_waiting_->completed_queries!=(second?1u:0u) ||
+       !flip_append_ || flip_append_->commands!=(second?2u:1u) || !gcm_first_segment_ ||
        !rsx_context_ || !rsx_context_->fifo_ready || rsx_context_->pending ||
        !m.has_rsx_context() || !m.has_rsx_device() || !display_setup_ ||
        !rsx_surface_state_ || !rsx_surface_state_->complete ||
        !rsx_indexed_backend_label_model_ || !rsx_indexed_backend_label_model_->committed ||
        !rsx_idle_barrier_model_ || !rsx_idle_barrier_model_->committed ||
-       rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || rsx_fifo_stats_.publishes!=3)
+       rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || rsx_fifo_stats_.publishes!=(second?5u:3u))
         return Stop::model_limit;
     const auto& g=*gcm_first_segment_;
     const auto& f=*rsx_indexed_pending_flip_;
     const auto& ctx=*rsx_context_;
-    const auto& prior=*rsx_indexed_backend_label_model_->committed;
+    const auto& prior=second?*rsx_indexed_second_draw_:*rsx_indexed_backend_label_model_->committed;
+    if(second){
+        const auto& completed=*rsx_indexed_flip_completion_model_->completed;
+        const auto& acquire=*rsx_indexed_flip_completion_model_->acquired;
+        if(completed.submission.selected.id!=0 || completed.submission.context_id!=ctx.id ||
+           completed.wait_ea!=*gcm_indexed_wait_flip_ea_ || acquire.context_id!=ctx.id ||
+           acquire.buffer_id!=0 || acquire.guest_put!=prior.output_get || acquire.guest_ref!=ctx.fifo_ref ||
+           prior.release.before!=completed.submission.backend_value || prior.release.before!=1u ||
+           prior.release.value!=2u || flip_waiting_->waiting_queries ||
+           m.data_prefix(reports+0x10,16,false)!=16 || m.read(reports+0x10,4)!=0 ||
+           m.read(reports+0x14,4)!=completed.previous_slot[1] ||
+           m.read(reports+0x18,4)!=completed.previous_slot[2] ||
+           m.read(reports+0x1c,4)!=completed.previous_slot[3] ||
+           m.read_rsx_io_word(acquire.input_get)!=0x00080064u ||
+           m.read_rsx_io_word(acquire.input_get+4u)!=0x10u ||
+           m.read_rsx_io_word(acquire.input_get+8u)!=0u)
+            return Stop::model_limit;
+    }
     const auto& d=f.selected.descriptor;
     const auto& surface=*rsx_surface_state_;
     const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
@@ -3426,7 +3447,7 @@ Stop Lv2Process::gcm_indexed_wait_flip_enqueue_import(Ppu& p,Memory& m) noexcept
     m.write(current+4,4,0x10u);     // reserved flip slot1; not released here
     m.write(current+8,4,0u);
     m.write(g.context+8,4,current+12u);
-    gcm_indexed_wait_flip_ea_=static_cast<std::uint32_t>(current);
+    (second?gcm_indexed_second_wait_flip_ea_:gcm_indexed_wait_flip_ea_)=static_cast<std::uint32_t>(current);
     return Stop::running; // void: all argument registers unchanged
 }
 bool Lv2Process::valid_rsx_indexed_completion_context(const Memory& m,bool delivered,std::uint32_t published) const noexcept {
@@ -5005,13 +5026,55 @@ Stop Lv2Process::receive_owned_event(Ppu& p,Memory& m) noexcept {
     }
     return Stop::model_limit;
 }
-Stop Lv2Process::destroy_owned_event_queue(Ppu& p,Memory& m) noexcept {
-    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || p.gpr[4] || !valid_spu_group_exception_connection() ||
-       !valid_owned_local_event_ports())return Stop::model_limit;
+Stop Lv2Process::tryreceive_owned_events(Ppu& p,Memory& m) noexcept {
+    const auto id=p.gpr[3],out=p.gpr[4],size=p.gpr[5],count=p.gpr[6],sp=p.gpr[1];
+    // Entire requested stack output span and independent count validated before any FIFO change.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || id>UINT32_MAX ||
+       !valid_owned_local_event_ports() || !valid_spu_group_exception_connection())return Stop::model_limit;
+    const auto ret=[&](std::uint32_t rc){p.gpr[3]=signed_result(rc);return Stop::running;};
+    for(auto& q:owned_event_queues_)if(q&&q->id==id){
+        if(q->type!=1)return ret(invalid);
+        if(q->waiters || !q->capacity || q->capacity>127 || q->pending>q->capacity || q->storage.size()!=q->capacity || size>127 ||
+           sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 || (count&3) || count<sp+0x30 ||
+           count>Memory::stack_end-4 || m.data_prefix(count,4,true)!=4)return Stop::model_limit;
+        const auto bytes=size*32;
+        if(size && ((out&7) || out<sp+0x30 || out>Memory::stack_end-bytes ||
+                    m.data_prefix(out,bytes,true)!=bytes || (out<count+4 && count<out+bytes)))return Stop::model_limit;
+        const auto actual=std::min<std::uint64_t>(size,q->pending);
+        for(std::size_t i=0;i<actual;++i)for(unsigned j=0;j<4;++j)m.write(out+32*i+8*j,8,q->storage[i][j]);
+        m.write(count,4,actual);
+        if(actual){
+            std::move(q->storage.begin()+static_cast<std::ptrdiff_t>(actual),q->storage.begin()+q->pending,q->storage.begin());
+            q->pending-=static_cast<std::uint32_t>(actual);
+            std::fill(q->storage.begin()+q->pending,q->storage.end(),std::array<std::uint64_t,4>{});
+        }
+        return ret(0);
+    }
+    return ret(0x80010005u); // ESRCH
+}
+Stop Lv2Process::drain_owned_event_queue(Ppu& p,Memory& m) noexcept {
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || p.gpr[3]>UINT32_MAX ||
+       !valid_spu_group_exception_connection() || !valid_owned_local_event_ports())return Stop::model_limit;
     for(auto& q:owned_event_queues_)if(q&&q->id==p.gpr[3]){
-        if(q->pending||q->ports||q->waiters||q->group_exception_refs||q->local_port_refs||q->storage.size()!=q->capacity)return Stop::model_limit;
+        if(q->type!=1 || !q->capacity || q->capacity>127 || q->pending>q->capacity || q->waiters || q->storage.size()!=q->capacity)return Stop::model_limit;
+        // Clear only queued payloads; keep owners, links and identifier live.
+        std::fill(q->storage.begin(),q->storage.end(),Lv2OwnedEventQueueReference::Event{});q->pending=0;
+        p.gpr[3]=0;return Stop::running;
+    }
+    p.gpr[3]=signed_result(0x80010005u);return Stop::running; // ESRCH
+}
+Stop Lv2Process::destroy_owned_event_queue(Ppu& p,Memory& m) noexcept {
+    const bool force=p.gpr[4]==1&&owned_event_queue_quiescent_cleanup_enabled_;
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || (p.gpr[4]&&!force) || !valid_spu_group_exception_connection() ||
+       !valid_owned_local_event_ports() || (force&&(!tls_ready_||p.gpr[3]>UINT32_MAX)))return Stop::model_limit;
+    for(auto& q:owned_event_queues_)if(q&&q->id==p.gpr[3]){
+        if((!force&&q->pending)||q->ports||q->waiters||q->group_exception_refs||q->local_port_refs||q->storage.size()!=q->capacity)return Stop::model_limit;
+        if(force&&(q->type!=1||!q->capacity||q->capacity>127||q->pending>q->capacity))return Stop::model_limit;
+        // A quiescent forced destruction owns no live links or waiters. It
+        // only discards this queue's bounded storage, never cancels a thread.
         q.reset();p.gpr[3]=0;return Stop::running;
     }
+    if(force){p.gpr[3]=signed_result(0x80010005u);return Stop::running;}
     return Stop::model_limit;
 }
 Stop Lv2Process::initialize_spurs_attribute(Ppu& p,Memory& m) noexcept {
@@ -6279,6 +6342,8 @@ Lv2Result Lv2Process::run_thread_pair(Ppu& main,Memory& mem,std::uint64_t budget
 }
 Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
     if(thread_pair_)return run_thread_pair(ppu,memory,budget);
+    if(budget && owned_main_stack_page_query_enabled_ && main_cpu_ && (main_cpu_!=&ppu || main_memory_!=&memory))
+        return {{Stop::model_limit,0,ppu.pc,0}};
     if(budget && main_priority_ && (main_priority_->cpu!=&ppu || main_priority_->memory!=&memory))
         return {{Stop::model_limit,0,ppu.pc,0}};
     // Pin the logical main thread before its first guest instruction (regardless of
@@ -6659,6 +6724,26 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
+        case 351: { // sys_memory_get_page_attribute: owned main-stack reference only
+            if(!owned_main_stack_page_query_enabled_){
+                trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            const auto addr=ppu.gpr[3],out=ppu.gpr[4],begin=std::uint64_t(memory.main_stack_begin());
+            // No host addresses, other mappings, unmapped guards, worker
+            // metadata or physical rights. Validate the entire 24-byte
+            // guest output before writing any field.
+            if(main_cpu_!=&ppu || main_memory_!=&memory || addr<begin || addr>=Memory::stack_end ||
+               ppu.gpr[1]<begin || ppu.gpr[1]>=Memory::stack_end || memory.data_prefix(addr,1,false)!=1 ||
+               (out&7) || out<begin || out>Memory::stack_end-24 || memory.data_prefix(out,24,true)!=24 ||
+               !memory.valid_output(out,8) || !memory.valid_output(out+8,8) || !memory.valid_output(out+16,8)){
+                trap.reason=Stop::model_limit;terminal_=Lv2Result{trap,number};return *terminal_;
+            }
+            memory.write(out,8,0x40000); // read-write in this owned reference
+            memory.write(out+8,8,8);     // PPU-thread access only in this profile
+            memory.write(out+16,4,0x1000);
+            memory.write(out+20,4,0);
+            ppu.gpr[3]=0;break;
+        }
         case 348: case 352: { // process-private allocation and quota query
             if(const auto outcome=query_or_allocate_memory(number,ppu,memory);outcome!=Stop::running){
                 trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
@@ -6691,6 +6776,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
+        case 133: { // quiescent owned PPU queue drain, separately opted in
+            if(!owned_event_queue_quiescent_cleanup_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=drain_owned_event_queue(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 134: case 135: case 136: case 137: case 138: {
             if(!owned_local_event_port_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
             const auto outcome=owned_local_event_port_syscall(number,ppu,memory);
@@ -6698,7 +6789,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             break;
         }
         case 131: case 670: case 671: {
-            const auto outcome=rsx_idle_context_ && !gcm_first_segment_enabled_ && !(number==131 && has_owned_event_queue_id(ppu.gpr[3]))?rsx_context_syscall(number,ppu,memory):Stop::unhandled_syscall;
+            // The owned namespace is disjoint from idle RSX queue IDs, including stale owned IDs.
+            const bool owned_try=number==131 && owned_event_tryreceive_reference_enabled_ &&
+                (!rsx_idle_context_ || (ppu.gpr[3]>=0x8d010000u&&ppu.gpr[3]<=0x8d0100ffu));
+            const auto outcome=owned_try?tryreceive_owned_events(ppu,memory):
+                (rsx_idle_context_ && !gcm_first_segment_enabled_ && !(number==131 && has_owned_event_queue_id(ppu.gpr[3]))?rsx_context_syscall(number,ppu,memory):Stop::unhandled_syscall);
             if(outcome!=Stop::running){
                 trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;
             }

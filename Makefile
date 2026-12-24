@@ -3649,3 +3649,46 @@ test-spu-cntb-086: $(BUILD)/spu_cntb_086
 	$(BUILD)/spu_cntb_086
 $(BUILD)/spu_cntb_086: tests/spu_cntb_086.cpp $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-ppu-vmx-partial-memory
+test: test-ppu-vmx-partial-memory
+test-ppu-vmx-partial-memory: $(BUILD)/ppu_vmx_partial_memory_tests
+	$(BUILD)/ppu_vmx_partial_memory_tests
+$(BUILD)/ppu_vmx_partial_memory_tests: tests/ppu_vmx_partial_memory_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-ppu-lhax
+test: test-ppu-lhax
+test-ppu-lhax: $(BUILD)/ppu_lhax_tests
+	$(BUILD)/ppu_lhax_tests
+$(BUILD)/ppu_lhax_tests: tests/ppu_lhax_tests.cpp $(BUILD)/memory.o $(BUILD)/ppu.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fsmb-087
+test: test-spu-fsmb-087
+test-spu-fsmb-087: $(BUILD)/spu_fsmb_087
+	$(BUILD)/spu_fsmb_087
+$(BUILD)/spu_fsmb_087: tests/spu_fsmb_087.cpp $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fsmh-088
+test: test-spu-fsmh-088
+test-spu-fsmh-088: $(BUILD)/spu_fsmh_088
+	$(BUILD)/spu_fsmh_088
+$(BUILD)/spu_fsmh_088: tests/spu_fsmh_088.cpp $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-spu-fsm-089
+test: test-spu-fsm-089
+test-spu-fsm-089: $(BUILD)/spu_fsm_089
+	$(BUILD)/spu_fsm_089
+$(BUILD)/spu_fsm_089: tests/spu_fsm_089.cpp $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+
+# Owned single-main stack-page metadata reference, never enabled by CLI.
+.PHONY: test-owned-main-stack-page-query
+test: test-owned-main-stack-page-query
+$(BUILD)/owned_main_stack_page_query_tests: tests/owned_main_stack_page_query_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-owned-main-stack-page-query: $(BUILD)/owned_main_stack_page_query_tests
+	$(BUILD)/owned_main_stack_page_query_tests

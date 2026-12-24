@@ -1104,6 +1104,31 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqr
                     } else mem.write(ea,bytes,vector_get(vr[rt],index,bytes));
                     break;
                 }
+                // Cell-specific partial-quadword left/right vector memory operations.
+                // IBM Vector/SIMD PEM 2.07c tables 4-15/4-17: the Last forms
+                // differ only by a cache hint (no cache model here).
+                if (xo==519 || xo==551 || xo==775 || xo==807 ||
+                    xo==647 || xo==679 || xo==903 || xo==935) {
+                    if (rc) return unsupported;
+                    const bool store=(xo&128u)!=0, right=(xo&32u)!=0;
+                    const auto ea=base+gpr[rb];
+                    const auto offset=static_cast<unsigned>(ea&15u);
+                    const auto address=right?ea-offset:ea;
+                    const unsigned count=right?offset:16u-offset;
+                    const unsigned first=right?16u-offset:0u;
+                    // A right operation at an aligned EA has no storage
+                    // operand bytes. Otherwise require the entire backed
+                    // span, not the untouched half or extra cache-line bytes.
+                    if(count && !mem.covers(address,count))return {Stop::memory,retired,cia,w};
+                    if(store) {
+                        if(count)mem.copy(address,std::span<const std::uint8_t>(vr[rt]).subspan(first,count));
+                    } else {
+                        Ppu::Vector data{};
+                        for(unsigned i=0;i<count;++i)data[first+i]=static_cast<std::uint8_t>(mem.read(address+i,1));
+                        vr[rt]=data;
+                    }
+                    break;
+                }
                 if (xo==103 || xo==359 || xo==231 || xo==487) { // LVX/LVXL/STVX/STVXL
                     if (rc) return unsupported;
                     const auto ea = (base + gpr[rb]) & ~std::uint64_t{15};
@@ -1130,11 +1155,12 @@ Result execute(Ppu& cpu, Memory& mem, std::uint64_t budget,bool analytical_vrsqr
                     if (update) gpr[ra] = ea;
                     break;
                 }
-                if (xo == 21u || xo == 23u || xo == 87u || xo == 149u || xo == 151u || xo == 341u) { // ldx, lwzx, lbzx, stdx, stwx, lwax (no update); Rc reserved
+                if (xo == 21u || xo == 23u || xo == 87u || xo == 149u || xo == 151u || xo == 341u || xo == 343u) { // ldx, lwzx, lbzx, stdx, stwx, lwax, lhax (no update); Rc reserved
                     if (rc) return unsupported;
                     const auto ea = base + gpr[rb];
                     if (xo == 149u || xo == 151u) mem.write(ea, xo == 151u ? 4u : 8u, gpr[rt]);
                     else if (xo == 341u) gpr[rt] = sext(static_cast<std::uint32_t>(mem.read(ea,4)),32);
+                    else if (xo == 343u) gpr[rt] = sext(static_cast<std::uint32_t>(mem.read(ea,2)),16);
                     else gpr[rt] = mem.read(ea, xo == 87u ? 1u : xo == 23u ? 4u : 8u);
                     break;
                 }

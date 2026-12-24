@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace homebrew {
-enum class Profile { ppu, cell_thread, cell_ramfs, cell_ramfs_150m, validate_cell, validate_sparse, validate_legacy, validate_psl1ght };
+enum class Profile { ppu, cell_thread, cell_ramfs, cell_ramfs_150m, validate_cell, validate_sparse, validate_legacy, validate_psl1ght, validate_spu, validate_spu_legacy };
 inline constexpr std::uint64_t normal_timeout_ms=30000;
 inline constexpr std::size_t default_route_index=0;
 struct Route {
@@ -18,7 +18,7 @@ struct Route {
     std::uint64_t timeout_ms;
     bool image_only=false;
 };
-inline constexpr std::array<Route,8> routes{{
+inline constexpr std::array<Route,10> routes{{
     {Profile::ppu, L"PPU · прямой вход", L"--elf", 100000, normal_timeout_ms},
     {Profile::cell_thread, L"CELL_LV2 · TLS", L"--lv2-cell-thread", 100000, normal_timeout_ms},
     {Profile::cell_ramfs, L"CELL_LV2 · RAMFS", L"--lv2-cell-page-ramfs-summary", 50000000, normal_timeout_ms},
@@ -26,7 +26,9 @@ inline constexpr std::array<Route,8> routes{{
     {Profile::validate_cell, L"Проверка · compact", L"--elf-preflight-cell", 0, normal_timeout_ms, true},
     {Profile::validate_sparse, L"Проверка · sparse", L"--elf-preflight-cell-sparse", 0, normal_timeout_ms, true},
     {Profile::validate_legacy, L"Проверка · legacy param", L"--elf-preflight-cell-legacy-param", 0, normal_timeout_ms, true},
-    {Profile::validate_psl1ght, L"Проверка · PSL1GHT param", L"--elf-preflight-cell-sparse-psl1ght-param", 0, normal_timeout_ms, true}
+    {Profile::validate_psl1ght, L"Проверка · PSL1GHT param", L"--elf-preflight-cell-sparse-psl1ght-param", 0, normal_timeout_ms, true},
+    {Profile::validate_spu, L"Проверка · SPU strict", L"--elf-preflight-spu", 0, normal_timeout_ms, true},
+    {Profile::validate_spu_legacy, L"Проверка · SPU legacy", L"--elf-preflight-spu-legacy-name", 0, normal_timeout_ms, true}
 }};
 inline constexpr const Route* route_at(std::ptrdiff_t selection) {
     return selection>=0 && static_cast<std::size_t>(selection)<routes.size()
@@ -37,6 +39,11 @@ inline constexpr const Route* route(Profile p) {
     return nullptr;
 }
 constexpr std::uint64_t max_file=64ull*1024*1024;
+constexpr std::uint64_t max_spu_file=4ull*1024*1024;
+inline constexpr bool is_spu(Profile p){return p==Profile::validate_spu || p==Profile::validate_spu_legacy;}
+inline constexpr std::size_t header_bytes(Profile p){return is_spu(p)?52u:64u;}
+inline constexpr std::uint64_t file_limit(Profile p){return is_spu(p)?max_spu_file:max_file;}
+
 inline wchar_t lower_ascii(wchar_t c){return c>=L'A'&&c<=L'Z'?wchar_t(c+32):c;}
 // The extension is never a format decision. Keep the existing absolute
 // local-drive lexical restrictions; handle-level checks follow in menu.cpp.
@@ -81,8 +88,9 @@ inline std::size_t initial_read_size(std::uint64_t len) noexcept {
 }
 // Only a candidate plaintext ELF of an allowed size is read beyond its
 // signature. No payload, nested header, or offsets are read by the menu.
-inline std::size_t remaining_elf_header(const Header& b,std::size_t available,std::uint64_t len) noexcept {
-    return available==4&&classify_prefix(b,available)==Format::elf&&len>=b.size()&&len<=max_file?b.size()-available:0u;
+inline std::size_t remaining_elf_header(const Header& b,std::size_t available,std::uint64_t len,Profile mode) noexcept {
+    const auto needed=header_bytes(mode);
+    return route(mode)&&available==4&&classify_prefix(b,available)==Format::elf&&len>=needed&&len<=file_limit(mode)?needed-available:0u;
 }
 // Full CRT argument quoting, including quotes and a trailing run of backslashes.
 inline std::wstring quote(std::wstring_view s){
@@ -102,12 +110,21 @@ inline const wchar_t* validate(const Header& b,std::size_t available,std::uint64
     case Format::unknown:return L"Неизвестная сигнатура. Поддерживается только открытый plaintext ELF. Гость не запущен.";
     case Format::elf:break;
     }
-    if(len<b.size())return L"Неполный заголовок ELF64. Гость не запущен.";
-    if(len>max_file)return L"Лимит ELF-файла: 64 МиБ. Гость не запущен.";
-    if(available<b.size())return L"Не удалось полностью прочитать заголовок ELF. Гость не запущен.";
-    if(b[4]!=2||b[5]!=2||b[6]!=1||b[16]!=0||b[17]!=2||b[18]!=0||b[19]!=21||
-       b[20]||b[21]||b[22]||b[23]!=1||b[52]||b[53]!=64)return L"Нужен ELF64, big-endian, PPC64 ET_EXEC v1. SPU и ELF других платформ не поддерживаются. Гость не запущен.";
     if(!route(mode))return L"Сначала выберите профиль ELF. Гость не запущен.";
+    const auto needed=header_bytes(mode);
+    if(len<needed)return is_spu(mode)?L"Неполный заголовок ELF32. Гость не запущен.":L"Неполный заголовок ELF64. Гость не запущен.";
+    if(len>file_limit(mode))return is_spu(mode)?L"Лимит SPU ELF-файла: 4 МиБ. Гость не запущен.":L"Лимит ELF-файла: 64 МиБ. Гость не запущен.";
+    if(available<needed)return L"Не удалось полностью прочитать заголовок ELF. Гость не запущен.";
+    if(is_spu(mode)){
+        // Static SPU ELF32 ABI exactly matches the existing loader header gate.
+        // Notes, program/section tables and all body validation remain CLI-only.
+        if(b[4]!=1||b[5]!=2||b[6]!=1||b[7]||b[8]||b[16]||b[17]!=2||b[18]||b[19]!=23||
+           b[20]||b[21]||b[22]||b[23]!=1||b[36]||b[37]||b[38]||b[39]||b[40]||b[41]!=52)
+            return L"Нужен ELF32, big-endian, static SPU ET_EXEC v1, ABI 0, flags 0. Гость не запущен.";
+        return nullptr;
+    }
+    if(b[4]!=2||b[5]!=2||b[6]!=1||b[16]!=0||b[17]!=2||b[18]!=0||b[19]!=21||
+       b[20]||b[21]||b[22]||b[23]!=1||b[52]||b[53]!=64)return L"Нужен ELF64, big-endian, PPC64 ET_EXEC v1. Для SPU выберите отдельную проверку образа. Гость не запущен.";
     if(mode!=Profile::ppu&&(b[7]!=0x66||b[8]!=0))return L"Нужен CELL_LV2 ELF (ABI 0x66, версия 0) с TLS. Гость не запущен.";
     if(mode==Profile::ppu&&(b[7]||b[8]))return L"Профиль PPU принимает System V ELF с прямой точкой входа (ABI 0). Для компактного CELL_LV2 выберите профиль TLS. Гость не запущен.";
     return nullptr;

@@ -702,6 +702,7 @@ private:
     const Ppu* main_cpu_=nullptr;
     const Memory* main_memory_=nullptr; // sole admitted process address space
     bool main_priority_query_enabled_=false;
+    bool owned_main_stack_page_query_enabled_=false;
     struct MainPriority {const Ppu* cpu;const Memory* memory;std::uint32_t value;};
     std::optional<MainPriority> main_priority_;
     bool tls_ro_lwmutex_attributes_enabled_=false,stdout_fstat_owned_stack_enabled_=false;
@@ -805,6 +806,8 @@ private:
     [[nodiscard]] bool finish_spu_thread(std::size_t,Lv2RunningSpuReference&,const Result&) noexcept;
     bool owned_event_receive_reference_enabled_=false;
     [[nodiscard]] Stop receive_owned_event(Ppu&,Memory&) noexcept;
+    bool owned_event_tryreceive_reference_enabled_=false;
+    [[nodiscard]] Stop tryreceive_owned_events(Ppu&,Memory&) noexcept;
     bool spu_group_join_reference_enabled_=false;
     [[nodiscard]] Stop join_completed_spu_group(Ppu&,Memory&) noexcept;
     bool joined_spu_cleanup_reference_enabled_=false;
@@ -819,6 +822,8 @@ private:
     std::uint32_t owned_event_queue_next_id_=0x8d010000u;
     [[nodiscard]] Stop create_owned_event_queue(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop destroy_owned_event_queue(Ppu&,Memory&) noexcept;
+    bool owned_event_queue_quiescent_cleanup_enabled_=false;
+    [[nodiscard]] Stop drain_owned_event_queue(Ppu&,Memory&) noexcept;
     void close_owned_event_queues() noexcept;
     [[nodiscard]] bool has_owned_event_queue_id(std::uint64_t id) const noexcept;
     bool owned_local_event_port_reference_enabled_=false;
@@ -870,6 +875,8 @@ private:
     std::optional<RsxIndexedBackendLabelWitness> rsx_indexed_second_draw_;
     bool gcm_indexed_second_flip_enqueue_enabled_=false;
     bool rsx_indexed_second_flip_submission_enabled_=false;
+    bool gcm_indexed_second_wait_flip_enqueue_enabled_=false;
+    std::optional<std::uint32_t> gcm_indexed_second_wait_flip_ea_;
 
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
@@ -1064,6 +1071,12 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !tls_ || main_priority_query_enabled_)return false;
         main_priority_query_enabled_=true;return true;
     }
+    // Explicit read-only metadata of the sole owned main stack, not a
+    // generic mapping or physical PS3 permission query.
+    [[nodiscard]] bool enable_owned_main_stack_page_query() noexcept {
+        if(main_cpu_ || thread_pair_ || owned_main_stack_page_query_enabled_)return false;
+        owned_main_stack_page_query_enabled_=true;return true;
+    }
     [[nodiscard]] bool tls_ready() const noexcept { return tls_ready_; }
     // Explicit pre-start, single-PPU high sparse data profile only.
     [[nodiscard]] bool enable_spu_resource_limits_reference() noexcept {
@@ -1179,6 +1192,14 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ ||
            (!spu_user_event_mailbox_reference_enabled_ && !owned_local_event_port_reference_enabled_) || owned_event_receive_reference_enabled_)return false;
         owned_event_receive_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_owned_event_queue_quiescent_cleanup_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !owned_event_queue_reference_enabled_ || owned_event_queue_quiescent_cleanup_enabled_)return false;
+        owned_event_queue_quiescent_cleanup_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_owned_event_tryreceive_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !owned_event_queue_reference_enabled_ || owned_event_tryreceive_reference_enabled_)return false;
+        owned_event_tryreceive_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_group_join_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_exit_reference_enabled_ || spu_group_join_reference_enabled_)return false;
@@ -1366,7 +1387,7 @@ public:
     }
     [[nodiscard]] std::span<const LwCondQueue> lwcond_queues() const noexcept {return {lwconds_.data(),lwcond_count_};}
     [[nodiscard]] bool enable_thread_pair() noexcept {
-        if(main_cpu_ || thread_pair_ || sparse_owned_semaphore_enabled_ || lwcond_reference_enabled_ || main_priority_query_enabled_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
+        if(main_cpu_ || thread_pair_ || sparse_owned_semaphore_enabled_ || lwcond_reference_enabled_ || main_priority_query_enabled_ || owned_main_stack_page_query_enabled_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
            tls_->filesz>tls_->memsz || event_flags_enabled_ || ram_output_ || tty_large_capture_ || rsx_resources_)return false;
         thread_pair_.emplace();return true;
     }
@@ -1944,6 +1965,13 @@ public:
         if(main_cpu_ || thread_pair_ || !gcm_indexed_second_flip_enqueue_enabled_ || rsx_indexed_second_flip_submission_enabled_)return false;
         rsx_indexed_second_flip_submission_enabled_=true;return true;
     }
+    // Retain first historical wait, completion and acquire witnesses.
+    // Append a second wait only: never synthesize its completion.
+    bool enable_gcm_indexed_second_wait_flip_enqueue() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_indexed_second_flip_submission_enabled_ || gcm_indexed_second_wait_flip_enqueue_enabled_)return false;
+        gcm_indexed_second_wait_flip_enqueue_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& gcm_indexed_second_wait_flip_ea() const noexcept {return gcm_indexed_second_wait_flip_ea_;}
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;

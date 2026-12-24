@@ -19,8 +19,9 @@ std::string_view mode;
 bool ref_profile(){return true;}
 bool successful(){return true;}
 bool fourth_mode(){return mode.starts_with("wait-fourth-");}
-bool second_enqueue_mode(){return mode.starts_with("wait-fourth-enqueue-")||mode.starts_with("wait-fourth-put2-");}
-bool second_put_mode(){return mode.starts_with("wait-fourth-put2-");}
+bool second_wait_mode(){return mode.starts_with("wait-fourth-wait2-");}
+bool second_enqueue_mode(){return mode.starts_with("wait-fourth-enqueue-")||mode.starts_with("wait-fourth-put2-")||second_wait_mode();}
+bool second_put_mode(){return mode.starts_with("wait-fourth-put2-")||second_wait_mode();}
 bool completion_mode(){return mode.starts_with("completion-")||fourth_mode();}
 bool wait_mode(){return mode.starts_with("wait-")||completion_mode();}
 bool flip_success(){return mode=="valid"||wait_mode();}
@@ -185,6 +186,7 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
     }
     if(second_enqueue_mode()&&mode!="wait-fourth-enqueue-gate-off"){CHECK(proc.enable_gcm_indexed_second_flip_enqueue());CHECK(!proc.enable_gcm_indexed_second_flip_enqueue());}
     if(second_put_mode()&&mode!="wait-fourth-put2-gate-off"){CHECK(proc.enable_rsx_indexed_second_flip_submission());CHECK(!proc.enable_rsx_indexed_second_flip_submission());}
+    if(second_wait_mode()&&mode!="wait-fourth-wait2-gate-off"){CHECK(proc.enable_gcm_indexed_second_wait_flip_enqueue());CHECK(!proc.enable_gcm_indexed_second_wait_flip_enqueue());}
     CHECK(p.enable_analytical_vrsqrte());CHECK(p.enable_mfocrf_defined_mask());CHECK(p.enable_analytical_vrefp());
     bool first=false,second=false,finished=false,flip_enqueued=false,third=false;std::uint64_t retired=0;Lv2Result r{};
     std::optional<std::array<std::uint32_t,1024>> pending_labels;std::optional<std::uint64_t> pending_clock;
@@ -589,7 +591,7 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                                 if(fifth||r.cpu.reason!=Stop::budget)break;
                             }
                             std::cout<<"FIFTH observed stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<std::dec<<"\n";
-                            const bool admitted=mode=="wait-fourth-put2-valid";
+                            const bool admitted=mode=="wait-fourth-put2-valid"||second_wait_mode();
                             CHECK(fifth&&r.cpu.reason==(admitted?Stop::budget:Stop::model_limit)&&r.cpu.pc==(admitted?0x1afbcu:0x1afb8u)&&retired==5253515u&&proc.import_calls()==175u);
                             CHECK(m.read(put,4)==0x2940u&&m.read(put+4,4)==(admitted?0x2940u:0x2928u)&&proc.rsx_fifo_stats().publishes==(admitted?5u:4u)&&proc.rsx_indexed_pending_flip().has_value()==admitted);
                             if(admitted){
@@ -602,6 +604,42 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                             CHECK(!proc.flip_waiting()->done&&proc.flip_waiting()->resets==2u&&proc.flip_waiting()->completed_queries==1u&&proc.clock_us()==old_clock);
                             CHECK(labels(m)==prior_labels&&snapshot(m,spans[0])==after_a&&snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==after_b&&snapshot(m,spans[1])==after_z);
                             std::cout<<"FIFTH actual PUT "<<(admitted?"pending logical id1":"refusal")<<" retired="<<retired<<" imports="<<proc.import_calls()<<" put="<<std::hex<<m.read(put,4)<<" get="<<m.read(put+4,4)<<std::dec<<" publications="<<proc.rsx_fifo_stats().publishes<<"; no second completion\n";
+                            if(second_wait_mode()){
+                                bool found_wait=false;
+                                for(unsigned k=0;k<10000;++k){
+                                    if(const auto* imp=proc.imports().at_trap(p.pc);imp&&imp->nid==0x983fb9aau){found_wait=true;break;}
+                                    r=proc.run(p,m,1);retired+=r.cpu.retired;CHECK(r.cpu.reason==Stop::budget);
+                                }
+                                CHECK(found_wait&&retired==5253535u&&proc.import_calls()==175u&&p.pc==0x1ff04c8u&&p.gpr[3]==context);
+                                CHECK(m.read(context+8,4)==ea+0x2940u&&m.read(put,4)==0x2940u&&m.read(put+4,4)==0x2940u);
+                                CHECK(proc.gcm_indexed_wait_flip_ea()&&*proc.gcm_indexed_wait_flip_ea()==ea+0x1d04u&&!proc.gcm_indexed_second_wait_flip_ea());
+                                const auto historical_wait=*proc.gcm_indexed_wait_flip_ea();
+                                const auto history=*proc.rsx_indexed_flip_completion_model()->completed;
+                                const auto previous_acquire=*proc.rsx_indexed_flip_completion_model()->acquired;
+                                const auto pending=*proc.rsx_indexed_pending_flip();
+                                if(mode=="wait-fourth-wait2-bad-context")p.gpr[3]=context+4u;
+                                if(mode=="wait-fourth-wait2-label-stale"){m.write(bank+0xfe0u,4,1u);prior_labels=labels(m);}
+                                if(mode=="wait-fourth-wait2-history-stale")m.write(ea+0x1d0cu,4,1u);
+                                const auto historical_acquire_word=m.read(ea+0x1d0cu,4);
+                                const auto registers=p.gpr;
+                                const auto prev0=m.read(ea+0x2940u,4),prev1=m.read(ea+0x2944u,4),prev2=m.read(ea+0x2948u,4);
+                                const auto guard_before=m.read(ea+0x293cu,4),guard_after=m.read(ea+0x294cu,4);
+                                const bool queued=mode=="wait-fourth-wait2-valid";
+                                r=proc.run(p,m,1);retired+=r.cpu.retired;
+                                CHECK(r.cpu.reason==(queued?Stop::budget:Stop::model_limit)&&retired==5253536u&&proc.import_calls()==176u);
+                                CHECK(m.read(context+8,4)==ea+(queued?0x294cu:0x2940u));
+                                CHECK(m.read(ea+0x2940u,4)==(queued?0x00080064u:prev0)&&m.read(ea+0x2944u,4)==(queued?0x10u:prev1)&&m.read(ea+0x2948u,4)==(queued?0u:prev2));
+                                CHECK(m.read(ea+0x293cu,4)==guard_before&&m.read(ea+0x294cu,4)==guard_after&&m.read(ea+0x1d0cu,4)==historical_acquire_word);
+                                CHECK(proc.gcm_indexed_second_wait_flip_ea().has_value()==queued&&(!queued||*proc.gcm_indexed_second_wait_flip_ea()==ea+0x2940u));
+                                CHECK(*proc.gcm_indexed_wait_flip_ea()==historical_wait&&proc.rsx_indexed_flip_completion_model()->completed->wait_ea==history.wait_ea&&proc.rsx_indexed_flip_completion_model()->completed->submission.selected.id==0u);
+                                CHECK(proc.rsx_indexed_flip_completion_model()->acquired->input_get==previous_acquire.input_get&&proc.rsx_indexed_flip_completion_model()->acquired->guest_put==previous_acquire.guest_put);
+                                CHECK(proc.rsx_indexed_pending_flip()->selected.id==1&&proc.rsx_indexed_pending_flip()->selected.descriptor==pending.selected.descriptor&&proc.rsx_indexed_pending_flip()->guest_put==pending.guest_put);
+                                CHECK(!proc.deliver_rsx_indexed_completion(p,m,pending.context_id,1u,pending.flip_io));
+                                CHECK(p.gpr==registers&&!proc.flip_waiting()->done&&proc.flip_waiting()->resets==2u&&proc.flip_waiting()->completed_queries==1u&&proc.clock_us()==old_clock);
+                                CHECK(m.read(put,4)==0x2940u&&m.read(put+4,4)==0x2940u&&proc.rsx_fifo_stats().publishes==5);
+                                CHECK(labels(m)==prior_labels&&snapshot(m,spans[0])==after_a&&snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==after_b&&snapshot(m,spans[1])==after_z);
+                                std::cout<<"SECOND WAIT "<<mode<<" result="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" current="<<std::hex<<m.read(context+8,4)<<" put="<<m.read(put,4)<<" get="<<m.read(put+4,4)<<std::dec<<" publications=5; no second completion\n";
+                            }
                         }
                     }
                     return;
@@ -681,7 +719,7 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
 }
 int main(int argc,char** argv){
     CHECK(argc==8||argc==9||argc==10);
-    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());CHECK(!p.enable_rsx_indexed_flip_completion_model());CHECK(!p.enable_rsx_indexed_wait_acquire_prefix());CHECK(!p.enable_rsx_indexed_second_draw());CHECK(!p.enable_gcm_indexed_second_flip_enqueue());CHECK(!p.enable_rsx_indexed_second_flip_submission());}
+    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());CHECK(!p.enable_rsx_indexed_flip_completion_model());CHECK(!p.enable_rsx_indexed_wait_acquire_prefix());CHECK(!p.enable_rsx_indexed_second_draw());CHECK(!p.enable_gcm_indexed_second_flip_enqueue());CHECK(!p.enable_rsx_indexed_second_flip_submission());CHECK(!p.enable_gcm_indexed_second_wait_flip_enqueue());}
     auto b=read(argv[1]);auto fifo=read(argv[2]);auto expected=read(argv[4]);auto depth=read(argv[5]);sphere_fp=read(argv[6]);torus_fp=read(argv[7]);
     CHECK(expected.size()==W*H*3&&depth.size()==W*H*4&&sphere_fp.size()==640&&torus_fp.size()==640);
     constexpr std::array<std::string_view,30> modes{"valid","flip-gate-off","flip-bad-depth","flip-bad-blend","flip-bad-header","flip-wrong-id","flip-truncated","flip-late-tail","flip-label-stale","flip-current-stale","wait-valid","wait-bad-context","wait-high-context","wait-bad-callback","wait-stale-current","wait-stale-owner-label","wait-stale-flip-id","wait-stale-get","wait-short-range","completion-valid","completion-event-controls","completion-gate-off","completion-no-event","completion-acquire-gate-off","completion-bad-header","completion-bad-offset","completion-bad-value","completion-stale-slot","completion-stale-owner-label","completion-truncated"};
@@ -689,7 +727,7 @@ int main(int argc,char** argv){
     if(argc==10){const std::filesystem::path ref=argv[9];second_sphere_fp=read(ref/"frame2-sphere-fp.bin");second_torus_fp=read(ref/"frame2-donut-fp.bin");second_rgb=read(ref/"frame2.rgb.bin");second_depth=read(ref/"frame2.depth.bin");
         CHECK(second_sphere_fp.size()==640&&second_torus_fp.size()==640&&second_rgb.size()==W*H*3&&second_depth.size()==W*H*4);
         mode=argv[8];if(mode=="fourth-all"){for(auto m0:fourth_modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}}
-        else{CHECK(std::find(fourth_modes.begin(),fourth_modes.end(),mode)!=fourth_modes.end()||mode=="wait-fourth-enqueue-valid"||mode=="wait-fourth-enqueue-gate-off"||mode=="wait-fourth-enqueue-stale-label"||mode=="wait-fourth-enqueue-wrong-id"||mode=="wait-fourth-put2-valid"||mode=="wait-fourth-put2-gate-off"||mode=="wait-fourth-put2-wrong-id"||mode=="wait-fourth-put2-label-stale");run_original(b,argv[3],fifo,expected,depth);}
+        else{CHECK(std::find(fourth_modes.begin(),fourth_modes.end(),mode)!=fourth_modes.end()||mode=="wait-fourth-enqueue-valid"||mode=="wait-fourth-enqueue-gate-off"||mode=="wait-fourth-enqueue-stale-label"||mode=="wait-fourth-enqueue-wrong-id"||mode=="wait-fourth-put2-valid"||mode=="wait-fourth-put2-gate-off"||mode=="wait-fourth-put2-wrong-id"||mode=="wait-fourth-put2-label-stale"||mode=="wait-fourth-wait2-valid"||mode=="wait-fourth-wait2-gate-off"||mode=="wait-fourth-wait2-bad-context"||mode=="wait-fourth-wait2-label-stale"||mode=="wait-fourth-wait2-history-stale");run_original(b,argv[3],fifo,expected,depth);}
     }else if(argc==9){mode=argv[8];CHECK(std::find(modes.begin(),modes.end(),mode)!=modes.end());run_original(b,argv[3],fifo,expected,depth);}
     else for(auto m0:modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}
     std::cout<<"original-indexed-pending-flip checks="<<checks<<"; explicit uncalibrated ideal render and synchronous label, no physical frame/flip claim\n";

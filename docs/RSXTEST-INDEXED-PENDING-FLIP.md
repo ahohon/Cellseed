@@ -214,3 +214,17 @@ for each new gate preserve the earlier refusal. An independent observer
 then reaches the genuine `gcmSetWaitFlip` import at 5,253,536 / 176.
 No second completion, physical presentation, cadence, or game frame is
 claimed.
+
+
+## Second SDK wait append
+
+A separate preselected second wait gate validates the actual pending buffer1,
+its current and label state, and the historical first completed acquire
+(including the three preserved marker words adjacent to its zero equality
+word). The unchanged guest executes `gcmSetWaitFlip`, appends its real
+three words, CURRENT0x2010294c, retaining GET=PUT0x2940 and five full
+publications at 5,253,536 PPU / 176 imports. The historical first wait EA,
+previous two backed frames and depth, labels, registers and clock remain
+unchanged. Four negative modes retain CURRENT0x20102940, and attempted
+second completion is explicitly refused. This is a queued guest command,
+not an executed second acquire, logical completion or physical display.

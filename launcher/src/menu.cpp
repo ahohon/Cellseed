@@ -40,7 +40,7 @@ struct Canvas{
   std::wstring v=t;
   if(v==L"@OUTPUT")return;
   if(v==L"@TITLE")v=homeShown?L"Homebrew ELF":demos[selected].title;
-  if(v==L"@DESC1")v=homeShown?L"Открытый ELF64 · big-endian · PPC64 ET_EXEC":demos[selected].desc1;
+  if(v==L"@DESC1")v=homeShown?(homebrew::is_spu(homeRoute->profile)?L"Открытый ELF32 · big-endian · SPU ET_EXEC":L"Открытый ELF64 · big-endian · PPC64 ET_EXEC"):demos[selected].desc1;
   if(v==L"@DESC2"){
    if(!homeShown)v=demos[selected].desc2;
    else v=std::wstring(homeRoute->label)+L" · "+homebrew::route_scope(*homeRoute);
@@ -66,7 +66,7 @@ void layout(){RECT r;GetClientRect(mainwin,&r);scale=std::max(0.1,std::min(doubl
  auto pos=[](HWND ctrl,int x,int y,int w,int h){MoveWindow(ctrl,ox+int(x*scale),oy+int(y*scale),int(w*scale),int(h*scale),TRUE);};
  for(int i=0;i<5;i++)pos(buttons[i],17,154+56*i,200,45);
  pos(buttons[5],290,286,200,39);pos(output,287,516,738,78);
- pos(modes,17,466,200,240);pos(pick,17,503,200,37);
+ pos(modes,17,466,200,280);pos(pick,17,503,200,37);
  for(auto c:{modes,pick})SendMessageW(c,WM_SETFONT,(WPARAM)font(std::max(1,int(14*scale)),'r'),TRUE);
  SendMessageW(output,WM_SETFONT,(WPARAM)font(std::max(1,int(14*scale)),'m'),TRUE);
 }
@@ -130,7 +130,7 @@ void openHomebrew(){
  homebrew::Header header{};DWORD got=0;
  const auto prefix=static_cast<DWORD>(homebrew::initial_read_size(bytes));
  if(prefix&&(!ReadFile(fh,header.data(),prefix,&got,nullptr)||got!=prefix)){msg(L"Не удалось прочитать сигнатуру файла. Гость не запущен.");return;}
- const auto remainder=static_cast<DWORD>(homebrew::remaining_elf_header(header,got,bytes));
+ const auto remainder=static_cast<DWORD>(homebrew::remaining_elf_header(header,got,bytes,route.profile));
  if(remainder){DWORD rest=0;if(!ReadFile(fh,header.data()+got,remainder,&rest,nullptr)||rest!=remainder){msg(L"Не удалось прочитать заголовок ELF. Гость не запущен.");return;}got+=rest;}
  if(auto why=homebrew::validate(header,got,bytes,route.profile)){msg(why);return;}
  const auto path=base+L"cellseed.exe";auto cmd=homebrew::command(path,route.profile,chosen,header,got,bytes);
