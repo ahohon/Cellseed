@@ -41,6 +41,16 @@ struct DecrementerReferenceState {
     bool running=false,mask=false,pending=false,event_count=false;
     bool operator==(const DecrementerReferenceState&) const = default;
 };
+// Explicit first-owned-mmapper parameter latches only. No command issue,
+// tag completion, transfer, or generic address admission at this stage.
+struct OwnedMappedDmaSetupProfile {};
+// Separate synchronous first-owned mapping, one 32-byte GET on tag 1.
+// Tag-status channels and all PUTs remain explicitly unsupported.
+struct OwnedMappedDmaGetProfile {};
+struct MfcDmaSetupState {
+    std::optional<std::uint32_t> lsa,eah,eal,size,tag;
+    bool operator==(const MfcDmaSetupState&) const = default;
+};
 struct Class2MailboxState {
     bool mask=false,status=false,request_issued=false;
     std::uint64_t request_count=0; // host-visible eligible request epochs, not delivered IRQs
@@ -79,6 +89,9 @@ class MfcChannels {
     unsigned interrupt_capacity_=0,interrupt_head_=0,interrupt_count_=0;
     Class2MailboxState class2_m_{};
     bool signal_only_=false;
+    bool owned_mapped_dma_setup_=false;
+    bool owned_mapped_dma_get_=false;
+    std::uint32_t owned_mapped_get_completed_=0;
     unsigned signal_config_=0;
     std::array<std::optional<std::uint32_t>,2> signals_{};
     [[nodiscard]] std::optional<std::uint32_t> pop_signal(unsigned index) noexcept;
@@ -114,6 +127,18 @@ public:
     [[nodiscard]] std::optional<DecrementerReferenceState> decrementer_state() const noexcept {return decrementer_;}
 
     MfcChannels(Memory& ram, Spu& spu, SignalUserEventMailboxProfile profile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaSetupProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaSetupProfile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaGetProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaGetProfile);
+    [[nodiscard]] std::optional<std::uint32_t> owned_mapped_get_completed_tags() const noexcept {
+        if(!owned_mapped_dma_get_)return std::nullopt;
+        return owned_mapped_get_completed_;
+    }
+    [[nodiscard]] std::optional<MfcDmaSetupState> owned_mapped_dma_setup_state() const noexcept {
+        if(!owned_mapped_dma_setup_)return std::nullopt;
+        return MfcDmaSetupState{lsa_,eah_,eal_,size_,tag_};
+    }
     // Explicit shared-owner composition; no direct independent tick writes.
     MfcChannels(Memory&,Spu&,SignalNotificationProfile,std::shared_ptr<const TimebaseReference>);
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,std::shared_ptr<const TimebaseReference>);

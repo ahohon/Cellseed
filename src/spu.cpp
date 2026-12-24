@@ -413,8 +413,9 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 });
                 break;
             }
-            case 0x1dd: { // rotqmby: right byte shift by negated preferred count modulo 32
-                const auto n = (0u - gpr[rb][0]) & 31u;
+            case 0x1dd:   // rotqmby: negated preferred count modulo 32
+            case 0x1fd: { // rotqmbyi: IBM SPU ISA1.2 p141, negated I7 modulo 32
+                const auto n = (0u - ((w >> 21)==0x1dd ? gpr[rb][0] : rb)) & 31u;
                 gpr[rt] = make_bytes([&](unsigned i) { return i >= n ? byte_at(gpr[ra], i - n) : 0u; });
                 break;
             }

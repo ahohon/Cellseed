@@ -46,8 +46,18 @@ int main(){
             }
             step(s,(op<<21)|(b<<14)|(76u<<7)|dest);CHECK(bytes(s.gpr[dest])==out);
         }
-    // Immediate variant of ROTQMBY is outside this extension.
-    s.pc=0;s.local.write(0,4,(0x1fdu<<21)|(76u<<7)|3u);const Q old=s.gpr[3];auto r=s.step();
-    CHECK(r.reason==Stop::unsupported && !r.retired && s.pc==0 && s.gpr[3]==old);
+    // ROTQMBYI is now implemented; verify exact immediate semantics and full state.
+    // Raw I7=0 preserves all bytes, I7=126 (-2) shifts right by two bytes.
+    for (unsigned imm : {0u,126u}) for (unsigned dest : {3u,76u}) {
+        s.gpr[76]={0x01020304,0x05060708,0x090a0b0c,0x0d0e0f10};
+        auto want=s.gpr;
+        want[dest]=imm==0?Q{0x01020304,0x05060708,0x090a0b0c,0x0d0e0f10}:
+                          Q{0x00000102,0x03040506,0x0708090a,0x0b0c0d0e};
+        auto fps=s.floating_status();
+        const auto opcode=(0x1fdu<<21)|(imm<<14)|(76u<<7)|dest;
+        s.pc=0;s.local.write(0,4,opcode);auto r=s.step();
+        CHECK(r.reason==Stop::running && r.retired==1 && r.pc==0 && r.opcode==opcode &&
+              s.pc==4 && s.gpr==want && s.floating_status()==fps && s.local.read(0,4)==opcode);
+    }
     std::cout<<"SPU memset ISA: all 65536 ILH, all I10/shift counts, preferred lane, aliases and signed limits passed\n";
 }

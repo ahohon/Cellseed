@@ -890,6 +890,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto parameters=rsx_shader_parameters_;
     auto vertex=rsx_vertex_arrays_;
     auto fragment=rsx_fragment_binding_;
+    auto inline_model=rsx_inline_literal_model_;
+    std::array<RsxInlineLiteralWrite,RsxInlineLiteralModel::max_transfers> inline_writes{};
+    std::uint32_t inline_count=0,inline_words=0;
     auto texture=rsx_texture_metadata_;
     std::array<bool,16> texture_dirty{};
     std::array<bool,8> viewport_clip_written{};
@@ -976,6 +979,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0,fragment_packets=0,fragment_writes=0,surface_packets=0,surface_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
         if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u,generic_xrgb_clear?generic_xrgb_clear->committed_clears:0u,generic_xrgb_clear?generic_xrgb_clear->committed_rgb_pixels:0u,generic_xrgb_clear?generic_xrgb_clear->committed_depth_pixels:0u,generic_xrgb_clear&&generic_xrgb_clear->raw_x_uncalibrated,staged->z_min_max_control,static_cast<std::uint32_t>(std::count_if(staged->viewport_clips.begin(),staged->viewport_clips.end(),[](const auto& clip){return clip.has_value();})),transform?transform->uploaded_instructions:0u,parameters?parameters->uploaded_constants:0u};
+        if(staged){rsx_state_reject_->staged_inline_literal_transfers=inline_count;rsx_state_reject_->staged_inline_literal_words=inline_words;
+            std::copy_n(inline_writes.begin(),inline_count,rsx_state_reject_->staged_inline_literals.begin());}
         return false;
     };
     if(xrgb_second){
@@ -1158,6 +1163,59 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         }
         return true;
     };
+    // Bounded format-only FP layout decode. It does not interpret or run
+    // shader operands. The open RSX compiler documents halfword-swapped
+    // words, active source type2 inline literals, FLOW and END.
+    struct InlineLayout {std::uint32_t bytes=0;std::array<bool,RsxInlineLiteralModel::max_program_slots> literal{};};
+    const auto decode_inline_layout=[&](std::uint32_t base)->std::optional<InlineLayout>{
+        const auto local=m.rsx_local_size();
+        if((base&63u) || base>=local)return std::nullopt;
+        InlineLayout layout;
+        for(std::uint32_t slot=0;slot<layout.literal.size();){
+            const auto off=static_cast<std::uint64_t>(base)+16u*slot;
+            const auto ea=static_cast<std::uint64_t>(Memory::rsx_local_base)+off;
+            if(off>=local || local-off<16 || m.data_prefix(ea,16,false)!=16)return std::nullopt;
+            std::array<std::uint32_t,4> w{};
+            for(unsigned k=0;k<4;++k){const auto raw=static_cast<std::uint32_t>(m.read(ea+4*k,4));w[k]=(raw>>16)|(raw<<16);}
+            if(w[2]&0x80000000u)return std::nullopt; // no flow control
+            const auto op=(w[0]>>24)&63u;
+            unsigned arity=0;
+            switch(op){
+                case 0x00:break;
+                case 0x01:case 0x10:case 0x11:case 0x17:case 0x1a:case 0x1b:case 0x1c:case 0x1d:arity=1;break;
+                case 0x02:case 0x03:case 0x05:case 0x06:case 0x08:case 0x09:case 0x3a:case 0x3b:arity=2;break;
+                case 0x04:arity=3;break;
+                default:return std::nullopt;
+            }
+            bool literal=false;
+            for(unsigned k=1;k<=arity;++k){const auto t=w[k]&3u;if(t==3u)return std::nullopt;literal=literal||t==2u;}
+            ++slot;
+            if(literal){
+                if(slot>=layout.literal.size() || local-off<32 || m.data_prefix(ea+16,16,false)!=16)return std::nullopt;
+                layout.literal[slot++]=true;
+            }
+            if(w[0]&1u){
+                layout.bytes=16u*slot;
+                const auto start=static_cast<std::uint64_t>(Memory::rsx_local_base)+base;
+                if(layout.bytes>local-base || m.data_prefix(start,layout.bytes,false)!=layout.bytes || m.data_prefix(start,layout.bytes,true)!=layout.bytes)return std::nullopt;
+                return layout;
+            }
+        }
+        return std::nullopt;
+    };
+    const auto intersects=[](std::uint64_t a,std::uint64_t an,std::uint64_t b,std::uint64_t bn){return an&&bn&&a<b+bn&&b<a+an;};
+    const auto inline_disjoint=[&](std::uint32_t base,std::uint32_t bytes){
+        const auto at=static_cast<std::uint64_t>(Memory::rsx_local_base)+base;
+        if(surface && surface->complete &&
+           (intersects(base,bytes,*surface->offset[0],surface->color_span)||intersects(base,bytes,*surface->offset[4],surface->depth_span)))return false;
+        if(texture)for(const auto& t:texture->slots)if(t.complete && intersects(base,bytes,*t.offset,t.read_span))return false;
+        for(std::uint32_t i=0;i<plan_count;++i){const auto& c=plans[i];
+            const auto cn=static_cast<std::uint64_t>(c.color_pitch)*(c.height-1u)+4u*c.width;
+            const auto dn=static_cast<std::uint64_t>(c.depth_pitch)*(c.height-1u)+4u*c.width;
+            if((c.color_mask&&intersects(at,bytes,c.color_base,cn))||(c.zmask&&intersects(at,bytes,c.depth_base,dn)))return false;
+        }
+        return true;
+    };
     while(next_get<published) {
         const auto word=m.read_rsx_io_word(next_get);
         if(!word)return reject(0,0,0);
@@ -1171,6 +1229,67 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
            (((*word&0xffffu)==0x1d94u && !generic_xrgb_clear) || (*word&0xffffu)==0x1808u ||
             (*word&0xffffu)==0x1814u || (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
             return reject(*word,*word&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0);
+        if(inline_model && ((*word&0xffffu)==0x1808u || (*word&0xffffu)==0x1814u ||
+                            (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
+            return reject(*word,*word&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0);
+        if(inline_model && (*word&0xffffu)==0x6188u){
+            // Canonical SDK InlineTransfer: surfaces2D subchannel3 local
+            // destination/Y32/pitch, then image-from-CPU subchannel5
+            // single-row point, sizes and raw words. All five packets are
+            // one bounded grammar; no generic subchannel or DMA fallback.
+            const auto group_start=next_get;
+            auto cursor=next_get;
+            std::array<RsxInlineLiteralWrite,RsxInlineLiteralModel::max_transfers> group{};
+            std::uint32_t count_group=0,words_group=0;
+            const auto fail=[&](std::uint32_t io,std::uint32_t header,std::uint32_t value){next_get=io;return reject(header,header&0xffffu,value);};
+            do{
+                if(count_group>=group.size()-inline_count || published-cursor<48)return fail(cursor,m.read_rsx_io_word(cursor).value_or(0),0);
+                std::array<std::uint32_t,12> h{};
+                for(unsigned i=0;i<h.size();++i){const auto v=m.read_rsx_io_word(cursor+4*i);if(!v)return fail(cursor,0,0);h[i]=*v;}
+                if(h[0]!=0x00046188u || h[1]!=0xfeed0000u)return fail(cursor,h[0],h[1]);
+                if(h[2]!=0x0004630cu || (h[3]&63u))return fail(cursor+8,h[2],h[3]);
+                if(h[4]!=0x00086300u || h[5]!=0xbu || h[6]!=0x10001000u)return fail(cursor+16,h[4],h[5]);
+                const auto n=h[9]&0xffffu,padded=(n+1u)&~1u;
+                if(h[7]!=0x000ca304u || h[8]>15u || (h[9]>>16)!=1u || h[9]!=h[10] || !n || n>4u)
+                    return fail(cursor+28,h[7],h[8]);
+                if(h[11]!=((padded<<18)|0xa400u) || 4u*padded>published-cursor-48u)return fail(cursor+44,h[11],padded);
+                const auto dst=static_cast<std::uint64_t>(h[3])+4u*h[8];
+                const auto local=m.rsx_local_size();
+                if((dst&15u) || dst>=local || 4u*n>local-dst ||
+                   m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+dst,4u*n,false)!=4u*n ||
+                   m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+dst,4u*n,true)!=4u*n)return fail(cursor+8,h[2],h[3]);
+                auto& w=group[count_group];w.destination=static_cast<std::uint32_t>(dst);w.word_count=n;
+                for(unsigned i=0;i<padded;++i){const auto v=m.read_rsx_io_word(cursor+48+4*i);
+                    if(!v || (i>=n && *v))return fail(cursor+44,h[11],v.value_or(0));
+                    if(i<n)w.data[i]=*v;
+                }
+                ++count_group;words_group+=n;cursor+=48u+4u*padded;
+            }while(cursor<published && m.read_rsx_io_word(cursor)==0x00046188u);
+            // Bind metadata follows these parameter updates in the SDK.
+            // Look ahead only for its actual local address; do NOT execute
+            // or broaden the existing fragment-binding admission below.
+            if(published-cursor<8 || m.read_rsx_io_word(cursor)!=0x000408e4u)return fail(cursor,cursor<published?m.read_rsx_io_word(cursor).value_or(0):0u,0);
+            const auto binding=m.read_rsx_io_word(cursor+4);
+            if(!binding || (*binding&3u)!=1u || (*binding&~0x1fffffffu))return fail(cursor,0x000408e4u,binding.value_or(0));
+            const auto base=*binding&~3u;
+            const auto layout=decode_inline_layout(base);
+            if(!layout || !inline_disjoint(base,layout->bytes))return fail(group_start,0x00046188u,base);
+            for(std::uint32_t i=0;i<count_group;++i){auto& w=group[i];
+                if(w.destination<base || w.destination-base>=layout->bytes || !layout->literal[(w.destination-base)/16u] ||
+                   w.word_count*4u>layout->bytes-(w.destination-base))return fail(group_start,0x00046188u,w.destination);
+                w.program_offset=base;w.program_bytes=layout->bytes;
+                for(std::uint32_t j=0;j<inline_count;++j){const auto& old=inline_writes[j];
+                    if(intersects(w.destination,w.word_count*4u,old.destination,old.word_count*4u) ||
+                       ((base!=old.program_offset||layout->bytes!=old.program_bytes)&&intersects(base,layout->bytes,old.program_offset,old.program_bytes)))
+                        return fail(group_start,0x00046188u,w.destination);
+                }
+                for(std::uint32_t j=0;j<i;++j)if(intersects(w.destination,w.word_count*4u,group[j].destination,group[j].word_count*4u))return fail(group_start,0x00046188u,w.destination);
+            }
+            if(count_group>UINT64_MAX-inline_model->committed_transfers || words_group>UINT64_MAX-inline_model->committed_words)return fail(group_start,0x00046188u,base);
+            std::copy_n(group.begin(),count_group,inline_writes.begin()+inline_count);inline_count+=count_group;inline_words+=words_group;
+            inline_model->committed_transfers+=count_group;inline_model->committed_words+=words_group;
+            next_get=cursor;continue;
+        }
         // A backend label is only a staged synchronous effect in this
         // explicit no-draw model, after the two report events and actual
         // RGB+Z/S clear. Require the complete canonical offset/release pair
@@ -1847,6 +1966,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
     if(texture && !validate_texture())return reject(0,0,0);
+    for(std::uint32_t i=0;i<inline_count;++i)if(!inline_disjoint(inline_writes[i].program_offset,inline_writes[i].program_bytes))return reject(0,0x6188,inline_writes[i].program_offset);
     if((xrgb_second || rsx_xrgb_repeatable_frames_) && !queued_xrgb_readback)return reject(0,0xfeac,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
     if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
@@ -1856,6 +1976,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(surface && surface->metadata_only_xrgb)return reject(0,0x208,*surface->format);
         if(staged && (staged->fragment_texture_invalidation_generation || staged->vertex_texture_invalidation_generation))return reject(0,0x1fd8,0);
         if(texture)return reject(0,0x1a00,0);
+        if(inline_model)return reject(0,0x6188,0);
         if(staged && staged->z_min_max_control)return reject(0,0x1d78,*staged->z_min_max_control);
         if(staged && std::any_of(staged->viewport_clips.begin(),staged->viewport_clips.end(),[](const auto& clip){return clip.has_value();}))return reject(0,0x2c0,0);
         if(second_frame){
@@ -2054,6 +2175,13 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         const auto& release=*backend_model->committed_release;
         m.write(reports+16u*release.index,4,release.value);
     }
+    // Every program extent, literal slot, transfer and later command has
+    // validated. No overlap with clear or texture footprints; apply raw
+    // FIFO words only now, never the odd padding word or instructions.
+    for(std::uint32_t i=0;i<inline_count;++i){const auto& w=inline_writes[i];
+        for(unsigned j=0;j<w.word_count;++j)m.write(static_cast<std::uint64_t>(Memory::rsx_local_base)+w.destination+4*j,4,w.data[j]);
+    }
+    if(inline_model)rsx_inline_literal_model_=*inline_model;
     m.write(ref,4,next_ref);m.write(get,4,next_get);
     ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
     if(texture){texture->packets+=texture_packets;texture->writes+=texture_writes;rsx_texture_metadata_=*texture;}
@@ -3412,6 +3540,15 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
        p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->started ||
        spu_group_reference_->initialized_threads!=spu_group_reference_->count ||
        m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes || !valid_spu_user_event_connections())return Stop::model_limit;
+    // Parameter-only MFC reference needs genuine first owned RW mapping.
+    // No implicit command issue or transfer from admitting these latches.
+    if(spu_owned_mapped_dma_setup_reference_enabled_){
+        constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
+        if(mmapper_teardown_started_ || rsx_context_ || second_mmapper_object_ || m.second_mmapper_backing_size() ||
+           !mmapper_address_reservation_ || mmapper_address_reservation_->base!=base || mmapper_address_reservation_->size!=0x10000000 ||
+           !mmapper_memory_object_ || mmapper_memory_object_->id!=0x08000001 || mmapper_memory_object_->size!=size ||
+           mmapper_memory_object_->alignment!=size || mmapper_memory_object_->flags!=0x400 || !m.owned_first_mmapper_range(base,size))return Stop::model_limit;
+    }
     // The open reference initializes its loader in low LS before deploying
     // the image. Only images that overwrite the whole bounded 0..0x300
     // loader footprint can use this path without fabricating loader code.
@@ -3426,6 +3563,7 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
             if(!t->context||t->group_id!=spu_group_reference_->id||t->image_id!=spu_image_reference_->id||
                t->slot!=i||i>=spu_group_reference_->count||t->entry!=spu_image_reference_->entry||
                (t->option && !(t->option==2 && spu_group_decrementer_sync_reference_enabled_ && p.timebase_reference()))||t->signal_config>3)return Stop::model_limit;
+            if(spu_owned_mapped_dma_setup_reference_enabled_&&t->option)return Stop::model_limit; // no untested timer/DMA composition
             // Retain zero-only admission by default. The separate argument
             // reference admits four validated snapshots, not guest pointers.
             if(!spu_group_start_arguments_reference_enabled_ &&
@@ -3450,6 +3588,14 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
             if(t->option==2){
                 if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},p.timebase_reference());
                 else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},p.timebase_reference());
+                else return Stop::model_limit;
+            }else if(spu_owned_mapped_dma_get_reference_enabled_){
+                if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},OwnedMappedDmaGetProfile{});
+                else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},OwnedMappedDmaGetProfile{});
+                else return Stop::model_limit;
+            }else if(spu_owned_mapped_dma_setup_reference_enabled_){
+                if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},OwnedMappedDmaSetupProfile{});
+                else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},OwnedMappedDmaSetupProfile{});
                 else return Stop::model_limit;
             }else if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config});
             else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config});

@@ -3114,3 +3114,81 @@ test-public-psl1ght-spuparallel-mapped-output: $(BUILD)/inspect_spuparallel $(BU
 	$(BUILD)/spuparallel_mapped_output_tests "$(SPUPARALLEL_ELF)"
 	$(BUILD)/inspect_spuparallel "$(SPUPARALLEL_ELF)" --spu-limits-fstat join
 	$(BUILD)/inspect_spuparallel "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown
+
+$(BUILD)/inline_literal_transfer_tests: tests/inline_literal_transfer_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+INLINE_LITERAL_MODES := valid1 valid2 valid3 valid4 bad-dma bad-align bad-point bad-size bad-format bad-pitch bad-padding bad-count bad-header instruction-target outside-program outside-local flow bad-op bad-src no-end overlap late-tail no-bind bad-bind strict-binding overlap-surface late-overlap overlap-texture two-programs prior-commit draw-tail truncate too-many too-long
+INLINE_LITERAL_FIXTURES := $(addprefix $(BUILD)/inline-literal-fixtures/,$(addsuffix .elf,$(INLINE_LITERAL_MODES)))
+$(BUILD)/inline-literal-fixtures/%.elf: tools/make_inline_literal_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	mkdir -p $(@D)
+	$(PYTHON) -B $< $@ --mode $*
+.PHONY: test-inline-literal-transfer
+test-inline-literal-transfer: $(BUILD)/inline_literal_transfer_tests $(INLINE_LITERAL_FIXTURES)
+	$(BUILD)/inline_literal_transfer_tests $(BUILD)/inline-literal-fixtures $(BUILD)/owned-inline
+
+test: test-inline-literal-transfer
+
+$(BUILD)/rotqmbyi_reference_tests: tests/optional/rotqmbyi_reference_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-spu-rotqmbyi
+test-spu-rotqmbyi: $(BUILD)/rotqmbyi_reference_tests
+	$(BUILD)/rotqmbyi_reference_tests
+test: test-spu-rotqmbyi
+
+$(BUILD)/inspect_spuparallel_rotqmbyi: tools/inspect_spuparallel_rotqmbyi.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-rotqmbyi
+test-public-psl1ght-spuparallel-rotqmbyi: $(BUILD)/inspect_spuparallel_rotqmbyi
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_rotqmbyi "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown
+
+$(BUILD)/inspect_spuparallel_dma_setup: tools/inspect_spuparallel_dma_setup.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_dma_setup_tests: tests/optional/spu_dma_setup_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-dma-setup
+test-public-psl1ght-spuparallel-dma-setup: $(BUILD)/inspect_spuparallel_dma_setup $(BUILD)/spu_dma_setup_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_dma_setup_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_dma_setup "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-setup
+
+.PHONY: test-public-psl1ght-rsxtest-inline-literal-transfer
+test-public-psl1ght-rsxtest-inline-literal-transfer: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --inline-literal-transfer
+
+# Explicit, standalone mathematical raster reference only. GMP is required
+# solely for this optional diagnostic, not Cellseed or default QA.
+RSX_IDEAL_RASTER_SRC := $(RSX_SHADER_DIAGNOSTIC_SRC)/raster
+RSX_IDEAL_RASTER_BUILD := $(BUILD)/rsxtest-ideal-raster
+$(RSX_IDEAL_RASTER_BUILD)/fp_engine.generated.hpp: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/fp_prefix.cpp $(RSX_IDEAL_RASTER_SRC)/prepare_engine.py
+	mkdir -p $(@D)
+	$(PYTHON) -B $(RSX_IDEAL_RASTER_SRC)/prepare_engine.py $< $@
+$(RSX_IDEAL_RASTER_BUILD)/raster: $(RSX_IDEAL_RASTER_SRC)/raster.cpp
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $< $(LDFLAGS) -lgmpxx -lgmp -o $@
+$(RSX_IDEAL_RASTER_BUILD)/shade: $(RSX_IDEAL_RASTER_SRC)/shade.cpp $(RSX_IDEAL_RASTER_BUILD)/fp_engine.generated.hpp $(wildcard $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/*.hpp)
+	$(CXX) $(CXXFLAGS) -I$(RSX_IDEAL_RASTER_BUILD) -I$(RSX_SHADER_DIAGNOSTIC_SRC)/fp $< $(LDFLAGS) -o $@
+.PHONY: test-public-psl1ght-rsxtest-ideal-raster
+test-public-psl1ght-rsxtest-ideal-raster: test-public-psl1ght-rsxtest-shader-models $(RSX_IDEAL_RASTER_BUILD)/raster $(RSX_IDEAL_RASTER_BUILD)/shade
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["d79743792392d685af5f751fa021b81f95f5d28d09cb6bb966b9abdcbc6e348f","e4c4ee5213ef3c8f3179a241baaf15bdfce5d055da5ae7dbbb39db80f5779d00"]' "$(RSXTEST_MAIN_CPP)" "$(RSXTEST_NV40_H)"
+	$(PYTHON) -B $(RSX_IDEAL_RASTER_SRC)/state_audit.py $(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin "$(RSXTEST_MAIN_CPP)" "$(RSXTEST_NV40_H)"
+	cp $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/fraction_ref.py $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/divsq_oracle.py $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/trans_oracle.py $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/tiny_oracle.py $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/texture_oracle.py $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/oracle.py $(BUILD)/rsxtest-shader-witness/fp/
+	cd $(RSX_IDEAL_RASTER_BUILD) && set -e; for model in separate fused; do \
+	  ./raster ../rsxtest-shader-witness/vp/$$model-actual-vertex-model.bin ../rsxtest-shader-witness/mesh/sphere-indices.bin ../rsxtest-shader-witness/mesh/donut-indices.bin $$model; \
+	  ./shade $$model.inputs.bin ../rsxtest-shader-witness/fp/sphere-fp.bin ../rsxtest-shader-witness/fp/donut-fp.bin ../rsxtest-shader-witness/mesh/texture-guest.bin $$model-shaded $$model; \
+	  $(PYTHON) -B "$(abspath $(RSX_IDEAL_RASTER_SRC)/raster_oracle.py)" ../rsxtest-shader-witness/vp/$$model-actual-vertex-model.bin ../rsxtest-shader-witness/mesh/sphere-indices.bin ../rsxtest-shader-witness/mesh/donut-indices.bin $$model; \
+	  $(PYTHON) -B "$(abspath $(RSX_IDEAL_RASTER_SRC)/color_oracle.py)" ../rsxtest-shader-witness/fp ../rsxtest-shader-witness/mesh/texture-guest.bin $$model $$model-shaded $$model; \
+	done
+	cd $(RSX_IDEAL_RASTER_BUILD) && $(PYTHON) -B "$(abspath $(RSX_IDEAL_RASTER_SRC)/compare_models.py)"
+
+$(BUILD)/inspect_spuparallel_dma_get: tools/inspect_spuparallel_dma_get.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_dma_get_tests: tests/optional/spu_dma_get_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-dma-get
+test-public-psl1ght-spuparallel-dma-get: $(BUILD)/inspect_spuparallel_dma_get $(BUILD)/spu_dma_get_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_dma_get_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_dma_get "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-setup
+	$(BUILD)/inspect_spuparallel_dma_get "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-get

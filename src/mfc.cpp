@@ -20,6 +20,22 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile prof
     // No class-2 IRQ mask/delivery and no generic MFC enabled by this profile.
     inbound_capacity_=4;outbound_capacity_=1;interrupt_capacity_=1;
 }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,OwnedMappedDmaSetupProfile)
+    : MfcChannels(ram,spu,profile) {
+    if(!ram.owned_first_mmapper_range(Memory::mmapper_map_base,Memory::mmapper_object_bytes))
+        throw std::invalid_argument("mapped DMA setup requires owned first mapping");
+    owned_mapped_dma_setup_=true;
+}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaSetupProfile)
+    : MfcChannels(ram,spu,profile) {
+    if(!ram.owned_first_mmapper_range(Memory::mmapper_map_base,Memory::mmapper_object_bytes))
+        throw std::invalid_argument("mapped DMA setup requires owned first mapping");
+    owned_mapped_dma_setup_=true;
+}
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,OwnedMappedDmaGetProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaSetupProfile{}) { owned_mapped_dma_get_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaGetProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaSetupProfile{}) { owned_mapped_dma_get_=true; }
 void MfcChannels::initialize_synchronized_decrementer(std::shared_ptr<const TimebaseReference> owner) {
     if(!owner)throw std::invalid_argument("synchronized decrementer requires explicit timebase owner");
     const auto now=owner->tick();
@@ -196,6 +212,31 @@ bool MfcChannels::fail(MfcFault kind, unsigned ch, std::uint32_t value, DmaStatu
 }
 
 bool MfcChannels::issue(std::uint32_t word) noexcept {
+    // Explicit isolated GET-only model: a single, fully staged 32-byte
+    // transfer from the real first owned mapping into this SPU's flat LS.
+    // Do not widen Memory::copy_from, which intentionally rejects generic
+    // mapped inter-Memory transfers. No guest-visible tag status this stage.
+    if(owned_mapped_dma_get_){
+        if(word!=cmd_get || owned_mapped_get_completed_)return fail(MfcFault::unsupported_command,mfc_cmd,word);
+        if(!lsa_ || !eah_ || !eal_ || !size_ || !tag_)return fail(MfcFault::missing_parameter,mfc_cmd,word);
+        if(*tag_!=1)return fail(MfcFault::bad_tag_id,mfc_cmd,word);
+        if(*size_!=32)return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::bad_size);
+        if((*lsa_|*eal_)&15u)return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::bad_alignment);
+        if(&ram_==&spu_.local)return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::aliased_memory);
+        if(*eah_ || ram_.second_mmapper_backing_size() || !ram_.owned_first_mmapper_range(*eal_,32))
+            return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::ram_range);
+        if(spu_.local.size()!=Spu::local_size || spu_.local.has_sparse_image() || spu_.local.sparse_initial_tls_active() ||
+           *lsa_>=Spu::local_size || 32>Spu::local_size-*lsa_ || !spu_.local.covers(*lsa_,32))
+            return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::local_range);
+        std::array<std::uint8_t,32> staged{};
+        try {
+            for(unsigned k=0;k<staged.size();++k)staged[k]=std::uint8_t(ram_.read(std::uint64_t(*eal_)+k,1));
+            spu_.local.copy(*lsa_,staged);
+        }catch(const std::exception&){return fail(MfcFault::dma_error,mfc_cmd,word,DmaStatus::local_range);}
+        lsa_.reset();eah_.reset();eal_.reset();size_.reset();tag_.reset();
+        owned_mapped_get_completed_=2u; // observed tag 1 completes only after copy
+        ++counters_.gets;return true;
+    }
     if (word != cmd_get && word != cmd_put) return fail(MfcFault::unsupported_command, mfc_cmd, word);
     if (!lsa_ || !eal_ || !size_ || !tag_) return fail(MfcFault::missing_parameter, mfc_cmd, word);
     const auto ea = std::uint64_t{eah_.value_or(0)} << 32 | *eal_;
@@ -232,7 +273,9 @@ bool MfcChannels::write(unsigned ch, std::uint32_t value) noexcept {
         }
         if(!shared_decrementer_timebase_)return fail(MfcFault::wrong_channel,ch,value);
     }
-    if(signal_only_)return fail(MfcFault::wrong_channel,ch,value);
+    if(signal_only_ && !(owned_mapped_dma_setup_&&ch>=mfc_lsa&&ch<=mfc_tag) && !(owned_mapped_dma_get_&&ch==mfc_cmd))return fail(MfcFault::wrong_channel,ch,value);
+    if(owned_mapped_dma_setup_ && !ram_.owned_first_mmapper_range(Memory::mmapper_map_base,Memory::mmapper_object_bytes))
+        return fail(MfcFault::dma_error,ch,value,DmaStatus::ram_range);
     switch (ch) {
     case mfc_lsa: lsa_ = value; return true;
     case mfc_eah: eah_ = value; return true;
