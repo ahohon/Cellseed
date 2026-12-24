@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <utility>
 #include "model.hpp"
 
 namespace {
@@ -49,7 +50,7 @@ struct Canvas{
  }
  void line(int x,int y,int X,int Y,const wchar_t*c,int n){auto p=CreatePen(PS_SOLID,n,color(c));auto old=SelectObject(dc,p);MoveToEx(dc,x,y,nullptr);LineTo(dc,X,Y);SelectObject(dc,old);DeleteObject(p);}
  void nav(int x,int y,int w,int h,int i){const bool sel=(!homeShown&&i==selected);rect(x,y,w,h,L"#171d2a");if(sel){box(x,y,w,h,L"#253e42",8);box(x,y+12,3,21,L"#73efd2",1);}txt(x+12,y+15,demos[i].tag,11,sel?L"#73efd2":L"#8c9bb3",L"m");txt(x+53,y+14,demos[i].nav,13,sel?L"#eef2ff":L"#aebad0",sel?L"b":L"r");}
- void run(int x,int y,int w,int h){box(x,y,w,h,child?L"#627b82":L"#73efd2",7);POINT v[]={{x+18,y+13},{x+18,y+26},{x+29,y+19}};auto b=CreateSolidBrush(color(L"#101522"));auto ob=SelectObject(dc,b),op=SelectObject(dc,GetStockObject(NULL_PEN));Polygon(dc,v,3);SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(b);txt(x+42,y+10,child?L"Выполняется…":(homeShown?L"Выбрать другой ELF":L"Запустить демо"),15,L"#101522",L"b");}
+ void run(int x,int y,int w,int h){box(x,y,w,h,child?L"#627b82":L"#73efd2",7);POINT v[]={{x+18,y+13},{x+18,y+26},{x+29,y+19}};auto b=CreateSolidBrush(color(L"#101522"));auto ob=SelectObject(dc,b),op=SelectObject(dc,GetStockObject(NULL_PEN));Polygon(dc,v,3);SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(b);txt(x+42,y+10,child?L"Выполняется…":(homeShown?L"Выбрать другой файл":L"Запустить демо"),15,L"#101522",L"b");}
  void scene(){
 #include "scene.inc"
  }
@@ -99,13 +100,13 @@ void openHomebrew(){
  if(child)return;std::vector<wchar_t> filename(32768);
  OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=mainwin;
  const auto examples=base+L"examples";dialog.lpstrInitialDir=examples.c_str();
- dialog.lpstrTitle=L"Выберите свой открытый homebrew ELF (PPC64)";
- dialog.lpstrFilter=L"Открытый homebrew ELF (*.elf)\0*.elf\0\0";dialog.lpstrFile=filename.data();
+ dialog.lpstrTitle=L"Проверить локальный файл (запускается только открытый ELF)";
+ dialog.lpstrFilter=L"Файлы для проверки (*.elf;*.bin;*.self)\0*.elf;*.bin;*.self\0Все файлы (*.*)\0*.*\0\0";dialog.lpstrFile=filename.data();
  dialog.nMaxFile=static_cast<DWORD>(filename.size());dialog.nFilterIndex=1;
  dialog.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_NODEREFERENCELINKS|OFN_HIDEREADONLY;
  if(!GetOpenFileNameW(&dialog)){const auto e=CommDlgExtendedError();if(e)msg(L"Ошибка выбора файла: "+std::to_wstring(e));return;}
  std::wstring chosen=filename.data();
- if(!homebrew::local_elf_path(chosen)){msg(L"Выберите обычный локальный файл с расширением .elf (не сеть, образ или специальный путь).");return;}
+ if(!homebrew::local_input_path(chosen)){msg(L"Выберите обычный локальный файл (не сеть или специальный путь).");return;}
  auto local=[](const std::wstring& p){auto t=GetDriveTypeW(p.substr(0,3).c_str());return t==DRIVE_FIXED||t==DRIVE_REMOVABLE||t==DRIVE_RAMDISK;};
  if(!local(chosen)){msg(L"Укажите файл на локальном диске.");return;}
  const std::wstring native=L"\\\\?\\"+chosen;
@@ -119,18 +120,24 @@ void openHomebrew(){
  std::vector<wchar_t> resolved(32768);DWORD sz=GetFinalPathNameByHandleW(fh,resolved.data(),DWORD(resolved.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
  if(!sz||sz>=resolved.size()){msg(L"Не удалось проверить локальный путь файла.");return;}
  std::wstring canonical(resolved.data(),sz);if(canonical.compare(0,4,L"\\\\?\\")!=0){msg(L"Не удалось проверить тип пути.");return;}
- chosen=canonical.substr(4);if(!homebrew::local_elf_path(chosen)||!local(chosen)){msg(L"Сетевые, специальные и непрямые входные файлы не поддерживаются.");return;}
+ chosen=canonical.substr(4);if(!homebrew::local_input_path(chosen)||!local(chosen)){msg(L"Сетевые, специальные и непрямые входные файлы не поддерживаются.");return;}
  const auto sel=SendMessageW(modes,CB_GETCURSEL,0,0);
  const auto* routePtr=homebrew::route_at(sel);
  if(!routePtr){msg(L"Сначала выберите профиль ELF.");return;}
  const auto& route=*routePtr;
- std::array<unsigned char,64> header{};DWORD got=0;
- if(size.QuadPart<64||size.QuadPart>static_cast<LONGLONG>(homebrew::max_file)){msg(L"Размер файла должен быть от 64 байт до 64 МиБ.");return;}
- if(!ReadFile(fh,header.data(),DWORD(header.size()),&got,nullptr)||got!=header.size()){msg(L"Не удалось прочитать заголовок ELF.");return;}
- if(auto why=homebrew::validate(header,static_cast<std::uint64_t>(size.QuadPart),route.profile)){msg(why);return;}
+ if(size.QuadPart<0){msg(L"Не удалось определить размер выбранного файла. Гость не запущен.");return;}
+ const auto bytes=static_cast<std::uint64_t>(size.QuadPart);
+ homebrew::Header header{};DWORD got=0;
+ const auto prefix=static_cast<DWORD>(homebrew::initial_read_size(bytes));
+ if(prefix&&(!ReadFile(fh,header.data(),prefix,&got,nullptr)||got!=prefix)){msg(L"Не удалось прочитать сигнатуру файла. Гость не запущен.");return;}
+ const auto remainder=static_cast<DWORD>(homebrew::remaining_elf_header(header,got,bytes));
+ if(remainder){DWORD rest=0;if(!ReadFile(fh,header.data()+got,remainder,&rest,nullptr)||rest!=remainder){msg(L"Не удалось прочитать заголовок ELF. Гость не запущен.");return;}got+=rest;}
+ if(auto why=homebrew::validate(header,got,bytes,route.profile)){msg(why);return;}
+ const auto path=base+L"cellseed.exe";auto cmd=homebrew::command(path,route.profile,chosen,header,got,bytes);
+ if(cmd.empty()){msg(L"Недопустимый или слишком длинный путь. Гость не запущен.");return;}
  homeRoute=&route;homeShown=true;lastInput=chosen.substr(chosen.find_last_of(L'\\')+1);
- SetWindowTextW(buttons[5],L"Выбрать другой ELF");InvalidateRect(mainwin,nullptr,FALSE);for(auto b:buttons)InvalidateRect(b,nullptr,FALSE);
- const auto path=base+L"cellseed.exe";launch(path,homebrew::command(path,route.profile,chosen),
+ SetWindowTextW(buttons[5],L"Выбрать другой файл");InvalidateRect(mainwin,nullptr,FALSE);for(auto b:buttons)InvalidateRect(b,nullptr,FALSE);
+ launch(path,std::move(cmd),
      lastInput+L"  "+route.label+L"  |  бюджет "+std::to_wstring(route.budget)+
      L"  |  лимит "+std::to_wstring(route.timeout_ms/1000)+L" с",route.timeout_ms);
  if(child){heldElf=fh;hold.h=nullptr;} // read-only handle prevents replacement/write until exit
@@ -158,7 +165,7 @@ LRESULT CALLBACK Window(HWND hwnd,UINT m,WPARAM wp,LPARAM lp){
  for(const auto& route:homebrew::routes)
   if(SendMessageW(modes,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(route.label))<0)return -1;
  SendMessageW(modes,CB_SETCURSEL,homebrew::default_route_index,0);
- pick=CreateWindowExW(0,L"BUTTON",L"Открыть homebrew ELF…",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,1,1,hwnd,(HMENU)(INT_PTR)Pick,nullptr,nullptr);
+ pick=CreateWindowExW(0,L"BUTTON",L"Проверить файл…",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,1,1,hwnd,(HMENU)(INT_PTR)Pick,nullptr,nullptr);
  output=CreateWindowExW(0,L"EDIT",L"Выберите демо и нажмите «Запустить».",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL,0,0,1,1,hwnd,(HMENU)200,nullptr,nullptr);logbrush=CreateSolidBrush(color(L"#0d121c"));layout();return 0;}
  case WM_ERASEBKGND:return 1;
  case WM_PAINT:{PAINTSTRUCT ps;auto h=BeginPaint(hwnd,&ps);paint(h);EndPaint(hwnd,&ps);return 0;}

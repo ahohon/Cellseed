@@ -2,6 +2,14 @@
 
 ## 0.61
 
+### Same-version plaintext ELF loader compatibility and signature preflight
+
+- Launcher checks actual header before constructing a launch command (1,608 format/path/command checks), allows valid plaintext ELF independent of suffix, explicitly refuses opaque SCE/SELF; Windows x64 cross-link, not Windows execution. CLI input signature gate reads at most four prefix bytes before file-sized allocation/body in applicable executable routes; unsupported SCE/unknown signatures refused, existing explicit raw SPU words route preserved. New three CLI matrix tests and 37 existing tests pass; no protected payload processing.
+- Compact pure zero-file TLS tail: 73 checks including malformed ranges/overlap, actual authored guest exit0 at 64 retired / one TLS-init import, exact 12 zeroed bytes. Prior sparse original unchanged.
+- Import-free bounded baseline v2/v4 descriptors: 12 accepted / 58 atomic refusals, 4,704,271 checks, three authored image variants each reach 12 retired instructions / zero imports / exit0. Prior nonempty import behavior unchanged. No synthetic import traps.
+- Standards-aligned SPUNAME metadata: 40 valid / 24 refusal cases, full local-store and legacy/GNU compatibility checks, authored ELF reaches two actual SPU instructions and STOP with r3=7. No path or host execution from the name.
+- Explicit compact legacy and sparse PSL1GHT image-only process-parameter profiles: 8/8 pinned public PPC64 images validate in the selected existing profiles without guest execution; existing ordinary launch limits remain. Optional pinned 11-file matrix tests additional real open SPU and PPU execution/refusal boundaries. No game start, protected SELF decoding or extraction.
+
 ### Same-version actual indexed completion prefix, independent second reference, and guest resource primitives
 
 - Explicit logical indexed completion of owned buffer0 with actual SDK wait; only slot1 comparison word and modeled DONE change. Genuine original fourth PUT consumes its three acquire words, GET1d04→1d10, refuses the remaining 774 words at method0x194, PUT2928, REF unchanged, full publications still3. No physical timing, scanout or second live frame. Separate offline mathematical second-frame diagnostic over authentic fourth FIFO and 14 captured spans: 4,096 triangles, 116,636 depth passes, 93,521 winners, all owner/depth and independently checked interpolation and shader outputs exact in the declared ideal model; 46,148 differing RGB pixels versus first ideal frame. No output data in this source release.

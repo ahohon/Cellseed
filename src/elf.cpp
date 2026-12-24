@@ -186,12 +186,19 @@ ElfResult load_elf(std::span<const std::uint8_t> data, Memory& memory, ElfOption
                 const auto d=tls->va-seg.addr;
                 if (fits(d,tls->memsz,seg.mem_n) && fits(d,tls->filesz,seg.file_n) &&
                     tls_offset>=seg.offset && tls_offset-seg.offset==d) mapped=true;
-                // gABI zero-sized TLS initialization image: the actual
-                // current PSL1GHT PT_TLS is pure .tbss at the exact end
-                // of a low RW load. No template byte is read/mapped.
-                if(opts.cell_sparse_image && !tls->filesz && (seg.flags&3u)==2u &&
+                // gABI zero-file TLS initialization image: pure .tbss at
+                // the exact end of a readable non-executable low RW load.
+                // No initialized template byte exists to map or copy;
+                // the independent TLS instance is zeroed on initialization.
+                // This boundary does not require an unrelated high sparse
+                // static image. Preserve the observed sparse profile and
+                // exclude a newly admitted tail that aliases the reserved
+                // per-thread instance, even though its source has no bytes.
+                const bool outside_instance=tls->va>=CellTls::end ||
+                    (tls->va<CellTls::region && tls->memsz<=CellTls::region-tls->va);
+                if(!tls->filesz && (seg.flags&3u)==2u &&
                    seg.addr<Memory::sparse_image_begin && d==seg.mem_n &&
-                   tls_offset==seg.offset+seg.file_n && seg.mem_n==seg.file_n)
+                   tls_offset==seg.offset+seg.file_n && seg.mem_n==seg.file_n && outside_instance)
                     mapped=true;
             }
         }

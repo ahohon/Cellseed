@@ -83,10 +83,19 @@ SpuElfResult load_spu_elf(std::span<const std::uint8_t> file, Memory& local, Spu
             legacy = true;
             return true;
         }
-        for (unsigned k = 0; k < n - 1; ++k) if (!file[off + 20 + k]) return false;
-        // Final string terminator and any padding must all be zero.
-        for (unsigned k = 20 + n - 1; k < size; ++k) if (file[off + k]) return false;
-        return true;
+        // GNU emits an unrounded descriptor size with its terminating NUL
+        // at the last declared byte. SPU ABI 1.9 sec.4.1.2 also specifies
+        // the rounded descriptor size: a nonempty terminated name with up
+        // to three zero padding bytes inside descsz. Treat either as opaque
+        // metadata, never as a path or a request to find another file.
+        const auto desc = file.subspan(off + 20, n);
+        const auto first_zero = std::find(desc.begin(), desc.end(), std::uint8_t{0});
+        if (first_zero == desc.begin() || first_zero == desc.end()) return false;
+        const auto name_bytes = static_cast<std::size_t>(first_zero - desc.begin()) + 1u;
+        if (name_bytes != n && ((n & 3u) != 0 || n - name_bytes > 3u)) return false;
+        // Both in-descriptor and outer alignment padding must remain zero.
+        const auto tail = file.subspan(off + 20 + name_bytes, size - 20 - name_bytes);
+        return std::all_of(tail.begin(), tail.end(), [](std::uint8_t b) { return b == 0; });
     };
     if (shnum == 0) {
         if (shoff != 0 || shstrndx != 0 || (shsize != 0 && shsize != shentsize)) return {S::bad_section_table};

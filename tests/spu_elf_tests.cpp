@@ -1,5 +1,6 @@
 #include "cellseed/spu_elf.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <vector>
@@ -142,7 +143,67 @@ void section_table_is_optional_and_only_static_metadata_is_allowed() {
     REQUIRE(load_spu_elf(b, local).status == S::bad_section_table);
 }
 
+void canonical_name_note_profile() {
+    // Independently authored static SPU ELF with a standard-rounded SPUNAME
+    // descriptor length, and no bytes interpreted as a filesystem path.
+    constexpr unsigned note=0x100;
+    auto specimen=[](unsigned chars,unsigned extra=0) {
+        const unsigned n=((chars+1u+3u)&~3u)+extra, len=20u+n;
+        const unsigned sh=(note+len+15u)&~15u, ns=sh+40u;
+        auto b=image();b.resize(sh+80u);
+        put(b,32,4,sh);put(b,46,2,40);put(b,48,2,2);
+        put(b,data_ph,4,4);put(b,data_ph+4,4,note);put(b,data_ph+8,4,0);
+        put(b,data_ph+16,4,len);put(b,data_ph+20,4,0);put(b,data_ph+24,4,4);put(b,data_ph+28,4,16);
+        put(b,ns+4,4,7);put(b,ns+16,4,note);put(b,ns+20,4,len);put(b,ns+32,4,16);
+        put(b,note,4,8);put(b,note+4,4,n);put(b,note+8,4,1);
+        constexpr char owner[]="SPUNAME";
+        for(unsigned j=0;j<sizeof(owner);++j)b[note+12+j]=owner[j];
+        for(unsigned j=0;j<chars;++j)b[note+20+j]=static_cast<std::uint8_t>('A'+j%26u);
+        return b;
+    };
+    Memory pristine(Spu::local_size);
+    for(unsigned i=0;i<Spu::local_size;i+=4)pristine.write(i,4,0x243d0000u+i);
+    std::size_t positive=0,negative=0;
+    for(auto profile:{SpuElfNoteProfile::strict,SpuElfNoteProfile::legacy_fixed32}){
+        auto accept=[&](unsigned chars){
+            const auto b=specimen(chars);auto expected=pristine;
+            expected.copy(0x100,std::span(b).subspan(0x90,0x10));
+            Spu sp;sp.local=pristine;const auto regs=sp.gpr;
+            auto r=load_spu_elf(b,sp.local,profile);
+            REQUIRE(r&&r.entry==0x104&&sp.pc==0&&sp.gpr==regs&&sp.local.flat_bytes_equal(expected));
+            sp.pc=r.entry;auto stop=sp.run(8);
+            REQUIRE(stop.reason==Stop::signal&&stop.retired==2&&stop.pc==0x108&&stop.detail==0x2123);
+            REQUIRE((sp.gpr[3]==Spu::Quad{7,7,7,7}));
+            ++positive;
+        };
+        for(unsigned n=1;n<=16;++n)accept(n);
+        for(unsigned n=4092;n<=4095;++n)accept(n);
+        auto reject=[&](const std::vector<std::uint8_t>& b,S status=S::unsupported_section){
+            auto mem=pristine;auto r=load_spu_elf(b,mem,profile);
+            REQUIRE(r.status==status&&r.index&&*r.index==1&&mem.flat_bytes_equal(pristine));
+            ++negative;
+        };
+        // Every padding position across the three nonzero canonical pad lengths.
+        for(unsigned chars=1;chars<=4;++chars){
+            const unsigned n=(chars+4u)&~3u;
+            for(unsigned pos=chars+1;pos<n;++pos){
+                auto b=specimen(chars);b[note+20+pos]=1;reject(b);
+            }
+        }
+        auto empty=specimen(5);empty[note+20]=0;reject(empty);
+        auto missing=specimen(5);std::fill_n(missing.begin()+note+20,8,std::uint8_t{'X'});reject(missing);
+        auto partial=specimen(5);put(partial,note+4,4,7);reject(partial); // unrounded length, interior NUL
+        reject(specimen(5,4)); // more than canonical alignment padding
+        auto ph_mismatch=specimen(5);put(ph_mismatch,data_ph+16,4,27);reject(ph_mismatch,S::unsupported_program_header);
+        auto overlap=specimen(5);put(overlap,code_ph+4,4,note);auto mem=pristine;
+        REQUIRE(load_spu_elf(overlap,mem,profile).status==S::unsupported_program_header&&mem.flat_bytes_equal(pristine));
+        ++negative;
+    }
+    std::cout<<"SPU canonical SPUNAME descriptor: "<<positive<<" accepted, "<<negative<<" refused; complete 256KiB LS comparisons, actual STOP and unchanged metadata\n";
+}
+
 void gnu_name_note_profile() {
+    canonical_name_note_profile();
     // All bytes are original fixture data. Replace the old data PH with a GNU-style
     // nonloadable metadata PH and add a corresponding nonallocated note section.
     constexpr unsigned note=0x100, sh=0x140, ns=sh+40, len=28;

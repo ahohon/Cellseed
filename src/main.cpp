@@ -9,6 +9,7 @@
 #include "cellseed/mfc.hpp"
 #include "cellseed/spu_elf.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -96,16 +97,45 @@ std::filesystem::path input_path(const char* path) {
     return std::filesystem::path(path);
 #endif
 }
-std::vector<std::uint8_t> read_file(const std::filesystem::path& path, std::size_t max) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
+enum class InputProfile { ppu_elf, spu_elf, sparse_pin, spu_raw };
+std::vector<std::uint8_t> read_file(const std::filesystem::path& path, std::size_t max, InputProfile profile) {
+    std::error_code ec;
+    if(!std::filesystem::is_regular_file(path,ec) || ec)throw std::runtime_error("cannot open input");
+    std::ifstream in;
+    // Same stream for classification and any admitted body read. Request
+    // unbuffered I/O before open so rejected signatures need only 4 bytes.
+    in.rdbuf()->pubsetbuf(nullptr,0);
+    in.open(path,std::ios::binary | std::ios::ate);
     if (!in) throw std::runtime_error("cannot open input");
     const auto n = in.tellg();
     if (n <= 0 || static_cast<std::uintmax_t>(n) > max) throw std::runtime_error("input size outside allowed range");
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(n));
+    const auto size=static_cast<std::size_t>(n);
+    std::array<std::uint8_t,4> prefix{};
+    const auto prefix_size=std::min(prefix.size(),size);
     in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
+    if(!in.read(reinterpret_cast<char*>(prefix.data()),static_cast<std::streamsize>(prefix_size)))
         throw std::runtime_error("incomplete input read");
+    const bool sce=prefix_size==4 && prefix==std::array<std::uint8_t,4>{'S','C','E',0};
+    const bool elf=prefix_size==4 && prefix==std::array<std::uint8_t,4>{0x7f,'E','L','F'};
+    // No guest or file-sized allocation for a rejected magic. Keep the
+    // existing PPU loader diagnostics and exact pinned-route refusal.
+    if(profile==InputProfile::sparse_pin && (!elf || size<64))
+        throw std::runtime_error("not a pinned plaintext sparse startup fixture");
+    if(sce)throw std::runtime_error("SCE/SELF-family signature detected; container unvalidated and unsupported; guest not started");
+    if(profile==InputProfile::ppu_elf) {
+        if(prefix_size<4)throw std::runtime_error("truncated executable format signature; guest not started");
+        if(!elf)throw std::runtime_error("unrecognized executable signature; expected a plaintext ELF file; guest not started");
+        if(size<64)throw std::runtime_error("incomplete or unsupported ELF64 header; guest not started");
     }
+    if(profile==InputProfile::spu_elf && (!elf || size<52))
+        throw std::runtime_error("spu-elf: expected plaintext ELF32 magic and complete header");
+    // ELF magic is not validation. The complete bounded plaintext candidate
+    // still goes through its existing loader/pin. The explicit raw SPU mode
+    // admits raw words, not an SCE-family signature.
+    std::vector<std::uint8_t> data(size);
+    std::copy_n(prefix.begin(),prefix_size,data.begin());
+    if(size>prefix_size && !in.read(reinterpret_cast<char*>(data.data()+prefix_size),static_cast<std::streamsize>(size-prefix_size)))
+        throw std::runtime_error("incomplete input read");
     return data;
 }
 
@@ -162,16 +192,22 @@ int preflight_sce_header(const char* name_arg) {
 
 // Image-only diagnostic. The same loader runs in a private bounded Memory;
 // no CPU, process, PRX binding, stack, startup TLS, imports or work queue.
-int preflight_cell_elf(const char* path, bool sparse) {
+enum class CellImageProfile { compact, sparse, legacy_param, sparse_psl1ght_param };
+int preflight_cell_elf(const char* path, CellImageProfile profile) {
+    const bool sparse=profile==CellImageProfile::sparse || profile==CellImageProfile::sparse_psl1ght_param;
+    const bool legacy_param=profile==CellImageProfile::legacy_param;
+    const bool psl1ght_param=profile==CellImageProfile::sparse_psl1ght_param;
+    const char* profile_name=legacy_param?"cell-legacy-param":psl1ght_param?"cell-sparse-psl1ght-param":sparse?"cell-sparse":"cell";
     const auto report = [&](const char* status) {
-        std::cout << "preflight.profile=" << (sparse ? "cell-sparse" : "cell")
+        std::cout << "preflight.profile=" << profile_name
                   << " stage=elf-image status=" << status
                   << " guest_started=0 retired=0\n";
     };
     try {
-        const auto data=read_file(input_path(path), 64u*1024u*1024u);
+        const auto data=read_file(input_path(path), 64u*1024u*1024u,InputProfile::ppu_elf);
         Memory image(ppu_ram);
-        const auto elf=load_elf(data,image,{.cell_thread=true,.cell_sparse_image=sparse});
+        const auto elf=load_elf(data,image,{.cell_thread=true,.cell_explicit_process_parameters=legacy_param,
+                                          .cell_sparse_image=sparse,.cell_psl1ght_process_parameters=psl1ght_param});
         if(!elf) {
             report("rejected");
             std::cerr << elf.error << '\n';
@@ -182,11 +218,23 @@ int preflight_cell_elf(const char* path, bool sparse) {
             std::cerr << "missing validated CELL_LV2 TLS template\n";
             return 1;
         }
+        if((legacy_param || psl1ght_param) && !elf.process_parameters) {
+            report("rejected");
+            std::cerr << "missing validated CELL_LV2 process parameters\n";
+            return 1;
+        }
         report("validated-image-only");
         std::cout << "preflight.entry=0x" << std::hex << elf.entry
                   << " toc=0x" << elf.toc << " tls_va=0x" << elf.tls->va << std::dec
                   << " tls_filesz=" << elf.tls->filesz << " tls_memsz=" << elf.tls->memsz
                   << " sparse_image=" << image.has_sparse_image() << '\n';
+        if(legacy_param || psl1ght_param){
+            const auto& param=*elf.process_parameters;
+            std::cout << "preflight.process.version=0x" << std::hex << param.version
+                      << " sdk=0x" << param.sdk_version << std::dec
+                      << " priority=" << param.primary_prio << " stack=" << param.primary_stacksize
+                      << " malloc_page=" << param.malloc_pagesize << '\n';
+        }
         return 0;
     } catch (const std::exception& e) {
         report("rejected");
@@ -204,7 +252,7 @@ int run_sparse_startup_082(const char* name_arg,std::uint64_t budget) {
     };
     const auto path=input_path(name_arg);
     std::vector<std::uint8_t> data;
-    try {data=read_file(path,64u*1024u*1024u);}
+    try {data=read_file(path,64u*1024u*1024u,InputProfile::sparse_pin);}
     catch(const std::exception& e){return reject(e.what());}
     // Same exact external content pin as test-public-psl1ght-mmapper-object,
     // plus one in-tree-generated startup regression. Nothing is decrypted.
@@ -257,6 +305,7 @@ int usage() {
               << "       cellseed --demo-sched [quantum]\n"
               << "       cellseed --elf FILE [budget] | --elf-v1 FILE [budget] | --spu FILE [budget]\n"
               << "       cellseed --elf-preflight-cell FILE | --elf-preflight-cell-sparse FILE (validate image only; no guest execution)\n"
+              << "       cellseed --elf-preflight-cell-legacy-param FILE | --elf-preflight-cell-sparse-psl1ght-param FILE (explicit process record; validate image only; no guest execution)\n"
               << "       cellseed --sce-header-preflight FILE (outer metadata only; execution unsupported)\n"
               << "       cellseed --lv2-cell-sparse-startup-082 FILE [budget] (pinned plaintext diagnostic only; max 100000)\n"
               << "       cellseed --lv2-cell-page-thread-multi-mutex FILE [budget] (opt-in ordered multiple lightweight mutex waiters)\n"
@@ -432,9 +481,13 @@ int main(int argc, char** argv) {
             if(argc!=3)return usage();
             return preflight_sce_header(argv[2]);
         }
-        if (command=="--elf-preflight-cell" || command=="--elf-preflight-cell-sparse") {
+        if (command=="--elf-preflight-cell" || command=="--elf-preflight-cell-sparse" ||
+            command=="--elf-preflight-cell-legacy-param" || command=="--elf-preflight-cell-sparse-psl1ght-param") {
             if(argc!=3) return usage();
-            return preflight_cell_elf(argv[2], command=="--elf-preflight-cell-sparse");
+            const auto profile=command=="--elf-preflight-cell-legacy-param"?CellImageProfile::legacy_param:
+                command=="--elf-preflight-cell-sparse-psl1ght-param"?CellImageProfile::sparse_psl1ght_param:
+                command=="--elf-preflight-cell-sparse"?CellImageProfile::sparse:CellImageProfile::compact;
+            return preflight_cell_elf(argv[2],profile);
         }
         if (argc < 3 || argc > 4) return usage();
         if(command=="--lv2-cell-sparse-startup-082") {
@@ -446,7 +499,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && !parse(argv[3], budget)) return usage();
         if (command=="--gcm-user-fifo") {
             if(budget>5'000'000) return usage();
-            return run_gcm_user_fixture(read_file(input_path(argv[2]),64u<<20),budget,std::cout,std::cerr);
+            return run_gcm_user_fixture(read_file(input_path(argv[2]),64u<<20,InputProfile::ppu_elf),budget,std::cout,std::cerr);
         }
         const bool large_tty_summary=command=="--lv2-cell-page-ramfs-tty-large-summary";
         const bool large_tty=large_tty_summary || command=="--lv2-tty-large";
@@ -508,7 +561,7 @@ int main(int argc, char** argv) {
         const bool lv2 = event_flags || large_tty || rsx_mapped_fifo || rsx_idle_context || rsx_resources || ramfs || imported || command == "--lv2" || command == "--lv2-v1";
         if (command == "--elf" || command == "--elf-v1" || lv2) {
             const auto path = input_path(argv[2]);
-            const auto data = read_file(path, 64 * 1024 * 1024);
+            const auto data = read_file(path, 64 * 1024 * 1024,InputProfile::ppu_elf);
             Memory mem(ppu_ram);
             Ppu ppu;
             const auto elf = load_elf(data, mem, {.elf_v1_descriptor = command == "--elf-v1" || command == "--lv2-v1" || command=="--lv2-imports-v1", .cell_thread=cell_thread});
@@ -900,7 +953,7 @@ int main(int argc, char** argv) {
             return r.reason == Stop::syscall ? 0 : 1;
         }
         if (command == "--spu-elf" || command == "--spu-elf-legacy-name") {
-            const auto data = read_file(input_path(argv[2]), 4 * 1024 * 1024);
+            const auto data = read_file(input_path(argv[2]), 4 * 1024 * 1024,InputProfile::spu_elf);
             Spu spu;
             const auto elf = load_spu_elf(data, spu.local, command == "--spu-elf-legacy-name"
                 ? SpuElfNoteProfile::legacy_fixed32 : SpuElfNoteProfile::strict);
@@ -918,7 +971,7 @@ int main(int argc, char** argv) {
             return r.reason == Stop::signal ? 0 : 1;
         }
         if (command == "--spu") {
-            const auto data = read_file(input_path(argv[2]), Spu::local_size);
+            const auto data = read_file(input_path(argv[2]), Spu::local_size,InputProfile::spu_raw);
             if ((data.size() % 4) != 0) throw std::runtime_error("raw SPU input must be word-aligned");
             Spu spu;
             spu.local.copy(0, data);

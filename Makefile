@@ -3596,3 +3596,36 @@ $(BUILD)/inspect_public_spu_cgx_085: tools/inspect_public_spu_cgx_085.cpp tools/
 
 # Self-contained authored condition lifecycle in default conformance suite.
 test: test-lwcond-reference
+
+# Read-only input classification; all fixtures authored locally.
+.PHONY: test-cli-input-signature-gate
+test: test-cli-input-signature-gate
+test-cli-input-signature-gate: $(APP)
+	$(PYTHON) tests/test_cli_input_signature_gate.py $(APP) -v
+
+# Authored valid compact ELF with a zero-file TLS template at a PT_LOAD end.
+.PHONY: test-elf-tls-tail
+$(BUILD)/elf_tls_tail_tests: tests/optional/elf_tls_tail_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-elf-tls-tail: $(BUILD)/elf_tls_tail_tests
+	$(PYTHON) -B tools/make_elf_tls_tail_fixture.py $(BUILD)/elf-tls-tail.elf
+	$(BUILD)/elf_tls_tail_tests $(BUILD)/elf-tls-tail.elf
+test: test-elf-tls-tail
+
+# Explicit existing CELL_LV2 bounded process-record image-only profiles.
+.PHONY: test-cell-process-preflight-cli
+test: test-cell-process-preflight-cli
+test-cell-process-preflight-cli: $(APP)
+	$(PYTHON) tests/test_cell_process_preflight_cli.py $(APP) -v
+
+# Import-free baseline descriptors: exact metadata, no generated stubs.
+.PHONY: test-prx-empty
+test: test-prx-empty
+$(BUILD)/prx_empty_tests: tests/prx_empty_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+test-prx-empty: $(APP) $(BUILD)/prx_empty_tests
+	$(PYTHON) tools/make_prx_empty_fixture.py $(BUILD)/empty-v2.elf
+	$(PYTHON) tools/make_prx_empty_fixture.py $(BUILD)/empty-v2compact.elf --compact
+	$(PYTHON) tools/make_prx_empty_fixture.py $(BUILD)/empty-v4.elf --version 4 --compact
+	$(BUILD)/prx_empty_tests $(BUILD)/empty-v2.elf $(BUILD)/empty-v2compact.elf $(BUILD)/empty-v4.elf
+	$(PYTHON) tests/prx_empty_cli.py $(APP) -v

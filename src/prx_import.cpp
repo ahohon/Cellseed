@@ -56,6 +56,7 @@ std::string PrxImports::bind(std::span<const std::uint8_t> elf,Memory& mem, bool
     std::vector<Load> loads;
     std::vector<Interval> load_spans;
     std::optional<Load> param;
+    U param_alignment=0;
     const Interval scratch={arena, U{arena}+capacity*stride};
     if(scratch.end>mem.size()) return "import arena outside guest RAM";
     for(U i=0;i<phnum;++i) {
@@ -74,7 +75,7 @@ std::string PrxImports::bind(std::span<const std::uint8_t> elf,Memory& mem, bool
                 std::to_string(p.filesz)+" memsz="+std::to_string(p.memsz)+(compact_main?" (expected 40/40 or 64/64)":" (expected 40/40)");
             if(compact_v4 && (p.flags || rd(h+48,8)!=4 || ((p.va|p.off)&3)))
                 return "unsupported PRX v4 segment flags/alignment";
-            param=p;
+            param=p;param_alignment=rd(h+48,8);
         } else if(p.memsz) {
             Interval span{p.va,p.va+p.memsz};
             if(overlaps(span,scratch)) return "PT_LOAD overlaps reserved import arena";
@@ -105,11 +106,36 @@ std::string PrxImports::bind(std::span<const std::uint8_t> elf,Memory& mem, bool
             return "invalid PRX v4 empty export boundary";
     }
     const U first=rd(po+24,4), end=rd(po+28,4);
-    if(first>=end || (first&3) || (end-first)%44 || (end-first)/44>128) return "invalid import-record span";
-    auto records=mapped(first,end-first,4,v4?2:0);
+    if(first>end || (first&3) || (end-first)%44 || (end-first)/44>128) return "invalid import-record span";
+    const bool empty_imports=first==end;
+    if(empty_imports){
+        // Public PSL1GHT lv2.ld derives both endpoints from the current
+        // linker location; an import-free executable can have equal symbols.
+        // This is an empty *validated* range, not a bypass for malformed
+        // records. For this new subset require the baseline no-export ABI
+        // and a real read-only, file-backed boundary (including one-past).
+        const auto boundary=[&](U x){
+            return x && !(x&3) && !(x>pv && x<pv+pn) && mapped(x,0,4,2).has_value();
+        };
+        if(!boundary(first))return "invalid empty import boundary";
+        const U first_export=rd(po+16,4),last_export=rd(po+20,4);
+        if(first_export!=last_export || !boundary(first_export))return "invalid empty-import export boundary";
+        if(!v4 && (param->flags || param_alignment!=4 || ((pv|po)&3) ||
+           mapped(pv,pn,4,2)!=po || rd(po+32,4)!=0x01010000u || rd(po+36,4)))
+            return "unsupported empty-import PRX v2 baseline ABI";
+        // The metadata must still be the original loaded read-only bytes;
+        // zero slots must not remove every correspondence check with the
+        // actual image being bound.
+        if(mem.data_prefix(pv,pn,false)!=pn || mem.data_prefix(pv,pn,true))
+            return "empty-import parameters do not match loaded image";
+        for(U i=0;i<pn;++i)if(mem.read(pv+i,1)!=rd(po+i,1))
+            return "empty-import parameters do not match loaded image";
+    }
+    auto records=mapped(first,end-first,4,(v4||empty_imports)?2:0);
     if(!records) return "import records not fully file-backed";
     std::vector<PrxImport> pending;
-    std::vector<Interval> metadata{{first,end},{pv,pv+pn}};
+    std::vector<Interval> metadata{{pv,pv+pn}};
+    if(!empty_imports)metadata.push_back({first,end});
     for(U off=*records;off<*records+end-first;off+=44) {
         if(rd(off,4)!=0x2c000001 || rd(off+4,2)!=9 || rd(off+8,8) || rd(off+28,8) || rd(off+36,8))
             return "unsupported import-record variant";

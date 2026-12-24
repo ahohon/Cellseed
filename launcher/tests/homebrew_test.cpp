@@ -40,39 +40,77 @@ int main(){using namespace homebrew;
  static_assert(route_at(3)->timeout_ms==120000);
  static_assert(std::wstring_view(route_at(3)->label)==L"CELL_LV2 · RAMFS 150M");
  for(std::size_t i=0;i<routes.size();++i)assert(route_at(static_cast<std::ptrdiff_t>(i))==route(routes[i].profile));
- for(auto file:{LR"(C:\Файлы с пробелами\Сумма & 3% (1).ELF)",LR"(D:\--lv2-cell-thread !.elf)",LR"(C:\漢字\例.elf)"}){
+ const auto make_header=[](Profile prof){Header h{};h[0]=0x7f;h[1]='E';h[2]='L';h[3]='F';h[4]=2;h[5]=2;h[6]=1;h[17]=2;h[19]=21;h[23]=1;h[53]=64;
+     if(prof!=Profile::ppu)h[7]=0x66;
+     return h;};
+ unsigned format_checks=0;
+ const auto tested=[&](bool ok){++format_checks;assert(ok);};
+ for(auto file:{LR"(C:\Файлы с пробелами\Сумма & 3% (1).ELF)",LR"(D:\--lv2-cell-thread !.elf)",LR"(C:\漢字\例.elf)",
+                LR"(D:\Owned\program.bin)",LR"(D:\Owned\program.self)",LR"(D:\Owned\program)",LR"(C:\a)"}){
     const auto check=[&](Profile prof,const wchar_t* expected,const wchar_t* limit){
-        auto args=split(command(exe,prof,file));
-        assert((args==std::vector<std::wstring>{exe,expected,file,limit}));
+        const auto h=make_header(prof);tested(local_input_path(file));
+        auto args=split(command(exe,prof,file,h,h.size(),264));
+        tested((args==std::vector<std::wstring>{exe,expected,file,limit}));
+        tested(command(exe,prof,file,h,4,264).empty()); // only complete header generates a command
     };
     check(Profile::ppu,L"--elf",L"100000");
     check(Profile::cell_thread,L"--lv2-cell-thread",L"100000");
     check(Profile::cell_ramfs,L"--lv2-cell-page-ramfs-summary",L"50000000");
     check(Profile::cell_ramfs_150m,L"--lv2-cell-page-ramfs-summary",L"150000000");
-    assert(command(exe,static_cast<Profile>(99),file).empty());
+    tested(command(exe,static_cast<Profile>(99),file,make_header(Profile::ppu),64,264).empty());
  }
- for(auto s:{L"",L"hi",L"a b",L"a \\",L"a\\\\",L"a\\\"b",L"\"x",L"\\\\"})
-    assert((split(quote(L"C:\\core.exe")+L" "+quote(s))==std::vector<std::wstring>{L"C:\\core.exe",s}));
- for(auto p:{LR"(\\host\share\demo.elf)",LR"(\\?\C:\demo.elf)",LR"(C:\..\x.elf)",LR"(C:\demo.elf:foo.elf)",LR"(C:\e.iso)",LR"(C:\EBOOT.BIN)",LR"(C:\sample.self)",LR"(demo.elf)",LR"(C:\a\"q.elf)"})
-    for(auto& r:routes)assert(command(exe,r.profile,p).empty());
+ for(auto str:{L"",L"hi",L"a b",L"a \\",L"a\\\\",L"a\\\"b",L"\"x",L"\\\\"})
+    assert((split(quote(L"C:\\core.exe")+L" "+quote(str))==std::vector<std::wstring>{L"C:\\core.exe",str}));
+ // The broader picker does not broaden drive/path escapes or DOS aliases.
+ for(auto file:{LR"(\\host\share\demo.elf)",LR"(\\?\C:\demo.elf)",LR"(C:\..\x.elf)",LR"(C:\demo.elf:foo.elf)",
+               LR"(demo.elf)",LR"(C:\a\"q.elf)",LR"(C:\dir\)",LR"(C:\dir\\x)",LR"(C:\dir.\x)",LR"(D:\dir \x)",
+               LR"(C:\NUL)",LR"(C:\nul.elf)",LR"(C:\COM1.bin)",LR"(C:\Lpt9.elf)",LR"(C:\CON .bin)",LR"(C:\COM¹.bin)",LR"(C:\conin$)",LR"(C:\AUX\program.elf)"})
+    for(auto& r:routes){tested(!local_input_path(file));tested(command(exe,r.profile,file,make_header(r.profile),64,264).empty());}
  // The larger instruction budget must not relax filesystem or command-line bounds.
  const auto large_file=L"C:\\"+std::wstring(32600,L'x')+L".elf";
  const auto valid_file=LR"(D:\Тест.elf)";
- assert(!local_elf_path(large_file));
- assert(command(exe,Profile::cell_ramfs_150m,large_file).empty());
- assert(command(std::wstring(32750,L'x'),Profile::cell_ramfs_150m,valid_file).empty());
- assert(command(L"C:\\bad\".exe",Profile::cell_ramfs_150m,valid_file).empty());
+ const auto cell=make_header(Profile::cell_ramfs_150m);
+ tested(!local_input_path(large_file));
+ tested(command(exe,Profile::cell_ramfs_150m,large_file,cell,64,264).empty());
+ tested(command(std::wstring(32750,L'x'),Profile::cell_ramfs_150m,valid_file,cell,64,264).empty());
+ tested(command(L"C:\\bad\".exe",Profile::cell_ramfs_150m,valid_file,cell,64,264).empty());
  auto nul_file=std::wstring(valid_file);nul_file.insert(3,1,L'\0');
- assert(command(exe,Profile::cell_ramfs_150m,nul_file).empty());
- std::array<unsigned char,64> h{};h[0]=0x7f;h[1]='E';h[2]='L';h[3]='F';h[4]=2;h[5]=2;h[6]=1;h[17]=2;h[19]=21;h[23]=1;h[53]=64;
- assert(!validate(h,264,Profile::ppu));assert(validate(h,63,Profile::ppu));assert(validate(h,max_file+1,Profile::ppu));
- assert(validate(h,64,Profile::cell_ramfs));assert(validate(h,64,Profile::cell_ramfs_150m));
- assert(validate(h,64,Profile::cell_thread));h[7]=0x66;assert(!validate(h,264,Profile::cell_thread));assert(validate(h,264,Profile::ppu));
- assert(!validate(h,264,Profile::cell_ramfs));assert(validate(h,max_file+1,Profile::cell_ramfs));
- assert(!validate(h,264,Profile::cell_ramfs_150m));assert(!validate(h,max_file,Profile::cell_ramfs_150m));
- assert(validate(h,63,Profile::cell_ramfs_150m));assert(validate(h,max_file+1,Profile::cell_ramfs_150m));
- assert(validate(h,264,static_cast<Profile>(99)));
- h[8]=1;assert(validate(h,264,Profile::cell_ramfs));assert(validate(h,264,Profile::cell_ramfs_150m));h[8]=0;
- h[4]=1;assert(validate(h,264,Profile::cell_thread));assert(validate(h,264,Profile::cell_ramfs_150m));h[4]=2;h[0]='S';assert(validate(h,264,Profile::cell_thread));assert(validate(h,264,Profile::cell_ramfs_150m));
- std::cout<<"four fixed ELF routes, default/selection, budget/timeout, Unicode/space/quoted argument round trips, header/size/local-only gates: OK\n";
+ tested(command(exe,Profile::cell_ramfs_150m,nul_file,cell,64,264).empty());
+ const auto ppu=make_header(Profile::ppu);
+ for(auto& r:routes){
+    const auto h=make_header(r.profile);
+    tested(classify_prefix(h,4)==Format::elf);
+    tested(initial_read_size(0)==0&&initial_read_size(3)==3&&initial_read_size(4)==4&&initial_read_size(UINT64_MAX)==4);
+    tested(remaining_elf_header(h,4,64)==60&&remaining_elf_header(h,4,max_file)==60);
+    tested(remaining_elf_header(h,4,63)==0&&remaining_elf_header(h,4,max_file+1)==0);
+    tested(!validate(h,64,264,r.profile));tested(!validate(h,64,max_file,r.profile));
+    for(std::size_t n=0;n<64;++n){
+        tested(validate(h,n,n,r.profile)!=nullptr); // actual truncated file, not just padded test array
+        tested(validate(h,n,264,r.profile)!=nullptr); // unread bytes never count as a header
+        tested(command(exe,r.profile,valid_file,h,n,264).empty());
+    }
+    tested(validate(h,65,264,r.profile)!=nullptr);tested(validate(h,64,63,r.profile)!=nullptr);
+    tested(validate(h,64,max_file+1,r.profile)!=nullptr);
+    for(const auto offset:{4u,5u,6u,7u,8u,16u,17u,18u,19u,20u,21u,22u,23u,52u,53u}){
+        auto bad=h;bad[offset]^=1;tested(validate(bad,64,264,r.profile)!=nullptr);
+        tested(command(exe,r.profile,valid_file,bad,64,264).empty());
+    }
+    Header sce{};sce[0]='S';sce[1]='C';sce[2]='E';sce[3]=0;
+    auto unknown=sce;unknown[3]='!';
+    for(const auto len:{std::uint64_t{4},std::uint64_t{31},std::uint64_t{32},std::uint64_t{64},max_file,max_file+1,UINT64_MAX}){
+        tested(classify_prefix(sce,4)==Format::sce_family);tested(classify_prefix(unknown,4)==Format::unknown);
+        tested(remaining_elf_header(sce,4,len)==0&&remaining_elf_header(unknown,4,len)==0);
+        const auto* sce_error=validate(sce,4,len,r.profile);const auto* unknown_error=validate(unknown,4,len,r.profile);
+        tested(sce_error&&std::wstring_view(sce_error).find(L"SCE/SELF")!=std::wstring_view::npos);
+        tested(unknown_error&&std::wstring_view(unknown_error).find(L"Неизвестная")!=std::wstring_view::npos);
+        tested(sce_error&&std::wstring_view(sce_error).find(L"Гость не запущен")!=std::wstring_view::npos);
+        for(auto path:{LR"(D:\Owned\image.elf)",LR"(D:\Owned\image.bin)",LR"(D:\Owned\image.self)",LR"(D:\Owned\image)"}){
+            tested(command(exe,r.profile,path,sce,4,len).empty());tested(command(exe,r.profile,path,unknown,4,len).empty());
+        }
+    }
+    for(std::size_t n=0;n<4;++n){tested(classify_prefix(sce,n)==Format::truncated_signature);tested(remaining_elf_header(sce,n,n)==0);tested(command(exe,r.profile,valid_file,sce,n,n).empty());}
+    auto wrong_abi=r.profile==Profile::ppu?cell:ppu;
+    tested(command(exe,r.profile,valid_file,wrong_abi,64,264).empty());
+ }
+ std::cout<<"four fixed ELF routes, default/selection, budget/timeout, Unicode/space/quoted argument round trips; "<<format_checks<<" format/path/command checks OK; unsupported input never yields a launch command\n";
 }

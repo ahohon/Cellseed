@@ -42,6 +42,30 @@ class SpuElfCliTests(unittest.TestCase):
         self.assertIn("unsupported program header or flags (index 1)", r.stderr)
         self.assertEqual(r.stdout, "")
 
+    def test_canonical_rounded_name_note(self):
+        image = bytearray(spu_image())
+        note, sh = len(image), 0x230
+        assert note == 0x210
+        image.extend(struct.pack(">III", 8, 8, 1) + b"SPUNAME\0" + b"probe\0\0\0")
+        image.extend(bytes(sh - len(image)))
+        image.extend(bytes(80))
+        struct.pack_into(">I", image, 32, sh)
+        struct.pack_into(">H", image, 44, 3)
+        struct.pack_into(">HHH", image, 46, 40, 2, 0)
+        struct.pack_into(">IIIIIIII", image, 116, 4, note, 0, 0, 28, 0, 4, 16)
+        struct.pack_into(">IIIIIIIIII", image, sh + 40, 0, 7, 0, 0, note, 28, 0, 0, 16, 0)
+        expected = self.execute(spu_image())
+        self.assertEqual(expected.returncode, 0)
+        for mode in ("--spu-elf", "--spu-elf-legacy-name"):
+            r = self.execute(image, mode)
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (expected.returncode, expected.stdout, expected.stderr))
+            corrupt = bytearray(image)
+            corrupt[note + 27] = 1
+            r = self.execute(corrupt, mode)
+            self.assertEqual((r.returncode, r.stdout, r.stderr.strip()),
+                             (1, "", "spu-elf: unsupported section type or attributes (index 1)"))
+
     def test_legacy_fixed32_note_opt_in_only(self):
         image = bytearray(spu_image())
         note, sh = len(image), 0x250
