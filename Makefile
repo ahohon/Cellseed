@@ -3411,3 +3411,76 @@ test-public-psl1ght-rsxtest-font-witness: $(RSX_FONT_BUILD)/observer
 	mkdir -p $(RSX_FONT_BUILD)/witness
 	cd $(RSX_FONT_BUILD)/witness && ../observer "$(abspath $(RSXTEST_ELF))" --lbzx-replay > actual.log
 	$(PYTHON) -B $(RSX_FONT_SRC)/extract_witness.py $(RSX_FONT_BUILD)/witness $(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin $(RSX_FONT_SRC)/WITNESS-SHA256.txt
+
+# Bounded synchronous same-tag fenced sync publication, separate from the
+# prior response-only and strict SFX profiles. Pinned open artifact external.
+$(BUILD)/spu_sync_putf_tests: tests/optional/spu_sync_putf_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_spuparallel_sync_putf: tools/inspect_spuparallel_sync_putf.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-sync-putf
+test-public-psl1ght-spuparallel-sync-putf: $(BUILD)/spu_sync_putf_tests $(BUILD)/inspect_spuparallel_sync_putf $(BUILD)/inspect_spuparallel_response_put $(BUILD)/inspect_spuparallel_cg_bg
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_sync_putf_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_cg_bg "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-put
+	$(BUILD)/inspect_spuparallel_response_put "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-response-put
+	$(BUILD)/inspect_spuparallel_sync_putf "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-sync-putf
+
+# Opt-in dormant all-member event port metadata, pinned open sample harness.
+.PHONY: test-public-psl1ght-spu-common-event-port
+$(BUILD)/spu_common_port_owned_tests: tests/optional/spu_common_port_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-psl1ght-spu-common-event-port: $(BUILD)/spu_common_port_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_common_port_owned_tests "$(SPUTHREAD_ELF)"
+
+.PHONY: test-reference-init-ideal-rne
+test-reference-init-ideal-rne: $(OBJ)
+	@test -n "$(INDEXED_MATH_REFERENCE_DIR)" -a -n "$(INDEXED_VP_REFERENCE_DIR)" -a -n "$(INDEXED_FP_REFERENCE_DIR)"
+	@test -n "$(INDEXED_FIFO_WITNESS)" -a -n "$(INDEXED_VERTEX_WITNESS)" -a -n "$(INDEXED_INDEX_WITNESS)" -a -n "$(INDEXED_FRAGMENT_WITNESS)" -a -n "$(INDEXED_TEXTURE_WITNESS)"
+	printf '%s  %s\n' f51aa590c71ff061db5b2c30adef25ece921d5b80d4d9970c6373bab57e9faef "$(INDEXED_OFFLINE_OWNER)" b1cae71708d1a60d6f870ecfaa054869628105974fa054112a94fe00ecbbb8aa "$(INDEXED_OFFLINE_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(INDEXED_OFFLINE_DEPTH)" | sha256sum -c -
+	mkdir -p $(BUILD)/reference-init-fixtures $(BUILD)/reference-init-output
+	for mode in reference-valid reference-override reference-bad-dither reference-bad-mrt reference-late-tail; do python3 tools/make_live_indexed_fixture.py "$(BUILD)/reference-init-fixtures/$$mode.elf" --mode $$mode --fifo "$(INDEXED_FIFO_WITNESS)" --vertices "$(INDEXED_VERTEX_WITNESS)" --indices "$(INDEXED_INDEX_WITNESS)" --fragment "$(INDEXED_FRAGMENT_WITNESS)" --texture "$(INDEXED_TEXTURE_WITNESS)"; done
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(INDEXED_MATH_REFERENCE_DIR)" -I"$(INDEXED_VP_REFERENCE_DIR)" -I"$(INDEXED_FP_REFERENCE_DIR)" tests/live_indexed_guest_tests.cpp "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw.cpp" "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw_snapshot.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_exact.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_rounded.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/reference_init_tests
+	$(BUILD)/reference_init_tests $(BUILD)/reference-init-fixtures $(BUILD)/reference-init-output "$(INDEXED_OFFLINE_OWNER)" "$(INDEXED_OFFLINE_RGB)" "$(INDEXED_OFFLINE_DEPTH)" --reference-init
+
+.PHONY: test-public-psl1ght-rsxtest-reference-init
+test-public-psl1ght-rsxtest-reference-init: $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
+	$(MAKE) test-reference-init-ideal-rne INDEXED_MATH_REFERENCE_DIR="$(RSX_ORDERED_SRC)" INDEXED_VP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" INDEXED_FP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" CPPFLAGS="$(CPPFLAGS) -I$(RSX_ORDERED_BUILD)" $(RSX_LIVE_WITNESS_ARGS)
+
+.PHONY: test-public-psl1ght-rsxtest-reference-init-preflight
+test-public-psl1ght-rsxtest-reference-init-preflight: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --reference-init-font-preflight
+
+# Explicit live, authored geometry + font transaction. Pinned open witnesses
+# are supplied externally; no guest executable or output pixels are shipped.
+INDEXED_FONT_EXPECTED_RGB ?=
+.PHONY: test-live-indexed-font-guest test-public-psl1ght-rsxtest-live-indexed-font
+test-live-indexed-font-guest: $(OBJ)
+	@test -n "$(INDEXED_MATH_REFERENCE_DIR)" -a -n "$(INDEXED_VP_REFERENCE_DIR)" -a -n "$(INDEXED_FP_REFERENCE_DIR)"
+	@test -n "$(FONT_WITNESS_DIR)" -a -n "$(INDEXED_FONT_EXPECTED_RGB)"
+	cd "$(FONT_WITNESS_DIR)" && sha256sum -c "$(abspath $(RSX_FONT_SRC)/WITNESS-SHA256.txt)"
+	printf '%s  %s\n' f51aa590c71ff061db5b2c30adef25ece921d5b80d4d9970c6373bab57e9faef "$(INDEXED_OFFLINE_OWNER)" b1cae71708d1a60d6f870ecfaa054869628105974fa054112a94fe00ecbbb8aa "$(INDEXED_OFFLINE_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(INDEXED_OFFLINE_DEPTH)" 1716933593de23c305a04d27399ccf42c75f338add56bca91c7428fcf973d8c2 "$(INDEXED_SPHERE_FP)" 692e051ef3b6b3b4ec3737c56e64fa4946134078f51dfc7d9a16ebe239ece015 "$(INDEXED_TORUS_FP)" 488c99f6121c280e23b0977938b5d297850a808f633e4442130d571b14a130fb "$(INDEXED_FONT_EXPECTED_RGB)" | sha256sum -c -
+	mkdir -p $(BUILD)/font-three-fixtures $(BUILD)/font-three-output
+	for mode in valid late-tail tail-state between-clear bad-blend bad-count two-only late-input; do $(PYTHON) -B tools/make_font_metadata_fixture.py "$(BUILD)/font-three-fixtures/$$mode.elf" --mode $$mode --fifo "$(INDEXED_FIFO_WITNESS)" --vertices "$(INDEXED_VERTEX_WITNESS)" --indices "$(INDEXED_INDEX_WITNESS)" --donut-vertices "$(INDEXED_TORUS_VERTICES)" --donut-indices "$(INDEXED_TORUS_INDICES)" --fragment "$(INDEXED_FRAGMENT_WITNESS)" --texture "$(INDEXED_TEXTURE_WITNESS)" --font-fragment "$(FONT_WITNESS_DIR)/font-fragment-guest.bin" --font-texture "$(FONT_WITNESS_DIR)/font-texture-guest.bin" --font-position "$(FONT_WITNESS_DIR)/font-position-guest.bin" --font-uv "$(FONT_WITNESS_DIR)/font-uv-guest.bin" --font-color "$(FONT_WITNESS_DIR)/font-color-guest.bin"; done
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(INDEXED_MATH_REFERENCE_DIR)" -I"$(INDEXED_VP_REFERENCE_DIR)" -I"$(INDEXED_FP_REFERENCE_DIR)" -I"$(RSX_FONT_SRC)" tests/live_indexed_font_guest_tests.cpp "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw.cpp" "$(INDEXED_MATH_REFERENCE_DIR)/indexed_draw_snapshot.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_exact.cpp" "$(INDEXED_VP_REFERENCE_DIR)/rsxtest_diffuse_rounded.cpp" "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/live_indexed_font_guest_tests
+	$(BUILD)/live_indexed_font_guest_tests $(BUILD)/font-three-fixtures $(BUILD)/font-three-output "$(INDEXED_OFFLINE_OWNER)" "$(INDEXED_FONT_EXPECTED_RGB)" "$(INDEXED_OFFLINE_DEPTH)" "$(INDEXED_SPHERE_FP)" "$(INDEXED_TORUS_FP)"
+	$(PYTHON) -B $(RSX_FONT_SRC)/oracle.py "$(FONT_WITNESS_DIR)" "$(INDEXED_OFFLINE_RGB)" "$(BUILD)/font-three-output/live-owned-three"
+test-public-psl1ght-rsxtest-live-indexed-font: $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
+	$(MAKE) test-live-indexed-font-guest INDEXED_MATH_REFERENCE_DIR="$(RSX_ORDERED_SRC)" INDEXED_VP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" INDEXED_FP_REFERENCE_DIR="$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" CPPFLAGS="$(CPPFLAGS) -I$(RSX_ORDERED_BUILD)" $(RSX_LIVE_WITNESS_ARGS) FONT_WITNESS_DIR="$(FONT_WITNESS_DIR)" INDEXED_FONT_EXPECTED_RGB="$(INDEXED_FONT_EXPECTED_RGB)"
+
+# Run after the live indexed+font target has built the test/witnesses.
+.PHONY: test-public-psl1ght-rsxtest-reference-font
+test-public-psl1ght-rsxtest-reference-font:
+	@test -x "$(BUILD)/live_indexed_font_guest_tests" -a -n "$(FONT_WITNESS_DIR)" -a -n "$(INDEXED_FONT_EXPECTED_RGB)"
+	$(MAKE) test-reference-font $(RSX_LIVE_WITNESS_ARGS) FONT_WITNESS_DIR="$(FONT_WITNESS_DIR)" INDEXED_FONT_EXPECTED_RGB="$(INDEXED_FONT_EXPECTED_RGB)"
+.PHONY: test-reference-font
+test-reference-font:
+	mkdir -p $(BUILD)/reference-three-fixtures $(BUILD)/reference-three-output
+	$(PYTHON) -B tools/make_font_metadata_fixture.py "$(BUILD)/reference-three-fixtures/reference-three.elf" --mode reference-three --fifo "$(INDEXED_FIFO_WITNESS)" --vertices "$(INDEXED_VERTEX_WITNESS)" --indices "$(INDEXED_INDEX_WITNESS)" --donut-vertices "$(INDEXED_TORUS_VERTICES)" --donut-indices "$(INDEXED_TORUS_INDICES)" --fragment "$(INDEXED_FRAGMENT_WITNESS)" --texture "$(INDEXED_TEXTURE_WITNESS)" --font-fragment "$(FONT_WITNESS_DIR)/font-fragment-guest.bin" --font-texture "$(FONT_WITNESS_DIR)/font-texture-guest.bin" --font-position "$(FONT_WITNESS_DIR)/font-position-guest.bin" --font-uv "$(FONT_WITNESS_DIR)/font-uv-guest.bin" --font-color "$(FONT_WITNESS_DIR)/font-color-guest.bin"
+	$(BUILD)/live_indexed_font_guest_tests $(BUILD)/reference-three-fixtures $(BUILD)/reference-three-output "$(INDEXED_OFFLINE_OWNER)" "$(INDEXED_FONT_EXPECTED_RGB)" "$(INDEXED_OFFLINE_DEPTH)" "$(INDEXED_SPHERE_FP)" "$(INDEXED_TORUS_FP)" --reference-three
+	cmp $(BUILD)/font-three-output/live-owned-three.rgb.bin $(BUILD)/reference-three-output/live-owned-three.rgb.bin
+	cmp $(BUILD)/font-three-output/live-owned-three.z24s8.bin $(BUILD)/reference-three-output/live-owned-three.z24s8.bin
+	cmp $(BUILD)/font-three-output/live-owned-three.probe.txt $(BUILD)/reference-three-output/live-owned-three.probe.txt
+	$(PYTHON) -B $(RSX_FONT_SRC)/oracle.py "$(FONT_WITNESS_DIR)" "$(INDEXED_OFFLINE_RGB)" "$(BUILD)/reference-three-output/live-owned-three"

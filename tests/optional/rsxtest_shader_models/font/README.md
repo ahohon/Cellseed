@@ -84,3 +84,38 @@ traces and logs are identical. Twelve invalid/refusal scenarios preserve the
 entire 7,407,360-byte original attachment; three are late after 216 fragments.
 No accepted original PUT, actual rendered guest frame, calibrated output, or
 God of War III support follows from this offline proof.
+
+### Live authored guest bridge (explicit opt-in)
+
+The separately installed `Lv2Process::enable_rsx_font_renderer` callback
+evaluates the bounded font scope after both indexed scopes in a single
+validated guest PUT. Indexed scopes carry their own immutable descriptor;
+the later B8 atlas never replaces a preceding ARGB8 texture input. All
+callbacks are invoked only after complete FIFO preflight, on private source
+snapshots and shared private pitched XRGB/Z24S8 attachments. Font work must
+preserve every depth/stencil byte, X byte and pitch padding. Callback refusal
+or a late malformed packet publishes none of the attachment, inline-literal,
+draw-statistic or GET changes. Font figures and uncertainty remain separate
+from indexed counts. The metadata-only flag still refuses QUADS.
+
+After regenerating the open witnesses and the independent font-model result,
+run `make test-public-psl1ght-rsxtest-live-indexed-font
+FONT_WITNESS_DIR=<witness-dir> INDEXED_FONT_EXPECTED_RGB=<ideal.rgb.bin>`.
+A new authored guest copies the pinned source data and issues its own full
+PPU PUT; no modification to the original ELF, no original partial commit,
+and no embedded output pixels. The Fraction oracle checks actual font
+probes and the entire RGB buffer against the independent geometry-plus-font
+model. This is not hardware calibration, the unchanged original RSXTest,
+a physical flip, or a commercial game frame.
+
+### Combined opt-in reset and live font control
+
+After the live indexed+font target has built its checked witness and test binary,
+`test-public-psl1ght-rsxtest-reference-font` runs a separate authored guest without
+six explicit geometry reset toggles; the actual font blend/logic commands remain.
+The context-scoped reference-init policy retains raw dither=1 and sticky ideal
+model uncertainties. The two indexed callbacks and one font callback match the
+strict authored triple RGB, Z24S8, and every independent probe byte. The late
+font callback refusal leaves the entire publication, A/Z/FP, GET/REF and reference
+provenance uncommitted. No display flip, physical PS3 calibration or original
+full guest publication is asserted.

@@ -288,10 +288,45 @@ struct RsxInlineLiteralModel {
 };
 // Explicit no-draw metadata profile: local BE16 index descriptor and
 // bounded lookahead witness. Never executes BEGIN/END or marks a draw done.
+// Dedicated opt-in reference initialization/ideal-RNE metadata. This is
+// independent of physical reset and spatial dither calibration.
+enum class RsxToggleOrigin : std::uint8_t {unknown,reference_init,guest_packet};
+struct RsxReferenceInit {
+    // Public RPCS3 rsx_state::init implementation, not a physical dump.
+    static constexpr char reference_revision[]="127867be7ace3eb40b2bdc0ac0b2e75bfedce18b";
+    static constexpr std::array<std::uint32_t,8> methods{0x183cu,0x310u,0x304u,0x374u,0x348u,0x328u,0x300u,0x36cu};
+    std::uint32_t context_id=0;
+    std::array<std::uint32_t,8> raw{};
+    std::array<RsxToggleOrigin,8> origin{};
+    bool uncalibrated_reference_init=false,uncalibrated_dither_quantization=false;
+    // Called only for a freshly committed first-segment GCM initialization.
+    static RsxReferenceInit fresh(std::uint32_t id) noexcept {
+        RsxReferenceInit r{};r.context_id=id;r.raw[6]=1;r.origin.fill(RsxToggleOrigin::reference_init);return r;
+    }
+    bool write(std::size_t n,std::uint32_t value) noexcept {
+        if(n>=raw.size() || value>1u || (n==7u && value))return false;
+        raw[n]=value;origin[n]=RsxToggleOrigin::guest_packet;return true;
+    }
+    // A caller stages this on a private copy and commits only after the
+    // complete batch and every renderer callback have succeeded.
+    bool stage_draw(std::uint32_t id,bool font) noexcept {
+        if(!context_id || context_id!=id)return false;
+        bool assumed=false;
+        for(std::size_t n=0;n<raw.size();++n){
+            if(origin[n]==RsxToggleOrigin::unknown || (n==6u ? raw[n]>1u : raw[n]!=(font && n==1u?1u:0u)))return false;
+            assumed|=origin[n]==RsxToggleOrigin::reference_init;
+        }
+        if(font && (origin[1]!=RsxToggleOrigin::guest_packet || origin[3]!=RsxToggleOrigin::guest_packet))return false;
+        uncalibrated_reference_init|=assumed;uncalibrated_dither_quantization|=raw[6]!=0u;
+        return true;
+    }
+    bool operator==(const RsxReferenceInit&) const noexcept=default;
+};
 struct RsxIndexedMetadata {
     static constexpr std::uint32_t max_indices=16384;
     std::optional<std::uint32_t> clip_planes,index_offset,index_dma;
     std::array<std::optional<std::uint32_t>,6> disable_toggles{}; // cull, blend, alpha, logic, front/back stencil
+    std::optional<RsxReferenceInit> reference_init{};
     std::uint64_t cache_generation=0,packets=0,writes=0;
     std::uint32_t candidate_count=0,candidate_min=0,candidate_max=0,candidate_ranges=0,attribute_mask=0;
 };
@@ -683,6 +718,7 @@ private:
     bool spu_owned_mapped_dma_second_get_reference_enabled_=false;
     bool spu_owned_mapped_dma_return_put_reference_enabled_=false;
     bool spu_owned_mapped_dma_response_put_reference_enabled_=false;
+    bool spu_owned_mapped_dma_sync_putf_reference_enabled_=false;
     bool spu_sfx_reserved_input_experimental_enabled_=false;
     bool spu_sfx_reserved_input_experimental_used_=false;
     std::array<std::optional<Lv2DormantSpuThreadReference>,6> spu_thread_references_{};
@@ -693,6 +729,8 @@ private:
     [[nodiscard]] Stop configure_spu_thread_signal(std::uint64_t,Ppu&,Memory&) noexcept;
     bool spu_user_event_connection_reference_enabled_=false;
     [[nodiscard]] Stop connect_spu_user_event(std::uint64_t,Ppu&,Memory&) noexcept;
+    bool spu_common_event_port_reference_enabled_=false;
+    [[nodiscard]] Stop connect_spu_common_event_port(std::uint64_t,Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_spu_user_event_connections() const noexcept;
     bool spu_group_start_reference_enabled_=false,spu_group_start_arguments_reference_enabled_=false;
     bool spu_group_decrementer_sync_reference_enabled_=false;
@@ -750,7 +788,10 @@ private:
     std::optional<RsxIndexedMetadata> rsx_indexed_metadata_;
     RsxIndexedRenderer rsx_indexed_renderer_=nullptr;
     unsigned rsx_indexed_draw_limit_=1;
+    bool rsx_reference_init_ideal_rne_enabled_=false;
     bool rsx_font_metadata_enabled_=false;
+    RsxFontRenderer rsx_font_renderer_=nullptr;
+    std::optional<RsxFontBridgeStats> rsx_font_bridge_stats_;
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
@@ -969,6 +1010,10 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || !owned_event_queue_reference_enabled_ || spu_user_event_connection_reference_enabled_)return false;
         spu_user_event_connection_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spu_common_event_port_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_user_event_connection_reference_enabled_ || spu_common_event_port_reference_enabled_)return false;
+        spu_common_event_port_reference_enabled_=true;return true;
+    }
     [[nodiscard]] bool enable_spu_group_start_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || spu_group_start_reference_enabled_)return false;
         spu_group_start_reference_enabled_=true;return true;
@@ -1010,6 +1055,10 @@ public:
     [[nodiscard]] bool enable_spu_owned_mapped_dma_response_put_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_sfx_reserved_input_experimental_enabled_ || spu_owned_mapped_dma_response_put_reference_enabled_)return false;
         spu_owned_mapped_dma_response_put_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_owned_mapped_dma_sync_putf_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_response_put_reference_enabled_ || spu_owned_mapped_dma_sync_putf_reference_enabled_)return false;
+        spu_owned_mapped_dma_sync_putf_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_group_decrementer_sync_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_wait_reference_enabled_ || spu_group_decrementer_sync_reference_enabled_)return false;
@@ -1701,9 +1750,20 @@ public:
            rsx_indexed_metadata_ || rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_)return false;
         rsx_indexed_metadata_.emplace();return true;
     }
+    // Explicit, non-physical profile; never implied by installing a renderer.
+    bool enable_rsx_reference_init_ideal_rne() noexcept {
+        if(main_cpu_ || rsx_reference_init_ideal_rne_enabled_ || !rsx_indexed_metadata_ || !rsx_indexed_renderer_ || !gcm_first_segment_enabled_)return false;
+        rsx_reference_init_ideal_rne_enabled_=true;return true;
+    }
     bool enable_rsx_font_metadata() noexcept {
         if(main_cpu_ || rsx_font_metadata_enabled_ || !rsx_indexed_renderer_ || rsx_indexed_draw_limit_!=2)return false;
         rsx_font_metadata_enabled_=true;return true;
+    }
+    // Metadata-only opt-in remains a strict refusal unless a separate
+    // ideal font renderer is explicitly installed before execution.
+    bool enable_rsx_font_renderer(RsxFontRenderer renderer) noexcept {
+        if(main_cpu_ || !renderer || !rsx_font_metadata_enabled_ || rsx_font_renderer_)return false;
+        rsx_font_renderer_=renderer;rsx_font_bridge_stats_.emplace();return true;
     }
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
@@ -1859,6 +1919,7 @@ public:
     [[nodiscard]] const auto& rsx_idle_barrier_model() const noexcept {return rsx_idle_barrier_model_;}
     [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
     [[nodiscard]] const auto& rsx_indexed_metadata() const noexcept {return rsx_indexed_metadata_;}
+    [[nodiscard]] const auto& rsx_font_bridge_stats() const noexcept {return rsx_font_bridge_stats_;}
     [[nodiscard]] const auto& rsx_indexed_bridge_stats() const noexcept {return rsx_indexed_bridge_stats_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}

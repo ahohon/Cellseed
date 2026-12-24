@@ -25,6 +25,7 @@ def image(a):
     # Authored complete *new* font metadata FIFO using actual licensed input
     # commands; explicit disabled toggles absent from original default.
     toggles=struct.pack('>12I',0x4183c,0,0x40310,0,0x40304,0,0x40374,0,0x40348,0,0x40328,0)
+    if a.mode=='reference-three':toggles=b''
     # Toggling state before BEGIN must not interrupt index lookahead grammar;
     # instead insert toggles before the index descriptor and invalidate.
     q=fifo[:0x1698-0x1030]+toggles+fifo[0x1698-0x1030:0x1cbc-0x1030]+struct.pack('>2I',0x40050,0x11223344)
@@ -36,6 +37,13 @@ def image(a):
          'bad-format':(0x1c30,0x1a229),'bad-pitch':(0x1c48,0x10007c),'bad-fp-control':(0x1c24,0x01000440),
          'bad-color':(0x1c88,0x1044),'bad-count':(0x1cb0,0x0e000000),'alias-vertex':(0x1c90,0xee62b80)}
     if a.mode in bad:mutate(*bad[a.mode])
+    if a.mode=='late-tail':q+=struct.pack('>2I',0x4abcd,0)
+    # Valid state and clear packet encodings deliberately placed after
+    # their supported ordered boundary, not a malformed header.
+    if a.mode=='tail-state':q+=struct.pack('>2I',0x41740,0xc32)
+    if a.mode=='between-clear':
+        at=0x1728-0x1030+len(toggles);q=q[:at]+struct.pack('>2I',0x41d94,0xf3)+q[at:]
+    if a.mode=='late-input':col=col[:-1]+bytes([col[-1]^1])
     if a.mode=='two-only':q=q[:0x1b8c-0x1030+len(toggles)]+struct.pack('>2I',0x40050,0x11223344)
     b=bytearray(base());struct.pack_into('>IIIII',b,0x1d0,0x15bae46b,0xa547adde,0xe315a0b2,0x21ac3697,0x21397818)
     blob=mesh+idx+donut+didx+fp+tex+ffp+atlas+pos+uv+col+q
@@ -73,7 +81,7 @@ def image(a):
     assert len(w)*4<0x500,len(w)*4
     struct.pack_into('>'+'I'*len(w),b,0x800,*w);return bytes(b)
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('valid','bad-blend','bad-equation','bad-logic','bad-depth','bad-format','bad-pitch','bad-fp-control','bad-color','bad-count','alias-vertex','two-only'),default='valid');
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('valid','bad-blend','bad-equation','bad-logic','bad-depth','bad-format','bad-pitch','bad-fp-control','bad-color','bad-count','alias-vertex','two-only','late-tail','late-input','tail-state','between-clear','reference-three'),default='valid');
     for n in ('fifo','vertices','indices','fragment','texture'):p.add_argument('--'+n,type=Path,required=True)
     p.add_argument('--donut-vertices',type=Path,required=True);p.add_argument('--donut-indices',type=Path,required=True)
     for n in ('font-fragment','font-texture','font-position','font-uv','font-color'):p.add_argument('--'+n,type=Path,required=True)

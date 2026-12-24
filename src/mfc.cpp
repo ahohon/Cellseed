@@ -52,6 +52,10 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,
     : MfcChannels(ram,spu,profile,OwnedMappedDmaReturnPutProfile{}) { owned_mapped_dma_response_put_=true; }
 MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaResponsePutProfile)
     : MfcChannels(ram,spu,profile,OwnedMappedDmaReturnPutProfile{}) { owned_mapped_dma_response_put_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile,OwnedMappedDmaSyncPutfProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaResponsePutProfile{}) { owned_mapped_dma_sync_putf_=true; }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile,OwnedMappedDmaSyncPutfProfile)
+    : MfcChannels(ram,spu,profile,OwnedMappedDmaResponsePutProfile{}) { owned_mapped_dma_sync_putf_=true; }
 std::optional<MfcMappedTransferSpan> MfcChannels::owned_mapped_put_candidate() const noexcept {
     if(!owned_mapped_dma_return_put_||counters_.gets!=2||counters_.puts||owned_mapped_get_completed_!=2u||owned_mapped_tag_reads_!=2||status_||
        !owned_mapped_read_spans_[0]||!owned_mapped_read_spans_[1]||!lsa_||!eah_||!eal_||!size_||!tag_||*eah_||*size_!=16||*tag_!=1||(*lsa_|*eal_)&15u||
@@ -86,6 +90,30 @@ std::optional<MfcMappedTransferSpan> MfcChannels::owned_mapped_response_candidat
 }
 bool MfcChannels::authorize_owned_mapped_response_put(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept {
     const auto span=owned_mapped_response_candidate();
+    if(!span||owned_mapped_put_authorization_||owned_arg0!=owned_mapped_read_spans_[0]->ea)return false;
+    for(const auto& guard:protected_spans){
+        if(!guard.bytes||guard.address>UINT64_MAX-guard.bytes||
+           (span->ea<guard.address+guard.bytes&&guard.address<span->ea+span->bytes))return false;
+    }
+    owned_mapped_put_authorization_=span;return true;
+}
+std::optional<MfcMappedTransferSpan> MfcChannels::owned_mapped_sync_candidate() const noexcept {
+    // All supported commands finish synchronously before retirement: two
+    // earlier tag1 PUTs necessarily precede this tag1 fenced PUT. No queue,
+    // implicit status read, unrelated tag or generic PUTF is admitted.
+    if(!owned_mapped_dma_sync_putf_||counters_.gets!=2||counters_.puts!=2||owned_mapped_get_completed_!=2u||owned_mapped_tag_reads_!=2||status_||
+       !owned_mapped_read_spans_[0]||!owned_mapped_read_spans_[1]||!lsa_||!eah_||!eal_||!size_||!tag_||*eah_||*size_!=4||*tag_!=1||(*lsa_|*eal_)&3u||
+       !ram_.owned_first_mmapper_range(*eal_,4)||ram_.second_mmapper_backing_size()||&ram_==&spu_.local||
+       spu_.local.size()!=Spu::local_size||spu_.local.has_sparse_image()||spu_.local.sparse_initial_tls_active()||!spu_.local.covers(*lsa_,4))return std::nullopt;
+    const auto first=*owned_mapped_read_spans_[0],second=*owned_mapped_read_spans_[1];
+    const MfcMappedTransferSpan span{*eal_,*lsa_,4};
+    if(first.bytes!=32||!ram_.owned_first_mmapper_range(first.ea,first.bytes)||!spu_.local.covers(first.lsa,first.bytes)||
+       span.ea!=first.ea+12||span.lsa!=first.lsa+12||(span.ea<second.ea+second.bytes&&second.ea<span.ea+span.bytes))return std::nullopt;
+    try{if(ram_.read(first.ea+12,4)!=0u||ram_.read(first.ea+16,4)!=1u||spu_.local.read(span.lsa,4)!=1u)return std::nullopt;}catch(const std::exception&){return std::nullopt;}
+    return span;
+}
+bool MfcChannels::authorize_owned_mapped_sync_putf(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept {
+    const auto span=owned_mapped_sync_candidate();
     if(!span||owned_mapped_put_authorization_||owned_arg0!=owned_mapped_read_spans_[0]->ea)return false;
     for(const auto& guard:protected_spans){
         if(!guard.bytes||guard.address>UINT64_MAX-guard.bytes||
@@ -273,8 +301,9 @@ bool MfcChannels::issue(std::uint32_t word) noexcept {
     // (and separately opted-in second 16-byte transfer) from the real first
     // owned mapping into this SPU's flat LS. Do not widen Memory::copy_from.
     // Guest-visible status requires a separate completed-tag gate.
-    if(owned_mapped_dma_return_put_&&word==cmd_put){
-        const auto span=(owned_mapped_dma_response_put_&&counters_.puts==1)?owned_mapped_response_candidate():owned_mapped_put_candidate();
+    if(owned_mapped_dma_return_put_&&(word==cmd_put||(owned_mapped_dma_sync_putf_&&word==0x22u))){
+        const auto span=word==0x22u?owned_mapped_sync_candidate():
+            (owned_mapped_dma_response_put_&&counters_.puts==1)?owned_mapped_response_candidate():owned_mapped_put_candidate();
         if(!span||span!=owned_mapped_put_authorization_)return fail(MfcFault::unsupported_command,mfc_cmd,word);
         std::array<std::uint8_t,16> staged{};
         // Both whole spans were validated; stage private LS bytes before

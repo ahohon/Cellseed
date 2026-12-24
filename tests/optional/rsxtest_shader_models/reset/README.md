@@ -1,4 +1,4 @@
-# RSXTest reset state and dither gate design (not an implementation)
+# RSXTest reset state and explicit ideal-RNE reference profile
 
 ## Primary reference versus hardware fact
 
@@ -106,9 +106,25 @@ dither=1, staged taints, invalid values for all eight toggles, unsupported
 non-profile enabled states, late refusals after geometry, missing explicit font
 blend/logic transition, missing unrelated state, stale context generation,
 backend failure, override precedence and sticky taint after subsequent writes.
-Actual production integration must independently verify these with real FIFO
-negative controls and byte-for-byte metadata, color, depth, literal, label,
-GET and guard assertions. An authored guest can explicitly establish all toggles;
+The optional production bridge now exposes
+`enable_rsx_reference_init_ideal_rne()` after the indexed renderer is selected.
+At successful first-segment GCM initialization only, it records the context
+identity, eight raw toggles and origins from the pinned public reference.
+Actual validated guest writes override their own origins; fresh initialization
+does not fabricate FIFO traffic. The renderer is required to use the declared
+ideal RNE model, not an actual spatial dither implementation. Reference and
+dither uncertainty remain distinct sticky bits on the committed indexed
+metadata. The default strict bridge does not gain these assumptions.
+
+`make test-public-psl1ght-rsxtest-reference-init` (after the existing source-only
+witness/raster targets) tests authentic authored guest PUTs without toggle
+packets and with all eight explicit overrides, invalid dither/MRT, strict
+missing toggles, late unsupported packet and callback refusal. Raw outputs
+match the previously verified ideal indexed sphere. The reference-init
+preflight target additionally runs unchanged original RSXTest through the
+genuine font QUADS boundary, comparing guarded color/depth/FP/mesh/atlas
+and label memory and confirming no committed uncertainty after refusal.
+This is not a physical frame or flip. An authored guest can explicitly establish all toggles;
 a strict original physical-equivalence claim remains unavailable.
 
 Run: python -B audit.py FIRST_FIFO SECOND_FIFO; python -B policy_demo.py.

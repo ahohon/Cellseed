@@ -57,6 +57,8 @@ struct OwnedMappedDmaSecondGetProfile {};
 struct OwnedMappedDmaReturnPutProfile {};
 // Separate exact four-byte response field after real PUT16; no sync or fence.
 struct OwnedMappedDmaResponsePutProfile {};
+// Separate fenced sync word following two already committed same-tag PUTs.
+struct OwnedMappedDmaSyncPutfProfile {};
 struct MfcMappedTransferSpan {std::uint64_t ea;std::uint32_t lsa,bytes;bool operator==(const MfcMappedTransferSpan&) const=default;};
 struct MfcProtectedGuestSpan {std::uint64_t address,bytes;};
 struct MfcOwnedMappedTagState {
@@ -113,10 +115,12 @@ class MfcChannels {
     bool owned_mapped_dma_second_get_=false;
     bool owned_mapped_dma_return_put_=false;
     bool owned_mapped_dma_response_put_=false;
+    bool owned_mapped_dma_sync_putf_=false;
     std::array<std::optional<MfcMappedTransferSpan>,2> owned_mapped_read_spans_{};
     std::optional<MfcMappedTransferSpan> owned_mapped_put_authorization_;
     [[nodiscard]] std::optional<MfcMappedTransferSpan> owned_mapped_put_candidate() const noexcept;
     [[nodiscard]] std::optional<MfcMappedTransferSpan> owned_mapped_response_candidate() const noexcept;
+    [[nodiscard]] std::optional<MfcMappedTransferSpan> owned_mapped_sync_candidate() const noexcept;
     unsigned owned_mapped_tag_reads_=0;
     std::uint32_t owned_mapped_get_completed_=0;
     unsigned signal_config_=0;
@@ -166,6 +170,9 @@ public:
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaReturnPutProfile);
     MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaResponsePutProfile);
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaResponsePutProfile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaSyncPutfProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaSyncPutfProfile);
+    [[nodiscard]] bool authorize_owned_mapped_sync_putf(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;
     [[nodiscard]] const auto& owned_mapped_read_spans() const noexcept {return owned_mapped_read_spans_;}
     [[nodiscard]] bool authorize_owned_mapped_return_put(std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;
     [[nodiscard]] bool authorize_owned_mapped_response_put(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;

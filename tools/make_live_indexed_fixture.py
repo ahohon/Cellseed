@@ -18,10 +18,15 @@ def image(a):
     # Authored complete *new* one-draw FIFO using actual licensed input
     # commands; explicit disabled toggles absent from original default.
     toggles=struct.pack('>12I',0x4183c,0,0x40310,0,0x40304,0,0x40374,0,0x40348,0,0x40328,0)
+    if a.mode.startswith('reference-'):
+        toggles=b''
+        if a.mode=='reference-override':toggles=struct.pack('>16I',0x4183c,0,0x40310,0,0x40304,0,0x40374,0,0x40348,0,0x40328,0,0x40300,0,0x4036c,0)
+        if a.mode=='reference-bad-dither':toggles=struct.pack('>2I',0x40300,2)
+        if a.mode=='reference-bad-mrt':toggles=struct.pack('>2I',0x4036c,1)
     # Toggling state before BEGIN must not interrupt index lookahead grammar;
     # instead insert toggles before the index descriptor and invalidate.
     q=fifo[:0x1698-0x1030]+toggles+fifo[0x1698-0x1030:0x1728-0x1030]+struct.pack('>2I',0x40050,0x11223344)
-    if a.mode=='late-tail':q+=struct.pack('>2I',0x4abcd,0)
+    if a.mode in ('late-tail','reference-late-tail'):q+=struct.pack('>2I',0x4abcd,0)
     if a.mode=='missing-toggle':q=q.replace(struct.pack('>2I',0x4183c,0),b'',1)
     b=bytearray(base());struct.pack_into('>IIIII',b,0x1d0,0x15bae46b,0xa547adde,0xe315a0b2,0x21ac3697,0x21397818)
     blob=mesh+idx+fp+tex+q
@@ -59,6 +64,6 @@ def image(a):
     assert len(w)*4<0x500,len(w)*4
     struct.pack_into('>'+'I'*len(w),b,0x800,*w);return bytes(b)
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('valid','late-tail','missing-toggle'),default='valid');
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('output',type=Path);p.add_argument('--mode',choices=('valid','late-tail','missing-toggle','reference-valid','reference-override','reference-bad-dither','reference-bad-mrt','reference-late-tail'),default='valid');
     for n in ('fifo','vertices','indices','fragment','texture'):p.add_argument('--'+n,type=Path,required=True)
     a=p.parse_args();a.output.write_bytes(image(a))
