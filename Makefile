@@ -3527,6 +3527,7 @@ test-public-psl1ght-spuparallel-joined-mapping: $(BUILD)/spu_joined_mapping_test
 
 # Authentic third FIFO logical pending flip; no completion or signal.
 RSXTEST_PENDING_FLIP_MODE ?=
+RSXTEST_FRAME2_REFERENCE_DIR ?=
 .PHONY: test-public-psl1ght-rsxtest-original-pending-flip
 test-public-psl1ght-rsxtest-original-pending-flip: $(OBJ) $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
 	@test -n "$(RSXTEST_ELF)" -a -n "$(FONT_WITNESS_DIR)" -a -n "$(INDEXED_FONT_EXPECTED_RGB)"
@@ -3534,9 +3535,11 @@ test-public-psl1ght-rsxtest-original-pending-flip: $(OBJ) $(RSX_ORDERED_BUILD)/f
 	printf '%s  %s\n' b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b "$(RSXTEST_ELF)" af75b5285dd606a0b8ad0f8aa165af820c7e527ace11bff4c9b93eb654620693 "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" 488c99f6121c280e23b0977938b5d297850a808f633e4442130d571b14a130fb "$(INDEXED_FONT_EXPECTED_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" 1716933593de23c305a04d27399ccf42c75f338add56bca91c7428fcf973d8c2 "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" 692e051ef3b6b3b4ec3737c56e64fa4946134078f51dfc7d9a16ebe239ece015 "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" | sha256sum -c -
 	mkdir -p $(BUILD)/original-pending-flip-output
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(RSX_ORDERED_BUILD)" -I"$(RSX_ORDERED_SRC)" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" -I"$(RSX_FONT_SRC)" tests/original_rsxtest_pending_flip_tests.cpp "$(RSX_ORDERED_SRC)/indexed_draw.cpp" "$(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp" "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/original-pending-flip-tests
-	$(BUILD)/original-pending-flip-tests "$(RSXTEST_ELF)" "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" "$(BUILD)/original-pending-flip-output" "$(INDEXED_FONT_EXPECTED_RGB)" "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" $(RSXTEST_PENDING_FLIP_MODE)
-	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = valid ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-valid ]; then printf '%s  %s\n' 3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e "$(BUILD)/original-pending-flip-output/actual-third-fifo.bin" | sha256sum -c -; fi
-	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-valid ]; then printf '%s  %s\n' 83dd0324b0d1340e28fa23213add6cf6bfa6d9f588b2b3442b7e6390fee04ee5 "$(BUILD)/original-pending-flip-output/actual-fourth-fifo.bin" | sha256sum -c -; fi
+	@if [ -n "$(RSXTEST_FRAME2_REFERENCE_DIR)" ]; then printf '%s  %s\n' c3c15994a4ef9445464d3520f52f31f5b8328d086490861b0a6465891df44cb4 "$(RSXTEST_FRAME2_REFERENCE_DIR)/frame2-sphere-fp.bin" ed03cf99a4a1eb21e255b613485eaa4e16d6e38043f98af3e43c3b803914521d "$(RSXTEST_FRAME2_REFERENCE_DIR)/frame2-donut-fp.bin" a0afff591c10126cd8cdb70d2481e9159e6326f2b94fc17d0c648901b4e374b0 "$(RSXTEST_FRAME2_REFERENCE_DIR)/frame2.rgb.bin" db9ce2542617e47ad30c31a2fdc983cfd9b423f45002aef9807d7c2585300a1f "$(RSXTEST_FRAME2_REFERENCE_DIR)/frame2.depth.bin" | sha256sum -c -; fi
+	$(BUILD)/original-pending-flip-tests "$(RSXTEST_ELF)" "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" "$(BUILD)/original-pending-flip-output" "$(INDEXED_FONT_EXPECTED_RGB)" "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" $(RSXTEST_PENDING_FLIP_MODE) $(if $(RSXTEST_FRAME2_REFERENCE_DIR),"$(RSXTEST_FRAME2_REFERENCE_DIR)")
+	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = valid ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-valid ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = completion-valid ]; then printf '%s  %s\n' 3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e "$(BUILD)/original-pending-flip-output/actual-third-fifo.bin" | sha256sum -c -; fi
+	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-valid ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = completion-valid ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = fourth-all ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-fourth-valid ]; then printf '%s  %s\n' 83dd0324b0d1340e28fa23213add6cf6bfa6d9f588b2b3442b7e6390fee04ee5 "$(BUILD)/original-pending-flip-output/actual-fourth-fifo.bin" | sha256sum -c -; fi
+	@if [ "$(RSXTEST_PENDING_FLIP_MODE)" = fourth-all ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-fourth-valid ]; then printf '%s  %s\n' a0afff591c10126cd8cdb70d2481e9159e6326f2b94fc17d0c648901b4e374b0 "$(BUILD)/original-pending-flip-output/live-second.rgb.bin" db9ce2542617e47ad30c31a2fdc983cfd9b423f45002aef9807d7c2585300a1f "$(BUILD)/original-pending-flip-output/live-second.depth.bin" 700c91d1b52210eb5f502a40b1c59f33567748af57d0dbaf7a7851f4248afc74 "$(BUILD)/original-pending-flip-output/live-first.xrgb.bin" | sha256sum -c -; fi
 
 # Group exception attachment is separate from all-thread USER-port bindings.
 .PHONY: test-public-psl1ght-spu-group-exception-queue
@@ -3548,3 +3551,48 @@ test-public-psl1ght-spu-group-exception-queue: $(BUILD)/spu_group_exception_owne
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review > "$(BUILD)/spurs-exception-queue-gate-off.log"
 	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review-exception-queue > "$(BUILD)/spurs-exception-queue-gate-on.log"
 	$(PYTHON) -c 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_bytes()==pathlib.Path(sys.argv[2]).read_bytes()' "$(BUILD)/spurs-exception-queue-gate-off.log" "$(BUILD)/spurs-exception-queue-gate-on.log"
+
+.PHONY: test-spu-xorhi-084
+test: test-spu-xorhi-084
+test-spu-xorhi-084: $(BUILD)/spu_xorhi_084
+	$(BUILD)/spu_xorhi_084
+$(BUILD)/spu_xorhi_084: tests/spu_xorhi_084.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_xorhi_084: tools/inspect_public_spu_xorhi_084.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+# Same-process local PPU ports and immediate owned FIFO delivery.
+.PHONY: test-public-psl1ght-ppu-local-event-port
+$(BUILD)/ppu_local_event_port_tests: tests/optional/ppu_local_event_port_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-psl1ght-ppu-local-event-port: $(BUILD)/ppu_local_event_port_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/ppu_local_event_port_tests "$(SPUTHREAD_ELF)"
+
+# Sparse owned single-main semaphore prerequisite (no scheduler or SPURS init).
+.PHONY: test-public-psl1ght-spurs-sparse-owned-semaphores
+$(BUILD)/spurs_sparse_semaphore_owned_tests: tests/optional/spurs_sparse_semaphore_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-psl1ght-spurs-sparse-owned-semaphores: $(BUILD)/spurs_sparse_semaphore_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPURS_ELF)"
+	$(BUILD)/spurs_sparse_semaphore_owned_tests "$(SPURS_ELF)"
+
+# Opt-in owned, single-main lightweight condition variable lifecycle/timeout.
+.PHONY: test-lwcond-reference
+$(BUILD)/lwcond_reference_tests: tests/optional/lwcond_reference_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-lwcond-reference: $(BUILD)/lwcond_reference_tests
+	$(PYTHON) -B tools/make_lwcond_reference_fixture.py $(BUILD)/lwcond-reference.elf
+	$(BUILD)/lwcond_reference_tests $(BUILD)/lwcond-reference.elf
+
+.PHONY: test-spu-cgx-085
+test: test-spu-cgx-085
+test-spu-cgx-085: $(BUILD)/spu_cgx_085
+	$(BUILD)/spu_cgx_085
+$(BUILD)/spu_cgx_085: tests/spu_cgx_085.cpp $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu.o $(BUILD)/memory.o $(BUILD)/mfc.o $(BUILD)/dma.o $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_public_spu_cgx_085: tools/inspect_public_spu_cgx_085.cpp tools/inspect_public_spu_sfx_068.cpp $(BUILD)/spu_printf_event.o $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/spu_printf_event.o $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+
+# Self-contained authored condition lifecycle in default conformance suite.
+test: test-lwcond-reference

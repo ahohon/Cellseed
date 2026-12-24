@@ -213,6 +213,12 @@ Result Spu::step_with_channels(MfcChannels* channels) {
         case 0x44: // xori
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] ^ i10;
             break;
+        case 0x45: { // xorhi: XOR each halfword with sign-extended I10 (ISA 1.2 p.110)
+            const auto imm=i10&0xffffu;
+            const auto pattern=(imm<<16)|imm;
+            for(unsigned i=0;i<4;++i)gpr[rt][i]=gpr[ra][i]^pattern;
+            break;
+        }
         default: {
             bool decoded = true;
             switch (w >> 23) {
@@ -367,6 +373,18 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 // Nonzero reserved input is not a hardware-exact claim. Keep a
                 // sticky observer witness even after future valid instructions.
                 for(const auto word:carry)if(word>1u)sfx_reserved_input_experimental_used_=true;
+                gpr[rt]=out;
+                break;
+            }
+            case 0x342: { // cgx: carry-out of RA + RB + old RT, ISA v1.2 p68
+                const auto carry=gpr[rt];
+                // The other 31 input bits are reserved in each word. Do not
+                // apply the independent ADDX or SFX compatibility profiles.
+                Quad out{};
+                for(unsigned i=0;i<4;++i){
+                    if(carry[i]>1u)return {Stop::unsupported,0,cia,w};
+                    out[i]=static_cast<std::uint32_t>((std::uint64_t(gpr[ra][i])+gpr[rb][i]+carry[i])>>32);
+                }
                 gpr[rt]=out;
                 break;
             }

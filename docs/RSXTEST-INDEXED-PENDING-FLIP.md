@@ -80,4 +80,119 @@ second rendered frame, physical timing, or game progress is claimed.
 
 Use the above test target with `RSXTEST_PENDING_FLIP_MODE=wait-valid` to
 reproduce this authentic boundary and hash. Without the mode selector,
-it runs the previous ten submission cases and the nine new wait cases.
+it runs the previous ten submission cases, nine wait cases and the eleven
+explicit completion/acquire cases below.
+
+## Explicit logical completion and separate diagnostic acquire prefix
+
+The optional `enable_rsx_indexed_flip_completion_model` admits a host-injected
+logical completion only in the wait-only queued state before the next
+publication; the authentic test injects the event immediately after the
+actual SDK wait append. `deliver_rsx_indexed_completion` takes the live main
+PPU/memory plus the explicitly selected context generation, display buffer
+ID and prior FEAC IO address. It revalidates the committed indexed/font and
+backend-label witnesses, registered owned A0 surface, the previous complete
+six-word third PUT, exact queued acquire, callback, context cursor and
+PUT/GET/REF. Only the reserved slot 1 comparison word changes from its
+initialized model marker to zero. The adjacent marker words are preserved,
+all other labels/control/FIFO/attachment bytes are unchanged, and the
+logical status becomes DONE. No clock change, predicted delay, guest status
+query, IRQ, vblank, callback, scanout, present, or new readback is produced.
+The immutable event stores the prior pending submission, wait address and
+slot markers, with explicit `logical_only` quality. Physical fidelity is not
+asserted. A repeated event, wrong PPU/memory, stale owner or corrupt label,
+queue, context or control state refuses before writing anything.
+
+An independently enabled `enable_rsx_indexed_wait_acquire_prefix` is a
+bounded **diagnostic prefix** policy, not the default atomic batch path.
+At the actual original fourth PUT, it revalidates the completed event,
+prior owner, status, marker and exact published offset/acquire packet.
+The bounded diagnostic requires a queued suffix and consumes only the
+validated acquire packet's 12 bytes; the actual suffix remains unsupported.
+A stand-alone wait-only publication is not admitted by this profile. GET advances from 0x1d04 to 0x1d10, the immutable
+acquire record is retained, and the pending descriptor is retired to its
+completion history. The original naturally stops at the unsupported
+suffix header 0x00040194 with value 0xfeed0000 (PUT 0x2928; REF unchanged).
+The ordinary whole-batch count remains three; both A0/A1 and depth, source
+and guarded storage, all FIFO words and all labels are unchanged by this
+prefix. No second renderer invocation or second frame has occurred.
+
+With either gate disabled, the event absent, a stale label, a corrupt
+comparison slot, a wrong header/offset/value, or a truncated acquire,
+GET remains 0x1d04 and no acquire witness is created. If a valid explicit
+completion already happened, its DONE state/witness remains durable even
+when a separately malformed acquire fails. Tests via the pinned original
+include `completion-event-controls` independent host-event mutation
+failures (all restored before guest execution resumes) and separate original
+fourth PUT perturbation replays. The `completion-valid` run has no host
+mutation of guest data except the explicit logical event itself and its
+normal emulated SDK behavior. Use `RSXTEST_PENDING_FLIP_MODE=completion-valid` with
+the target above; the original unchanged first and fourth FIFO witnesses
+retain their SHA-256 values. This is not a full fourth publication, a
+second rendered frame, physical display behavior, or game progress.
+
+## Fourth original PUT: explicit whole second indexed/font transaction
+
+The separate `enable_rsx_indexed_second_draw()` profile is mutually exclusive
+with the diagnostic acquire-prefix gate. The original guest must already have
+executed the wait append and the explicitly caller-injected logical completion
+must satisfy the previous live pending context. Validation checks the complete
+three-word acquire, exact owned previous pending surface and label, and
+bounded 777-word publication. It advances the staged cursor past the acquire
+without changing live GET, preserves all prior reference-initialization
+origins (including explicit depth/blend restores), and parses the genuine
+remaining FIFO with the same bounded indexed and font renderer as the first
+publication. No replay of previous pixels and no host-generated guest command.
+
+The complete second surface must match registered display buffer1, be disjoint
+from buffer0 and the depth attachment, and preserve the original depth backing.
+The full color and Z/S clear must match the new owned frame, all source and
+literal ranges remain disjoint from the previous color surface, and the real
+terminal label254 transitions from 1 to 2. Only after both actual indexed draw
+callbacks and the actual font callback succeed are active row pixels, validated
+literal writes, label, GET and state committed. The initial committed label
+witness is retained separately from the second witness. The first immutable
+logical completion and new acquire record are retained; pending buffer0
+is retired. No second flip submission, status query, physical display timing,
+scanout, IRQ or presentation is simulated.
+
+Authentic original pinned open RSXTest PPU 5,253,251/170 after the real fourth
+STW, GET=PUT=0x2928, four publications, next PC 0x1afbc; actual 777 FIFO words
+SHA-256 as above. Two indexed scopes evaluate 54,685 + 61,951 = 116,636 actual
+ideal mathematical fragment calls at depth pass, followed by 288 font samples
+(87 changed pixels). Private staged render output is byte-for-byte identical
+to the separately derived ideal reference for the queued second scene; the
+actual committed backing is read back and checked pixel by pixel. All 921,600
+RGB/Z pixels, X preservation, previous buffer0 and guarded read-only input
+bytes agree with that independent reference and memory-ownership contract.
+The actual committed second buffer RGB hash is
+`a0afff591c10126cd8cdb70d2481e9159e6326f2b94fc17d0c648901b4e374b0`,
+depth hash `db9ce2542617e47ad30c31a2fdc983cfd9b423f45002aef9807d7c2585300a1f`.
+46,148 RGB pixels differ from the previously committed ideal buffer0.
+These are uncalibrated ideal model results for an open guest, not physical PS3
+accuracy, measured FPS, or commercial gameplay.
+
+Independent optional evidence derives actual second-scene inputs from a
+read-only capture at the fourth pre-STW boundary: the previous public 815-word
+FIFO's initial twelve bootstrap packets are replaced with an actual wait
+acquire; all other 214 headers match at uniform IO displacement. Only eleven
+packets change arguments (target, five VP constant uploads, four FP literal
+packets, label value). Separate RN-even vertex math matches independent
+rational evaluation for 2,147 actual vertices; two geometry paths independently
+match all 7,372,800 Z24/owner bytes, 841,689 interpolation words, and both
+ordered/deferred ideal RGB/depth outputs. Independent FP checks compare 5,701
+winner samples and 3,645 ordered probes (718 later overwritten); independent
+font oracle matches all 288 samples and final RGB bytes. No raw image or
+homebrew ELF is bundled in a source release.
+
+Optional fourth replay extends the existing target without changing its prior
+30-mode default. Supply independently regenerated, hash-pinned private
+`frame2-sphere-fp.bin`, `frame2-donut-fp.bin`, `frame2.rgb.bin`, and
+`frame2.depth.bin` in `RSXTEST_FRAME2_REFERENCE_DIR`, together with the existing
+pinned witness arguments. `RSXTEST_PENDING_FLIP_MODE=wait-fourth-valid` runs
+the authentic validation; `RSXTEST_PENDING_FLIP_MODE=fourth-all` adds separate
+controls for missing completion, gate-off, wrong target, bad acquire, late
+backend label, indexed renderer refusal and font renderer refusal. Input data
+and label snapshots are compared on refusal and no partial acquire, render,
+GET, metadata, or new second witness commits. The prefix-only gate and original
+strict wait/flip boundaries remain independent.

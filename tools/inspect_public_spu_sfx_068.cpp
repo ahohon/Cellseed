@@ -98,6 +98,12 @@ int main(int argc,char** argv)try{
 #if defined(CELLSEED_SPU_OBSERVER_083_ORHI)
     unsigned orhi=0;
 #endif
+#if defined(CELLSEED_SPU_OBSERVER_084_XORHI)
+    unsigned xorhi=0;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_085_CGX)
+    unsigned cgx=0;
+#endif
 #if defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
     unsigned bare_decimal=0,bare_negative=0,bare_positive=0,bare_zero=0;
 #endif
@@ -669,6 +675,72 @@ int main(int argc,char** argv)try{
                 for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
                 require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
 #endif
+#if defined(CELLSEED_SPU_OBSERVER_084_XORHI)
+            }else if(alu&&(code>>24)==0x45){
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                auto expected=before_regs;
+                // Independently enumerate each differing source/immediate bit, including repeated sign bits.
+                const auto raw=(code/16384u)%1024u;
+                const auto half=[raw](std::uint32_t x){
+                    std::uint32_t out=0;
+                    for(unsigned bit=0;bit<16;++bit){
+                        const auto imm_bit=(raw/(1u<<std::min(bit,9u)))%2;
+                        const auto source_bit=(x/(1u<<bit))%2;
+                        if(imm_bit!=source_bit)out+=1u<<bit;
+                    }
+                    return out;
+                };
+                for(unsigned lane=0;lane<4;++lane){
+                    const auto a=before_regs[ra][lane];
+                    expected[rt][lane]=half(a/65536u)*65536u+half(a%65536u);
+                }
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==Stop::budget&&run.retired==1&&spu.pc==before_pc+4&&spu.gpr==expected);
+                ++xorhi;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_085_CGX)
+            }else if(alu&&(code>>21)==0x342){
+                const auto rb=(code>>14)&127u;
+                const auto before_regs=spu.gpr;
+                const auto before_flags=spu.floating_status();
+                const auto before_pc=spu.pc;
+                const auto m=channels.host_class2_mailbox_state();
+                Memory before_memory=spu.local;
+                const auto old_rt=before_regs[rt];
+                auto expected=before_regs;
+                bool valid=true;
+                for(unsigned lane=0;lane<4;++lane){
+                    if(old_rt[lane]>1u){valid=false;break;}
+                    // Ripple each bit independently rather than evaluating
+                    // the wide sum used by production.
+                    auto carry=old_rt[lane];
+                    for(unsigned bit=0;bit<32;++bit){
+                        const auto a=(before_regs[ra][lane]/(1u<<bit))%2u;
+                        const auto b=(before_regs[rb][lane]/(1u<<bit))%2u;
+                        carry=(a+b+carry)/2u;
+                    }
+                    expected[rt][lane]=carry;
+                }
+                if(!valid)expected=before_regs;
+                run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
+                require(run.reason==(valid?Stop::budget:Stop::unsupported)&&run.retired==unsigned(valid)&&
+                    spu.pc==before_pc+(valid?4u:0u)&&spu.gpr==expected);
+                if(valid)++cgx;
+                require(spu.floating_status()==before_flags&&channels.host_class2_mailbox_state()==m&&
+                    channels.inbound_count()==0&&channels.outbound_count()==0&&channels.interrupt_outbound_count()==0&&!host.pending_event());
+                require(spu.local.flat_bytes_equal(before_memory));
+                for(unsigned pos=0;pos<ram.size();pos+=4)require(ram.read(pos,4)==0);
+                require(!channels.counters().gets&&!channels.counters().puts&&!channels.fault());
+#endif
             }else if(!special_case){
                 run=channels.run(1);retired+=static_cast<unsigned>(run.retired);
             }else{
@@ -784,6 +856,12 @@ int main(int argc,char** argv)try{
 #endif
 #if defined(CELLSEED_SPU_OBSERVER_083_ORHI)
     std::cout<<" orhi="<<orhi;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_084_XORHI)
+    std::cout<<" xorhi="<<xorhi;
+#endif
+#if defined(CELLSEED_SPU_OBSERVER_085_CGX)
+    std::cout<<" cgx="<<cgx;
 #endif
 #if defined(CELLSEED_SPU_OBSERVER_077_BARE_DECIMAL)
     std::cout<<" bare_decimal="<<bare_decimal<<" bare_negative="<<bare_negative<<" bare_positive="<<bare_positive<<" bare_zero="<<bare_zero;

@@ -19,6 +19,7 @@ namespace cellseed {
     std::span<const std::string_view> args,std::span<const std::string_view> env);
 // A process-local, opaque guest resource. The name is eight binary bytes in guest order.
 struct LwMutexQueue { std::uint32_t control, id, attribute; std::uint64_t name_be; };
+struct LwCondQueue { std::uint32_t control, id, mutex_control, mutex_id; std::uint64_t name_be; };
 struct TtyByte { std::uint8_t channel, value; };
 struct GcmFirstSegment {
     std::uint32_t io,io_bytes,command_bytes,local_bytes,context,callback,offset_table;
@@ -413,6 +414,21 @@ struct RsxIndexedPendingFlip {
     std::uint32_t backend_index,backend_value;
     bool uncalibrated_render=true,uncalibrated_reference_init=true,uncalibrated_dither_quantization=true;
 };
+// Explicit host-injected logical completion and separate diagnostic acquire
+// prefix. No predicted due time, submission to a host display or IRQ.
+struct RsxIndexedFlipCompletion {
+    RsxIndexedPendingFlip submission;
+    std::uint32_t wait_ea;
+    std::array<std::uint32_t,4> previous_slot;
+    bool logical_only=true;
+};
+struct RsxIndexedWaitAcquireWitness {
+    std::uint32_t context_id,input_get,output_get,guest_put,guest_ref,buffer_id;
+};
+struct RsxIndexedFlipCompletionModel {
+    std::optional<RsxIndexedFlipCompletion> completed;
+    std::optional<RsxIndexedWaitAcquireWitness> acquired;
+};
 struct RsxXrgbBackendLabelModel {
     std::uint32_t owned_index;
     std::optional<RsxBackendLabelRelease> committed_release;
@@ -598,6 +614,11 @@ struct Lv2OwnedEventQueueReference {
     std::vector<Event> storage;
     std::uint32_t pending=0,waiters=0,ports=0;
     std::uint32_t group_exception_refs=0;
+    std::uint32_t local_port_refs=0; // local PPU ports, separate from SPU event links
+};
+struct Lv2OwnedLocalEventPort {
+    std::uint32_t id,queue_id=0;
+    std::uint64_t name=0;
 };
 struct Lv2DormantSpuThreadReference {
     std::uint32_t id,group_id,slot,image_id,entry,name_size,option;
@@ -657,6 +678,17 @@ private:
     std::array<LwMutexQueue,lwmutex_limit> mutexes_{};
     std::size_t mutex_count_=0;
     std::uint32_t mutex_generation_=0; // monotonic guest token; never reuse on destroy
+    // Explicit single-main condition lifecycle; not a scheduled multi-PPU queue.
+    bool lwcond_reference_enabled_=false;
+    std::array<LwCondQueue,64> lwconds_{};
+    std::size_t lwcond_count_=0;
+    std::uint32_t lwcond_generation_=0;
+    struct PendingLwCondWait {std::uint32_t control,id,mutex_control,mutex_id,attribute,depth;std::uint64_t pc,timeout;};
+    std::optional<PendingLwCondWait> pending_lwcond_wait_;
+    [[nodiscard]] bool stable_lwcond_control(const Memory&,std::uint64_t,std::uint64_t) const noexcept;
+    [[nodiscard]] bool validate_lwcond_mutex(const Memory&,const LwMutexQueue&) const noexcept;
+    [[nodiscard]] Stop lwcond_reference_import(std::uint32_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool complete_lwcond_wait(Ppu&,Memory&) noexcept;
     bool event_flags_enabled_=false,event_flag_immediate_=false,event_flag_timed_=false,event_flag_cancel_=false;
     struct PendingFlagWait {std::uint64_t id,pattern,out,pc;};
     std::optional<PendingFlagWait> pending_flag_wait_;
@@ -789,6 +821,11 @@ private:
     [[nodiscard]] Stop destroy_owned_event_queue(Ppu&,Memory&) noexcept;
     void close_owned_event_queues() noexcept;
     [[nodiscard]] bool has_owned_event_queue_id(std::uint64_t id) const noexcept;
+    bool owned_local_event_port_reference_enabled_=false;
+    std::array<std::optional<Lv2OwnedLocalEventPort>,8> owned_local_event_ports_{};
+    std::uint32_t owned_local_event_port_next_id_=0x0e010000u;
+    [[nodiscard]] bool valid_owned_local_event_ports() const noexcept;
+    [[nodiscard]] Stop owned_local_event_port_syscall(std::uint64_t,Ppu&,Memory&) noexcept;
     bool gcm_xrgb_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_xrgb_wait_flip_ea_;
     std::optional<RsxXrgbPollSleep> rsx_xrgb_poll_sleep_;
@@ -827,6 +864,10 @@ private:
     std::optional<RsxIndexedPendingFlip> rsx_indexed_pending_flip_;
     bool gcm_indexed_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_indexed_wait_flip_ea_;
+    std::optional<RsxIndexedFlipCompletionModel> rsx_indexed_flip_completion_model_;
+    bool rsx_indexed_wait_acquire_prefix_enabled_=false;
+    bool rsx_indexed_second_draw_enabled_=false;
+    std::optional<RsxIndexedBackendLabelWitness> rsx_indexed_second_draw_;
 
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
@@ -860,6 +901,7 @@ private:
     [[nodiscard]] Stop gcm_sdk_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_xrgb_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_indexed_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool valid_rsx_indexed_completion_context(const Memory&,bool delivered,std::uint32_t published) const noexcept;
     [[nodiscard]] bool valid_xrgb_poll_sleep(const Memory&,bool completed=false) const noexcept;
     [[nodiscard]] bool valid_xrgb_completion_frame(const Memory&) const noexcept;
     [[nodiscard]] bool ready_xrgb_second_frame(const Memory&) const noexcept;
@@ -985,6 +1027,15 @@ private:
     [[nodiscard]] Lv2Result run_thread_pair(Ppu&,Memory&,std::uint64_t);
     [[nodiscard]] Stop initialize_main_tls(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop pair_semaphore_syscall(std::uint64_t,Ppu&,Ppu&,Memory&,std::size_t) noexcept;
+    // Single-main sparse ownership only; never shares a scheduler or waiters
+    // with the independent thread-pair semaphore profile.
+    bool sparse_owned_semaphore_enabled_=false;
+    std::array<SemaphoreState,32> sparse_owned_semaphores_{};
+    std::size_t sparse_owned_semaphore_count_=0;
+    std::uint32_t sparse_owned_semaphore_generation_=0;
+    [[nodiscard]] Stop sparse_owned_semaphore_syscall(std::uint64_t,Ppu&,Memory&) noexcept;
+    void close_sparse_owned_semaphores() noexcept;
+
     [[nodiscard]] bool validate_pair_semaphore_wait(std::size_t,const Ppu&) const noexcept;
     [[nodiscard]] Stop pair_flag_syscall(std::uint64_t,Ppu&,Ppu&,Memory&,std::size_t) noexcept;
     [[nodiscard]] bool validate_pair_flag_wait(std::size_t,const Ppu&,const Memory&) const noexcept;
@@ -1115,8 +1166,15 @@ public:
         spu_thread_exit_reference_enabled_=true;return true;
     }
     [[nodiscard]] const auto& running_spu_references() const noexcept {return running_spu_references_;}
+    [[nodiscard]] bool enable_owned_local_event_port_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !owned_event_queue_reference_enabled_ ||
+           owned_local_event_port_reference_enabled_)return false;
+        owned_local_event_port_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& owned_local_event_ports() const noexcept {return owned_local_event_ports_;}
     [[nodiscard]] bool enable_owned_event_receive_reference() noexcept {
-        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_user_event_mailbox_reference_enabled_ || owned_event_receive_reference_enabled_)return false;
+        if(main_cpu_ || thread_pair_ || tls_ready_ ||
+           (!spu_user_event_mailbox_reference_enabled_ && !owned_local_event_port_reference_enabled_) || owned_event_receive_reference_enabled_)return false;
         owned_event_receive_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_group_join_reference() noexcept {
@@ -1299,8 +1357,13 @@ public:
     [[nodiscard]] const std::optional<MmapperMemoryObject>& mmapper_memory_object() const noexcept {
         return mmapper_memory_object_;
     }
+    [[nodiscard]] bool enable_lwcond_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || lwcond_reference_enabled_)return false;
+        lwcond_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] std::span<const LwCondQueue> lwcond_queues() const noexcept {return {lwconds_.data(),lwcond_count_};}
     [[nodiscard]] bool enable_thread_pair() noexcept {
-        if(main_cpu_ || thread_pair_ || main_priority_query_enabled_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
+        if(main_cpu_ || thread_pair_ || sparse_owned_semaphore_enabled_ || lwcond_reference_enabled_ || main_priority_query_enabled_ || sparse_spinlock_init_ || !tls_ || !tls_->memsz || tls_->memsz>Memory::worker_tls_limit ||
            tls_->filesz>tls_->memsz || event_flags_enabled_ || ram_output_ || tty_large_capture_ || rsx_resources_)return false;
         thread_pair_.emplace();return true;
     }
@@ -1415,8 +1478,12 @@ public:
     [[nodiscard]] const PpuSemaphoreStats* semaphore_stats() const noexcept {
         return thread_pair_&&thread_pair_->semaphore_enabled?&thread_pair_->semaphore_stats:nullptr;
     }
+    [[nodiscard]] bool enable_sparse_owned_semaphores() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !tls_ || !mmapper_search_map_enabled_ || sparse_owned_semaphore_enabled_)return false;
+        sparse_owned_semaphore_enabled_=true;return true;
+    }
     [[nodiscard]] std::span<const SemaphoreState> semaphores() const noexcept {
-        if(!thread_pair_)return {};
+        if(!thread_pair_)return {sparse_owned_semaphores_.data(),sparse_owned_semaphore_count_};
         return {thread_pair_->semaphores.data(),thread_pair_->semaphore_count};
     }
     [[nodiscard]] std::size_t semaphore_waiters() const noexcept {
@@ -1839,6 +1906,26 @@ public:
         gcm_indexed_wait_flip_enqueue_enabled_=true;return true;
     }
     [[nodiscard]] const auto& gcm_indexed_wait_flip_ea() const noexcept {return gcm_indexed_wait_flip_ea_;}
+    // Explicit caller-injected event, never an automatic completion at enqueue.
+    bool enable_rsx_indexed_flip_completion_model() noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_indexed_wait_flip_enqueue_enabled_ || rsx_indexed_flip_completion_model_)return false;
+        rsx_indexed_flip_completion_model_.emplace();return true;
+    }
+    [[nodiscard]] bool deliver_rsx_indexed_completion(Ppu&,Memory&,std::uint32_t context_id,
+        std::uint32_t buffer_id,std::uint32_t flip_io) noexcept;
+    // A diagnostic prefix boundary only. It stops before the unsupported
+    // remainder of the next publication, leaving full-batch count unchanged.
+    bool enable_rsx_indexed_wait_acquire_prefix() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_indexed_flip_completion_model_ || rsx_indexed_wait_acquire_prefix_enabled_ || rsx_indexed_second_draw_enabled_)return false;
+        rsx_indexed_wait_acquire_prefix_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& rsx_indexed_flip_completion_model() const noexcept {return rsx_indexed_flip_completion_model_;}
+    // Separate bounded second indexed/font transaction, disjoint owned target.
+    bool enable_rsx_indexed_second_draw() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_indexed_flip_completion_model_ || rsx_indexed_wait_acquire_prefix_enabled_ || rsx_indexed_second_draw_enabled_)return false;
+        rsx_indexed_second_draw_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& rsx_indexed_second_draw() const noexcept {return rsx_indexed_second_draw_;}
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;

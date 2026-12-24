@@ -14,11 +14,13 @@ using namespace cellseed;
 namespace ideal=cellseed::rsx_ideal_draw;
 unsigned checks=0,calls=0,font_calls=0;
 std::vector<cellseed::rsx_ideal_font::Probe> probes;
-std::vector<std::uint8_t> sphere_fp,torus_fp;
+std::vector<std::uint8_t> sphere_fp,torus_fp,second_sphere_fp,second_torus_fp,second_rgb,second_depth;
 std::string_view mode;
 bool ref_profile(){return true;}
 bool successful(){return true;}
-bool wait_mode(){return mode.starts_with("wait-");}
+bool fourth_mode(){return mode.starts_with("wait-fourth-");}
+bool completion_mode(){return mode.starts_with("completion-")||fourth_mode();}
+bool wait_mode(){return mode.starts_with("wait-")||completion_mode();}
 bool flip_success(){return mode=="valid"||wait_mode();}
 
 #define CHECK(x) do{++checks;if(!(x)){std::cerr<<mode<<":"<<__LINE__<<": " #x "\n";std::abort();}}while(false)
@@ -31,8 +33,8 @@ bool renderer(const RsxIndexedDraw& in,std::span<std::uint8_t> c,std::span<std::
     ++calls;
     if(ref_profile()){CHECK(in.indexed.reference_init);const auto& q=*in.indexed.reference_init;
         CHECK(q.raw[6]==1u&&q.raw[1]==0u&&q.raw[3]==0u&&q.uncalibrated_reference_init&&q.uncalibrated_dither_quantization);
-        for(auto origin:q.origin)CHECK(origin==RsxToggleOrigin::reference_init);}
-    const auto& expected_program=calls==1?sphere_fp:torus_fp;
+        for(unsigned j=0;j<q.origin.size();++j)CHECK(q.origin[j]==(calls>2&&(j==1u||j==3u)?RsxToggleOrigin::guest_packet:RsxToggleOrigin::reference_init));}
+    const auto& expected_program=calls==1?sphere_fp:calls==2?torus_fp:calls==3?second_sphere_fp:second_torus_fp;
     if(in.fragment_program.size()!=expected_program.size()||!std::equal(in.fragment_program.begin(),in.fragment_program.end(),expected_program.begin()))return false;
     ideal::Draw d{};d.model=ideal::Model::separate_rne_ieee_tiny;d.vertex_count=in.vertex_count;
     d.position={in.attributes[0],in.arrays.attributes[0].stride,3};d.normal={in.attributes[2],in.arrays.attributes[2].stride,3};d.uv={in.attributes[8],in.arrays.attributes[8].stride,2};
@@ -51,7 +53,7 @@ bool renderer(const RsxIndexedDraw& in,std::span<std::uint8_t> c,std::span<std::
     std::cout<<"actual callback result="<<r.success<<" reason="<<r.reason<<" triangles="<<r.triangles<<" depth_pass="<<r.depth_passes<<" actual_FP="<<r.fp_calls<<" uncalibrated="<<r.uncalibrated<<"\n";
     if(!r.success)return false;
     out={r.triangles,r.depth_passes,r.fp_calls,r.uncalibrated};
-    if(mode=="indexed-refuse"&&calls==2)return false;
+    if((mode=="indexed-refuse"&&calls==2)||(mode=="wait-fourth-render-refused"&&calls==4))return false;
     return true;
 }
 bool font_renderer(const RsxFontDraw& in,std::span<std::uint8_t> c,std::span<std::uint8_t> z,RsxFontRenderOutcome& out) noexcept {
@@ -66,7 +68,7 @@ bool font_renderer(const RsxFontDraw& in,std::span<std::uint8_t> c,std::span<std
     if(!r.success)return false;
     out={r.quads,r.covered,r.transparent,r.foreground,r.changed,r.uncalibrated};
     probes=std::move(r.probes);
-    if(mode=="font-refuse"||mode=="reference-font-refuse")return false; // after all 3 scopes performed actual private work
+    if(mode=="font-refuse"||mode=="reference-font-refuse"||(mode=="wait-fourth-font-refused"&&font_calls==2))return false; // after all 3 scopes performed actual private work
     if(mode=="depth-corrupt")z[0]^=1;
     if(mode=="x-corrupt")c[0]^=1;
     return true;
@@ -173,6 +175,12 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
     if(mode!="flip-gate-off"){CHECK(proc.enable_rsx_indexed_flip_submission());CHECK(!proc.enable_rsx_indexed_flip_submission());}
 
     if(wait_mode()){CHECK(proc.enable_gcm_indexed_wait_flip_enqueue());CHECK(!proc.enable_gcm_indexed_wait_flip_enqueue());}
+    if(completion_mode()&&mode!="completion-gate-off"){
+        CHECK(proc.enable_rsx_indexed_flip_completion_model());CHECK(!proc.enable_rsx_indexed_flip_completion_model());
+        if(fourth_mode()){
+            if(mode!="wait-fourth-gate-off"){CHECK(proc.enable_rsx_indexed_second_draw());CHECK(!proc.enable_rsx_indexed_second_draw());CHECK(!proc.enable_rsx_indexed_wait_acquire_prefix());}
+        }else if(mode!="completion-acquire-gate-off"){CHECK(proc.enable_rsx_indexed_wait_acquire_prefix());CHECK(!proc.enable_rsx_indexed_wait_acquire_prefix());}
+    }
     CHECK(p.enable_analytical_vrsqrte());CHECK(p.enable_mfocrf_defined_mask());CHECK(p.enable_analytical_vrefp());
     bool first=false,second=false,finished=false,flip_enqueued=false,third=false;std::uint64_t retired=0;Lv2Result r{};
     std::optional<std::array<std::uint32_t,1024>> pending_labels;std::optional<std::uint64_t> pending_clock;
@@ -383,8 +391,9 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                 for(unsigned z=0;z<spans.size();++z)save[z]=snapshot(m,spans[z]);
                 const auto save_font=snapshot(m,font_color);
                 const auto old_pending=*proc.rsx_indexed_pending_flip();
+                if(completion_mode())CHECK(!proc.deliver_rsx_indexed_completion(p,m,old_pending.context_id,old_pending.selected.id,old_pending.flip_io));
                 r=proc.run(p,m,1);retired+=r.cpu.retired;
-                const bool yes=mode=="wait-valid";
+                const bool yes=mode=="wait-valid"||completion_mode();
                 const bool preflight=mode=="wait-bad-callback"||mode=="wait-stale-get"||mode=="wait-short-range";
                 CHECK(r.cpu.reason==(yes?Stop::budget:Stop::model_limit)&&r.cpu.retired==(preflight?0u:1u)&&retired==(preflight?5212283u:5212284u)&&proc.import_calls()==(preflight?157u:158u));
                 CHECK(p.gpr==old_registers&&labels(m)==old_wait_labels&&proc.clock_us()==old_clock);
@@ -400,10 +409,68 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                 CHECK(snapshot(m,font_color)==save_font);
                 std::cout<<"INDEXED WAIT "<<mode<<" outcome="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" controls/labels/clock/guarded bytes/void registers unchanged, no completion\n";
                 if(yes){
+                    auto expected_labels=old_wait_labels;
+                    const bool deliver=completion_mode()&&mode!="completion-gate-off"&&mode!="completion-no-event"&&mode!="wait-fourth-no-completion";
+                    const bool acquire=mode=="completion-valid"||mode=="completion-event-controls";
+                    if(completion_mode()){
+                        const auto context_id=old_pending.context_id,buffer_id=old_pending.selected.id,flip_io=old_pending.flip_io;
+                        const auto unchanged=[&](){
+                            CHECK(!proc.flip_waiting()->done&&proc.rsx_indexed_pending_flip()&&proc.clock_us()==old_clock);
+                            CHECK(!proc.rsx_indexed_flip_completion_model()||!proc.rsx_indexed_flip_completion_model()->completed);
+                            CHECK(proc.rsx_fifo_stats().publishes==3&&p.gpr==old_registers);
+                            CHECK(m.read(put,4)==0x1d04u&&m.read(put+4,4)==0x1d04u&&m.read(put+8,4)==UINT32_MAX);
+                        };
+                        if(mode=="completion-event-controls"){
+                            Ppu foreign;Memory foreign_mem{4096};
+                            CHECK(!proc.deliver_rsx_indexed_completion(foreign,m,context_id,buffer_id,flip_io));
+                            CHECK(!proc.deliver_rsx_indexed_completion(p,foreign_mem,context_id,buffer_id,flip_io));
+                            CHECK(!proc.deliver_rsx_indexed_completion(p,m,context_id+1u,buffer_id,flip_io));
+                            CHECK(!proc.deliver_rsx_indexed_completion(p,m,context_id,buffer_id+1u,flip_io));
+                            CHECK(!proc.deliver_rsx_indexed_completion(p,m,context_id,buffer_id,flip_io+4u));
+                            CHECK(!proc.advance_to(old_clock+1u));unchanged();
+                            const auto refuse_mutation=[&](std::uint64_t at,std::uint32_t value){
+                                const auto before=m.read(at,4);CHECK(before!=value);m.write(at,4,value);
+                                const auto labels_before=labels(m);
+                                CHECK(!proc.deliver_rsx_indexed_completion(p,m,context_id,buffer_id,flip_io));
+                                CHECK(m.read(at,4)==value&&labels(m)==labels_before&&proc.clock_us()==old_clock&&p.gpr==old_registers);
+                                m.write(at,4,before);unchanged();
+                            };
+                            refuse_mutation(current,0x00040064u);refuse_mutation(current+4u,0x20u);refuse_mutation(current+8u,1u);
+                            refuse_mutation(current-8u,0x0004feadu);refuse_mutation(current-4u,1u);
+                            refuse_mutation(bank+0x10u,0u);refuse_mutation(bank+0x14u,0u);refuse_mutation(bank+0xfe0u,2u);
+                            refuse_mutation(context+8u,static_cast<std::uint32_t>(current+16u));refuse_mutation(context+12u,0u);
+                            refuse_mutation(put+4u,0x1cecu);refuse_mutation(put+8u,0u);refuse_mutation(put,0x1cecu);
+                            CHECK(labels(m)==old_wait_labels);for(unsigned z=0;z<spans.size();++z)CHECK(snapshot(m,spans[z])==save[z]);
+                        }
+                        if(deliver){
+                            CHECK(proc.deliver_rsx_indexed_completion(p,m,context_id,buffer_id,flip_io));
+                            CHECK(!proc.deliver_rsx_indexed_completion(p,m,context_id,buffer_id,flip_io));
+                            expected_labels[4]=0u;
+                            const auto& c=proc.rsx_indexed_flip_completion_model()->completed;CHECK(c&&c->logical_only&&c->wait_ea==current);
+                            CHECK(c->submission.context_id==context_id&&c->submission.selected.id==buffer_id&&c->submission.selected.descriptor==old_pending.selected.descriptor&&c->submission.flip_io==flip_io&&c->submission.guest_put==0x1d04u);
+                            for(unsigned slot_word=0;slot_word<4;++slot_word)CHECK(c->previous_slot[slot_word]==old_wait_labels[4u+slot_word]);
+                            CHECK(!proc.rsx_indexed_flip_completion_model()->acquired&&proc.rsx_indexed_pending_flip()&&proc.flip_waiting()->done);
+                            CHECK(proc.flip_waiting()->completed_queries==0&&proc.flip_waiting()->waiting_queries==0);
+                            CHECK(proc.clock_us()==old_clock&&p.gpr==old_registers&&labels(m)==expected_labels&&proc.rsx_fifo_stats().publishes==3);
+                            for(unsigned z=0;z<spans.size();++z)CHECK(snapshot(m,spans[z])==save[z]);
+                            CHECK(snapshot(m,font_color)==save_font);
+                            for(unsigned j=0;j<old_words.size();++j)CHECK(m.read(current-8+4*j,4)==old_words[j]);
+                            CHECK(m.read(put,4)==0x1d04u&&m.read(put+4,4)==0x1d04u&&m.read(put+8,4)==UINT32_MAX&&m.read(context+8,4)==current+12u);
+                            std::cout<<"INDEXED explicit logical completion buffer0 after wait append: slot1 value0 only, DONE, no guest poll/clock/IRQ/present\n";
+                        }else if(mode=="completion-gate-off"){
+                            CHECK(!proc.deliver_rsx_indexed_completion(p,m,context_id,buffer_id,flip_io));unchanged();
+                        }
+                    }
                     bool next_put=false;std::vector<std::uint8_t> batch;
+                    std::uint32_t next_published=0x2928u;
+                    std::array<std::vector<std::uint8_t>,spans.size()> fourth_before;
+                    std::vector<std::uint8_t> fourth_font_before;
+                    std::vector<std::uint32_t> queued_after_mutation;
                     const auto& d1=*proc.display_setup()->buffers[1];
                     CHECK(d1.offset==0xf1f6f80u&&d1.pitch==5120u&&d1.width==W&&d1.height==H);
                     const auto before_buffer_1=snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n});
+                    const auto old_surface=*proc.rsx_surface_state();const auto old_raster=*proc.rsx_raster_state();
+                    const auto old_indexed=*proc.rsx_indexed_metadata();const auto old_inline=*proc.rsx_inline_literal_model();const auto old_clear=*proc.rsx_clear_state();
                     for(unsigned j=0;j<1000000;++j){
                         const auto pc2=p.pc;
                         if(const auto* next=proc.imports().at_trap(pc2))std::cout<<"WAIT NEXT import "<<next->library<<":"<<std::hex<<next->nid<<" pc="<<pc2<<" r3="<<p.gpr[3]<<" r4="<<p.gpr[4]<<std::dec<<" retired_before="<<retired<<"\n";
@@ -419,19 +486,89 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
                             CHECK(batch.size()==777u*4u&&be(batch,0)==0x80064u&&be(batch,4)==0x10u&&be(batch,8)==0u&&be(batch,0x3c)==d1.offset);
                             CHECK(be(batch,batch.size()-16)==0x41d6cu&&be(batch,batch.size()-12)==0xfe0u&&be(batch,batch.size()-8)==0x41d70u&&be(batch,batch.size()-4)==0x20000u);
                             write(outdir/"actual-fourth-fifo.bin",batch);
+                            if(mode=="completion-bad-header")m.write(ea+0x1d04u,4,0x00040064u);
+                            if(mode=="completion-bad-offset")m.write(ea+0x1d08u,4,0x20u);
+                            if(mode=="completion-bad-value")m.write(ea+0x1d0cu,4,1u);
+                            if(mode=="completion-stale-slot"){m.write(bank+0x10u,4,1u);expected_labels[4]=1u;}
+                            if(mode=="completion-stale-owner-label"){m.write(bank+0xfe0u,4,2u);expected_labels[4*254]=2u;}
+                            if(mode=="completion-truncated"){p.gpr[9]=0x1d0cu;next_published=0x1d0cu;}
+                            if(mode=="wait-fourth-bad-target")m.write(ea+0x1d40u,4,old_pending.selected.descriptor.offset);
+                            if(mode=="wait-fourth-late-label")m.write(ea+0x2924u,4,0x30000u);
+                            if(mode=="wait-fourth-bad-acquire")m.write(ea+0x1d0cu,4,1u);
+                            if(completion_mode()){
+                                for(unsigned z=0;z<spans.size();++z)fourth_before[z]=snapshot(m,spans[z]);
+                                fourth_font_before=snapshot(m,font_color);
+                                for(std::uint32_t io=0x1d04u;io<0x2928u;io+=4)queued_after_mutation.push_back(static_cast<std::uint32_t>(m.read(ea+io,4)));
+                            }
                         }
                         r=proc.run(p,m,1);retired+=r.cpu.retired;
-                        if(r.cpu.reason!=Stop::budget)break;
+                        if((fourth_mode()&&next_put)||r.cpu.reason!=Stop::budget)break;
                     }
                     std::cout<<"WAIT NEXT natural stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" detail="<<r.cpu.detail<<" CURRENT="<<m.read(context+8,4)<<" PUT="<<m.read(put,4)<<" GET="<<m.read(put+4,4)<<std::dec<<" publishes="<<proc.rsx_fifo_stats().publishes<<"\n";
+                    if(fourth_mode()){
+                    CHECK(next_put&&r.cpu.retired==1&&retired==5253251&&proc.import_calls()==170);
+                    const bool good=mode=="wait-fourth-valid";
+                    CHECK(r.cpu.reason==(good?Stop::budget:Stop::model_limit)&&r.cpu.pc==(good?0x1afbcu:0x1afb8u));
+                    CHECK(m.read(put,4)==0x2928u&&m.read(put+4,4)==(good?0x2928u:0x1d04u)&&m.read(put+8,4)==UINT32_MAX);
+                    CHECK(proc.rsx_fifo_stats().publishes==(good?4u:3u)&&proc.flip_waiting()->done==deliver&&proc.clock_us()==old_clock);
+                    CHECK(proc.rsx_indexed_second_draw().has_value()==good&&proc.rsx_indexed_pending_flip().has_value()!=good);
+                    CHECK(proc.flip_append()->commands==1u&&proc.flip_waiting()->waiting_queries==0&&proc.flip_waiting()->completed_queries==0);
+                    auto post=expected_labels;
+                    if(good){
+                        CHECK(calls==4&&font_calls==2&&proc.rsx_indexed_bridge_stats()->committed_draws==4&&proc.rsx_font_bridge_stats()->committed_draws==2);
+                        CHECK(proc.rsx_indexed_backend_label_model()->committed->release.value==1u&&proc.rsx_indexed_second_draw()->release.value==2u&&proc.rsx_indexed_second_draw()->release.before==1u);
+                        CHECK(proc.rsx_indexed_flip_completion_model()->completed&&proc.rsx_indexed_flip_completion_model()->acquired);
+                        const auto a=*proc.rsx_indexed_flip_completion_model()->acquired;CHECK(a.input_get==0x1d04u&&a.output_get==0x1d10u&&a.guest_put==0x2928u&&a.buffer_id==0u);
+                        CHECK(proc.rsx_surface_state()->offset[0]==d1.offset&&proc.rsx_inline_literal_model()->committed_transfers==old_inline.committed_transfers+14u&&proc.rsx_inline_literal_model()->committed_words==old_inline.committed_words+38u);
+                        post[4*254]=2u;auto c=snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n});auto z=snapshot(m,spans[1]);
+                        CHECK(c.size()==n+32&&z.size()==n+32&&second_rgb.size()==W*H*3&&second_depth.size()==n);
+                        for(unsigned k=0;k<W*H;++k){CHECK(c[16+4*k]==before_buffer_1[16+4*k]);for(unsigned l=0;l<3;++l)CHECK(c[17+4*k+l]==second_rgb[3*k+l]);for(unsigned l=0;l<4;++l)CHECK(z[16+4*k+l]==second_depth[4*k+l]);}
+                        CHECK(std::equal(c.begin(),c.begin()+16,before_buffer_1.begin())&&std::equal(c.end()-16,c.end(),before_buffer_1.end()-16));
+                        CHECK(std::equal(z.begin(),z.begin()+16,fourth_before[1].begin())&&std::equal(z.end()-16,z.end(),fourth_before[1].end()-16));
+                        for(unsigned k=3;k<spans.size();++k)CHECK(snapshot(m,spans[k])==fourth_before[k]);
+                        auto fp=snapshot(m,spans[2]);CHECK(std::equal(second_torus_fp.begin(),second_torus_fp.end(),fp.begin()+16));
+                        CHECK(std::equal(fp.begin(),fp.begin()+16,fourth_before[2].begin())&&std::equal(fp.end()-16,fp.end(),fourth_before[2].end()-16));
+                        std::vector<std::uint8_t> rgb;rgb.reserve(W*H*3);for(unsigned pixel=0;pixel<W*H;++pixel)for(unsigned l=0;l<3;++l)rgb.push_back(c[17+4*pixel+l]);write(outdir/"live-second.rgb.bin",rgb);write(outdir/"live-second.depth.bin",std::span<const std::uint8_t>(z).subspan(16,n));write(outdir/"live-first.xrgb.bin",std::span<const std::uint8_t>(fourth_before[0]).subspan(16,n));
+                        std::cout<<"FOURTH committed exact original buffer1 RGB/Z vs independent oracle, 921600 pixels and guarded sources; no second flip\n";
+                    }else{
+                        for(unsigned k=0;k<spans.size();++k)CHECK(snapshot(m,spans[k])==fourth_before[k]);
+                        CHECK(snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==before_buffer_1);
+                        CHECK(!proc.rsx_indexed_flip_completion_model()->acquired&&proc.rsx_indexed_backend_label_model()->committed->release.value==1u);
+                        CHECK(proc.rsx_indexed_bridge_stats()->committed_draws==2&&proc.rsx_font_bridge_stats()->committed_draws==1);
+                        CHECK(proc.rsx_surface_state()->offset==old_surface.offset&&proc.rsx_raster_state()->depth_test==old_raster.depth_test&&proc.rsx_indexed_metadata()->reference_init==old_indexed.reference_init&&proc.rsx_indexed_metadata()->cache_generation==old_indexed.cache_generation&&proc.rsx_inline_literal_model()->committed_transfers==old_inline.committed_transfers&&proc.rsx_inline_literal_model()->committed_words==old_inline.committed_words&&proc.rsx_clear_state()->clears==old_clear.clears);
+                        CHECK(calls==((mode=="wait-fourth-render-refused"||mode=="wait-fourth-font-refused")?4u:2u));CHECK(font_calls==(mode=="wait-fourth-font-refused"?2u:1u));
+                        const auto j=*proc.rsx_state_reject();std::cout<<"FOURTH refusal io="<<std::hex<<j.io<<" method="<<j.method<<" value="<<j.value<<std::dec<<"\n";
+                    }
+                    CHECK(labels(m)==post&&snapshot(m,spans[0])==fourth_before[0]&&snapshot(m,font_color)==fourth_font_before);
+                    for(unsigned k=0;k<queued_after_mutation.size();++k)CHECK(m.read(ea+0x1d04u+4u*k,4)==queued_after_mutation[k]);
+                    return;
+
+                    }
                     CHECK(next_put&&r.cpu.reason==Stop::model_limit&&retired==5253251&&proc.import_calls()==170&&r.cpu.pc==0x1afb8u&&r.cpu.opcode==0x913f0000u);
-                    CHECK(m.read(put,4)==0x2928u&&m.read(put+4,4)==0x1d04u&&m.read(put+8,4)==UINT32_MAX&&m.read(context+8,4)==ea+0x2928u);
-                    CHECK(proc.rsx_fifo_stats().publishes==3&&proc.flip_waiting()->status_known&&!proc.flip_waiting()->done&&proc.clock_us()==old_clock);
-                    CHECK(proc.flip_waiting()->waiting_queries==0&&proc.flip_waiting()->completed_queries==0&&labels(m)==old_wait_labels&&calls==2&&font_calls==1);
-                    CHECK(proc.rsx_indexed_pending_flip()&&proc.rsx_indexed_pending_flip()->selected.id==0u);
+                    const auto boundary=acquire?0x1d10u:0x1d04u;
+                    CHECK(m.read(put,4)==next_published&&m.read(put+4,4)==boundary&&m.read(put+8,4)==UINT32_MAX&&m.read(context+8,4)==ea+0x2928u);
+                    CHECK(proc.rsx_fifo_stats().publishes==3&&proc.flip_waiting()->status_known&&proc.flip_waiting()->done==deliver&&proc.clock_us()==old_clock);
+                    CHECK(proc.flip_waiting()->waiting_queries==0&&proc.flip_waiting()->completed_queries==0&&labels(m)==expected_labels&&calls==2&&font_calls==1);
+                    CHECK(proc.rsx_indexed_pending_flip().has_value()!=acquire);
+                    if(proc.rsx_indexed_pending_flip())CHECK(proc.rsx_indexed_pending_flip()->selected.id==0u);
                     CHECK(snapshot(m,spans[0])==save[0]&&snapshot(m,spans[1])==save[1]&&snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==before_buffer_1);
-                    CHECK(proc.rsx_state_reject()&&proc.rsx_state_reject()->io==0x1d04u);
-                    std::cout<<"Fourth original 777 words (3108 bytes) with queued acquire, buffer1 surface and label254 value2; no draw consumed or new render, guard A0/A1/Z unchanged\n";
+                    CHECK(proc.rsx_state_reject()&&proc.rsx_state_reject()->io==boundary);
+                    if(completion_mode()){
+                        const auto& model=proc.rsx_indexed_flip_completion_model();
+                        CHECK(model.has_value()==(mode!="completion-gate-off"));
+                        if(model){CHECK(model->acquired.has_value()==acquire&&model->completed.has_value()==deliver);}
+                        if(acquire){
+                            const auto& a=*model->acquired;CHECK(a.context_id==old_pending.context_id&&a.input_get==0x1d04u&&a.output_get==0x1d10u&&a.guest_put==0x2928u&&a.guest_ref==UINT32_MAX&&a.buffer_id==0u);
+                            CHECK(proc.rsx_state_reject()->method==0x194u&&proc.rsx_state_reject()->value==0xfeed0000u);
+                        }
+                        for(unsigned z=0;z<spans.size();++z)CHECK(snapshot(m,spans[z])==fourth_before[z]);
+                        CHECK(snapshot(m,font_color)==fourth_font_before);
+                        for(unsigned k=0;k<queued_after_mutation.size();++k)CHECK(m.read(ea+0x1d04u+4u*k,4)==queued_after_mutation[k]);
+                        const auto terminal=proc.run(p,m,1);CHECK(terminal.cpu.reason==Stop::model_limit&&terminal.cpu.retired==0);
+                        CHECK(!proc.deliver_rsx_indexed_completion(p,m,old_pending.context_id,old_pending.selected.id,old_pending.flip_io));
+                        CHECK(m.read(put+4,4)==boundary&&labels(m)==expected_labels&&proc.clock_us()==old_clock&&proc.rsx_fifo_stats().publishes==3);
+                        std::cout<<"INDEXED acquire result "<<mode<<" GET="<<std::hex<<boundary<<std::dec<<" completed="<<deliver<<" acquired="<<acquire<<" all input/attachment/FIFO bytes and labels preserved by acquire/refusal, no fourth publication or second rendered frame\n";
+                    }else std::cout<<"Fourth original 777 words (3108 bytes) with queued acquire, buffer1 surface and label254 value2; no draw consumed or new render, guard A0/A1/Z unchanged\n";
                 }
                 return;
             }
@@ -480,12 +617,17 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
     if(proc.rsx_state_reject()){const auto& j=*proc.rsx_state_reject();std::cout<<"NEXT RSX reject io="<<std::hex<<j.io<<" method="<<j.method<<" value="<<j.value<<std::dec<<"\n";}
 }
 int main(int argc,char** argv){
-    CHECK(argc==8||argc==9);
-    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());}
+    CHECK(argc==8||argc==9||argc==10);
+    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());CHECK(!p.enable_rsx_indexed_flip_completion_model());CHECK(!p.enable_rsx_indexed_wait_acquire_prefix());CHECK(!p.enable_rsx_indexed_second_draw());}
     auto b=read(argv[1]);auto fifo=read(argv[2]);auto expected=read(argv[4]);auto depth=read(argv[5]);sphere_fp=read(argv[6]);torus_fp=read(argv[7]);
     CHECK(expected.size()==W*H*3&&depth.size()==W*H*4&&sphere_fp.size()==640&&torus_fp.size()==640);
-    constexpr std::array<std::string_view,19> modes{"valid","flip-gate-off","flip-bad-depth","flip-bad-blend","flip-bad-header","flip-wrong-id","flip-truncated","flip-late-tail","flip-label-stale","flip-current-stale","wait-valid","wait-bad-context","wait-high-context","wait-bad-callback","wait-stale-current","wait-stale-owner-label","wait-stale-flip-id","wait-stale-get","wait-short-range"};
-    if(argc==9){mode=argv[8];CHECK(std::find(modes.begin(),modes.end(),mode)!=modes.end());run_original(b,argv[3],fifo,expected,depth);}
+    constexpr std::array<std::string_view,30> modes{"valid","flip-gate-off","flip-bad-depth","flip-bad-blend","flip-bad-header","flip-wrong-id","flip-truncated","flip-late-tail","flip-label-stale","flip-current-stale","wait-valid","wait-bad-context","wait-high-context","wait-bad-callback","wait-stale-current","wait-stale-owner-label","wait-stale-flip-id","wait-stale-get","wait-short-range","completion-valid","completion-event-controls","completion-gate-off","completion-no-event","completion-acquire-gate-off","completion-bad-header","completion-bad-offset","completion-bad-value","completion-stale-slot","completion-stale-owner-label","completion-truncated"};
+    constexpr std::array<std::string_view,8> fourth_modes{"wait-fourth-valid","wait-fourth-no-completion","wait-fourth-gate-off","wait-fourth-bad-target","wait-fourth-late-label","wait-fourth-bad-acquire","wait-fourth-render-refused","wait-fourth-font-refused"};
+    if(argc==10){const std::filesystem::path ref=argv[9];second_sphere_fp=read(ref/"frame2-sphere-fp.bin");second_torus_fp=read(ref/"frame2-donut-fp.bin");second_rgb=read(ref/"frame2.rgb.bin");second_depth=read(ref/"frame2.depth.bin");
+        CHECK(second_sphere_fp.size()==640&&second_torus_fp.size()==640&&second_rgb.size()==W*H*3&&second_depth.size()==W*H*4);
+        mode=argv[8];if(mode=="fourth-all"){for(auto m0:fourth_modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}}
+        else{CHECK(std::find(fourth_modes.begin(),fourth_modes.end(),mode)!=fourth_modes.end());run_original(b,argv[3],fifo,expected,depth);}
+    }else if(argc==9){mode=argv[8];CHECK(std::find(modes.begin(),modes.end(),mode)!=modes.end());run_original(b,argv[3],fifo,expected,depth);}
     else for(auto m0:modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}
     std::cout<<"original-indexed-pending-flip checks="<<checks<<"; explicit uncalibrated ideal render and synchronous label, no physical frame/flip claim\n";
 }

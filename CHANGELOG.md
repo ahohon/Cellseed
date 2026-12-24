@@ -2,6 +2,15 @@
 
 ## 0.61
 
+### Same-version actual indexed completion prefix, independent second reference, and guest resource primitives
+
+- Explicit logical indexed completion of owned buffer0 with actual SDK wait; only slot1 comparison word and modeled DONE change. Genuine original fourth PUT consumes its three acquire words, GET1d04→1d10, refuses the remaining 774 words at method0x194, PUT2928, REF unchanged, full publications still3. No physical timing, scanout or second live frame. Separate offline mathematical second-frame diagnostic over authentic fourth FIFO and 14 captured spans: 4,096 triangles, 116,636 depth passes, 93,521 winners, all owner/depth and independently checked interpolation and shader outputs exact in the declared ideal model; 46,148 differing RGB pixels versus first ideal frame. No output data in this source release.
+- Separate explicit whole fourth PUT accepts the genuine acquire within a private transaction and executes two new indexed draws, four font QUADS, and backend label254 1→2. Original PPU 5,253,251/170, 777 actual words, GET=PUT0x2928, four publications; 116,636 geometry depth-pass FP calls, 288 font samples/87 changes; 921,600 actual backed RGB/depth pixels match independent second ideal frame, first backing and guards unchanged. No second flip or physical presentation.
+- Owned local PPU event ports raw134–138 and existing immediate receive: 53 cases / 582,754 checks, 400 exact event receives; independent USER/EXCEPTION/local link coexistence, full-queue and stale-owner controls, no SPU exception delivery.
+- Sparse single-main semaphores raw90/91/114: 44 cases / 2,714,017 checks, 17 independent named handles, recoverable invalid-count cleanup at each ordinal, strict wait/post refusal. Original SPURS still stops at aa6269a8.
+- Separate owned lightweight condition profile: 409 authored checks, finite logical clock timeout at 50 releases the mutex, blocks and reacquires exact recursive depth, returns ETIMEDOUT, authored guest exit0; unbounded wait, multi-PPU signals and SPURS remain unsupported.
+- XORHI: 1,048,576 independent accepted vectors, original output 55,965 records/3,531,150 bytes exact (+672/+39,270), 84 actual XORHI. Strict CGX: 212,224 checks (155,648 valid, 56,576 reserved-input refusals), all four existing ADDX/SFX combinations, two actual valid CGX, final exact 55,967 records/3,531,278 bytes, 8,474,186 retired. Subsequent reserved RT lanes refuse atomically at PC0x8a00. No guessed reserved semantics or guest exit.
+
 ### Same-version original indexed wait enqueue and dormant SPU exception ownership
 
 - Separate opt-in indexed SDK `gcmSetWaitFlip` append (three dwords) preserves the committed third PUT, pending descriptor, labels, clock and registers. Actual original fourth PUT boundary: 5,253,251 PPU / 170 imports, PUT0x2928, GET0x1d04; 777 words (3,108 bytes) SHA-256 `83dd0324b0d1340e28fa23213add6cf6bfa6d9f588b2b3442b7e6390fee04ee5`. Buffer 1 draw commands are queued only; buffer 0 remains WAITING, both color and depth contents unchanged. No second rendered frame, completion or timing.
