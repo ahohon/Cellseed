@@ -890,6 +890,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto parameters=rsx_shader_parameters_;
     auto vertex=rsx_vertex_arrays_;
     auto fragment=rsx_fragment_binding_;
+    auto indexed=rsx_indexed_metadata_;
+    bool index_seen=false;
+    bool fragment_pending=false,fragment_seen=false;
     auto inline_model=rsx_inline_literal_model_;
     std::array<RsxInlineLiteralWrite,RsxInlineLiteralModel::max_transfers> inline_writes{};
     std::uint32_t inline_count=0,inline_words=0;
@@ -980,7 +983,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
         if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u,generic_xrgb_clear?generic_xrgb_clear->committed_clears:0u,generic_xrgb_clear?generic_xrgb_clear->committed_rgb_pixels:0u,generic_xrgb_clear?generic_xrgb_clear->committed_depth_pixels:0u,generic_xrgb_clear&&generic_xrgb_clear->raw_x_uncalibrated,staged->z_min_max_control,static_cast<std::uint32_t>(std::count_if(staged->viewport_clips.begin(),staged->viewport_clips.end(),[](const auto& clip){return clip.has_value();})),transform?transform->uploaded_instructions:0u,parameters?parameters->uploaded_constants:0u};
         if(staged){rsx_state_reject_->staged_inline_literal_transfers=inline_count;rsx_state_reject_->staged_inline_literal_words=inline_words;
-            std::copy_n(inline_writes.begin(),inline_count,rsx_state_reject_->staged_inline_literals.begin());}
+            std::copy_n(inline_writes.begin(),inline_count,rsx_state_reject_->staged_inline_literals.begin());
+            if(rsx_fragment_bind64_metadata_enabled_ && fragment_seen)rsx_state_reject_->staged_fragment_metadata=fragment;
+            if(indexed)rsx_state_reject_->staged_indexed_metadata=indexed;}
         return false;
     };
     if(xrgb_second){
@@ -1166,7 +1171,11 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     // Bounded format-only FP layout decode. It does not interpret or run
     // shader operands. The open RSX compiler documents halfword-swapped
     // words, active source type2 inline literals, FLOW and END.
-    struct InlineLayout {std::uint32_t bytes=0;std::array<bool,RsxInlineLiteralModel::max_program_slots> literal{};};
+    struct InlineLayout {
+        std::uint32_t bytes=0,required_temporaries=0,required_texcoords=0;
+        bool full_metadata=true;
+        std::array<bool,RsxInlineLiteralModel::max_program_slots> literal{};
+    };
     const auto decode_inline_layout=[&](std::uint32_t base)->std::optional<InlineLayout>{
         const auto local=m.rsx_local_size();
         if((base&63u) || base>=local)return std::nullopt;
@@ -1187,8 +1196,23 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 case 0x04:arity=3;break;
                 default:return std::nullopt;
             }
+            // The independently opted-in bind profile adds full precision
+            // destination/source register metadata only. The literal-only
+            // decoder retains its previous admission and does not execute.
+            const auto dst=(w[0]>>1)&63u;
+            const bool nodst=w[0]&0x40000000u;
+            if((w[0]&0x00c00080u) || nodst!=(dst==63u))layout.full_metadata=false;
+            if(!nodst && op!=0)layout.required_temporaries=std::max(layout.required_temporaries,dst+1u);
             bool literal=false;
-            for(unsigned k=1;k<=arity;++k){const auto t=w[k]&3u;if(t==3u)return std::nullopt;literal=literal||t==2u;}
+            for(unsigned k=1;k<=arity;++k){
+                const auto t=w[k]&3u;if(t==3u)return std::nullopt;literal=literal||t==2u;
+                if(t==0){if(w[k]&0x100u)layout.full_metadata=false;
+                    layout.required_temporaries=std::max(layout.required_temporaries,((w[k]>>2)&63u)+1u);
+                }else if(t==1){const auto input=(w[0]>>13)&15u;
+                    if(input>=4u && input<12u)layout.required_texcoords|=1u<<(input-4u);
+                    else if(input>=12u && input!=14u)layout.full_metadata=false;
+                }
+            }
             ++slot;
             if(literal){
                 if(slot>=layout.literal.size() || local-off<32 || m.data_prefix(ea+16,16,false)!=16)return std::nullopt;
@@ -1219,6 +1243,11 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     while(next_get<published) {
         const auto word=m.read_rsx_io_word(next_get);
         if(!word)return reject(0,0,0);
+        // The new explicit profile accepts one contiguous canonical
+        // bind/active-coordinate/control declaration in a publication.
+        const auto fp_method=*word&0xffffu;
+        if(fragment_pending && fp_method!=0x1d60u && (fp_method<0xb40u || fp_method>=0xb60u))
+            return reject(*word,fp_method,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0u);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
             return reject(*word,*word&0xffffu,0);
         if(texture && !texture_method(*word&0xffffu) && !validate_texture())return reject(*word,*word&0xffffu,0);
@@ -1511,6 +1540,79 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             }
             ++owned_texture_stage;continue;
         }
+        // Clip and cache are metadata only. Validate documented SDK flags;
+        // never simulate a clip calculation or a cache read/flush.
+        if(indexed && ((*word&0xffffu)==0x1478u || (*word&0xffffu)==0x1714u || (*word&0xffffu)==0x1710u)) {
+            const auto cnt=(*word>>18)&0x7ffu,method=*word&0xffffu;
+            const auto v=published-next_get>=8?m.read_rsx_io_word(next_get+4):std::nullopt;
+            if(!v || cnt>(published-next_get-4)/4 || indexed->packets==UINT64_MAX || cnt>UINT64_MAX-indexed->writes)return reject(*word,method,v.value_or(0));
+            if(method==0x1478u){
+                if(*word!=0x00041478u || (*v>>24))return reject(*word,method,*v);
+                for(unsigned n=0;n<6;++n)if(((*v>>(4*n))&15u)>2u)return reject(*word,method,*v);
+                indexed->clip_planes=*v;
+            }else{
+                if(*word!=0x00041714u && *word!=0x400c1714u && *word!=0x00041710u)return reject(*word,method,*v);
+                if(cnt>UINT64_MAX-indexed->cache_generation)return reject(*word,method,*v);
+                for(unsigned n=0;n<cnt;++n)if(m.read_rsx_io_word(next_get+4+4*n)!=0u)return reject(*word,method,v.value_or(0));
+                indexed->cache_generation+=cnt;
+            }
+            ++indexed->packets;indexed->writes+=cnt;next_get+=4+4*cnt;continue;
+        }
+        if(indexed && (*word&0xffffu)==0x181cu){
+            // Local U16 descriptor only. Inspect an immediately following
+            // canonical SDK triangle batch, but leave GET at the true BEGIN
+            // refusal; no state or data commits unless the whole PUT succeeds.
+            if(*word!=0x0008181cu || published-next_get<12)return reject(*word,0x181c,0);
+            const auto off=m.read_rsx_io_word(next_get+4),dma=m.read_rsx_io_word(next_get+8);
+            if(!off || !dma)return reject(*word,0x181c,0);
+            const auto local=m.rsx_local_size();
+            if(*dma!=0x10u || (*off&1u) || *off>=local || local-*off<2u || index_seen ||
+               indexed->packets==UINT64_MAX || indexed->writes>UINT64_MAX-2 ||
+               m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+*off,2,false)!=2u)return reject(*word,0x181c,off.value_or(0));
+            auto candidate=*indexed;
+            candidate.index_offset=*off;candidate.index_dma=*dma;
+            candidate.candidate_count=candidate.candidate_min=candidate.candidate_max=candidate.candidate_ranges=candidate.attribute_mask=0;
+            auto cursor=next_get+12u;
+            if(cursor<published && m.read_rsx_io_word(cursor)==0x00041808u){
+                if(published-cursor<8 || m.read_rsx_io_word(cursor+4)!=5u || !vertex || !parameters || !parameters->input_mask || !*parameters->input_mask || (*parameters->input_mask&~0xffffu))return reject(*word,0x181c,*off);
+                cursor+=8;
+                std::uint32_t total=0,ranges=0;
+                // One or more canonical index range packets, contiguous
+                // ordinal from zero, at most 64 range words/16384 indices.
+                while(cursor<published && m.read_rsx_io_word(cursor).value_or(0)!=0x00041808u){
+                    const auto h=m.read_rsx_io_word(cursor).value_or(0),n=(h>>18)&0x7ffu;
+                    if((h!=0x00041824u && h!=((n<<18)|0x40001824u)) || !n || n>64u-ranges || n>(published-cursor-4)/4)return reject(*word,0x181c,*off);
+                    for(unsigned j=0;j<n;++j){const auto v=m.read_rsx_io_word(cursor+4+4*j);
+                        if(!v || (*v&0xffffffu)!=total || (*v>>24)+1u>RsxIndexedMetadata::max_indices-total)return reject(*word,0x181c,*off);
+                        total+=(*v>>24)+1u;}
+                    ranges+=n;cursor+=4+4*n;
+                }
+                if(!total || total%3u || published-cursor<8 || m.read_rsx_io_word(cursor)!=0x00041808u || m.read_rsx_io_word(cursor+4)!=0u ||
+                   2u*total>local-*off || m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+*off,2u*total,false)!=2u*total || !inline_disjoint(*off,2u*total))return reject(*word,0x181c,*off);
+                // None of the candidate input bytes may alias a pending FP
+                // literal write. No reads through an arbitrary host pointer.
+                const auto no_writes=[&](std::uint64_t base,std::uint64_t bytes){
+                    for(unsigned k=0;k<inline_count;++k)if(intersects(base,bytes,inline_writes[k].destination,4u*inline_writes[k].word_count))return false;
+                    return true;};
+                if(!no_writes(*off,2u*total))return reject(*word,0x181c,*off);
+                auto lo=UINT32_MAX,hi=0u;
+                for(unsigned j=0;j<total;++j){
+                    const auto idx=static_cast<std::uint32_t>(m.read(static_cast<std::uint64_t>(Memory::rsx_local_base)+*off+2u*j,2));
+                    if(idx>=RsxIndexedMetadata::max_indices)return reject(*word,0x181c,*off);
+                    lo=std::min(lo,idx);hi=std::max(hi,idx);
+                    for(unsigned a=0;a<16;++a)if(*parameters->input_mask&(1u<<a)){
+                        const auto& v=vertex->attributes[a];
+                        if(!v.offset || !v.format || !v.element_bytes || !v.stride || idx>=v.capacity)return reject(*word,0x181c,*off);
+                        const auto address=static_cast<std::uint64_t>(*v.offset)+static_cast<std::uint64_t>(idx)*v.stride;
+                        if(address>=local || v.element_bytes>local-address || !inline_disjoint(static_cast<std::uint32_t>(address),v.element_bytes) || !no_writes(address,v.element_bytes) ||
+                           m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+address,v.element_bytes,false)!=v.element_bytes)return reject(*word,0x181c,*off);
+                    }
+                }
+                candidate.candidate_count=total;candidate.candidate_min=lo;candidate.candidate_max=hi;candidate.candidate_ranges=ranges;candidate.attribute_mask=*parameters->input_mask;
+            }
+            ++candidate.packets;candidate.writes+=2;*indexed=candidate;index_seen=true;
+            next_get+=12;continue;
+        }
         // Older profiles retain their exact prior command admission.
         if(!staged)return false;
         const auto count=(*word>>18)&0x7ffu,method=*word&0xffffu;
@@ -1712,6 +1814,39 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
                 }
             }
             ++vertex_packets;vertex_writes+=count;next_get+=4+4*count;continue;
+        }
+        if(rsx_fragment_bind64_metadata_enabled_ && fragment &&
+           (method==0x8e4u || method==0x1d60u || (method>=0xb40u && method<0xb60u))){
+            const auto value=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !value)return reject(*word,method,count);
+            if(method==0x8e4u){
+                if(fragment_seen || (*value&63u)!=1u || (*value&~0x1fffffffu))return reject(*word,method,*value);
+                const auto base=*value&~63u;
+                const auto layout=decode_inline_layout(base);
+                if(!layout || !layout->full_metadata || !inline_disjoint(base,layout->bytes))return reject(*word,method,*value);
+                // Preserve lifetime counters but reset declaration metadata
+                // for this new complete transaction only.
+                const auto old_packets=fragment->packets,old_writes=fragment->writes;
+                *fragment=RsxFragmentBinding{};fragment->packets=old_packets;fragment->writes=old_writes;
+                fragment->address=*value;fragment->local_offset=base;fragment->program_bytes=layout->bytes;
+                fragment->required_temporaries=std::max(2u,layout->required_temporaries);
+                fragment->required_texcoords=layout->required_texcoords;
+                fragment_pending=fragment_seen=true;
+            }else if(method==0x1d60u){
+                const auto num_regs=*value>>24;
+                if(!fragment_pending || (*value&0xffffffu)!=0x440u || num_regs<fragment->required_temporaries || num_regs>64u)
+                    return reject(*word,method,*value);
+                for(unsigned i=0;i<fragment->texcoord_controls.size();++i)
+                    if(bool(fragment->texcoord_controls[i])!=bool(fragment->required_texcoords&(1u<<i)))return reject(*word,method,*value);
+                fragment->control=*value;fragment->declared_temporaries=num_regs;fragment->metadata_complete=true;
+                fragment_pending=false;
+            }else{
+                const auto slot=(method-0xb40u)/4u;
+                if(!fragment_pending || ! (fragment->required_texcoords&(1u<<slot)) || fragment->texcoord_controls[slot] || (*value&~0x11u))
+                    return reject(*word,method,*value);
+                fragment->texcoord_controls[slot]=*value;
+            }
+            ++fragment_packets;++fragment_writes;next_get+=8;continue;
         }
         // Old fragment-program binding: the raw local address word includes
         // location+1. Admit only the known 256-byte-aligned local fixture
@@ -1966,6 +2101,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
     if(texture && !validate_texture())return reject(0,0,0);
+    if(fragment_pending || (fragment_seen && !inline_disjoint(*fragment->local_offset,fragment->program_bytes)))
+        return reject(0,0x8e4,fragment->address.value_or(0));
     for(std::uint32_t i=0;i<inline_count;++i)if(!inline_disjoint(inline_writes[i].program_offset,inline_writes[i].program_bytes))return reject(0,0x6188,inline_writes[i].program_offset);
     if((xrgb_second || rsx_xrgb_repeatable_frames_) && !queued_xrgb_readback)return reject(0,0xfeac,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
@@ -2182,6 +2319,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         for(unsigned j=0;j<w.word_count;++j)m.write(static_cast<std::uint64_t>(Memory::rsx_local_base)+w.destination+4*j,4,w.data[j]);
     }
     if(inline_model)rsx_inline_literal_model_=*inline_model;
+    if(indexed)rsx_indexed_metadata_=*indexed;
     m.write(ref,4,next_ref);m.write(get,4,next_get);
     ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
     if(texture){texture->packets+=texture_packets;texture->writes+=texture_writes;rsx_texture_metadata_=*texture;}
@@ -3588,6 +3726,14 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
             if(t->option==2){
                 if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},p.timebase_reference());
                 else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},p.timebase_reference());
+                else return Stop::model_limit;
+            }else if(spu_owned_mapped_dma_second_get_reference_enabled_){
+                if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},OwnedMappedDmaSecondGetProfile{});
+                else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},OwnedMappedDmaSecondGetProfile{});
+                else return Stop::model_limit;
+            }else if(spu_owned_mapped_dma_tag_reference_enabled_){
+                if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},OwnedMappedDmaTagProfile{});
+                else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config},OwnedMappedDmaTagProfile{});
                 else return Stop::model_limit;
             }else if(spu_owned_mapped_dma_get_reference_enabled_){
                 if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config},OwnedMappedDmaGetProfile{});

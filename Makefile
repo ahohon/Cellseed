@@ -3192,3 +3192,80 @@ test-public-psl1ght-spuparallel-dma-get: $(BUILD)/inspect_spuparallel_dma_get $(
 	$(BUILD)/spu_dma_get_tests "$(SPUPARALLEL_ELF)"
 	$(BUILD)/inspect_spuparallel_dma_get "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-setup
 	$(BUILD)/inspect_spuparallel_dma_get "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-get
+
+# Explicit owned local64 FP binding metadata, no shader execution.
+$(BUILD)/fp_bind64_metadata_tests: tests/fp_bind64_metadata_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) -o $@
+FP_BIND64_MODES := valid zero-coords centroid max-temps bad-dma bad-alignment bad-high flow bad-op bad-src half-dst half-temp precision bad-nodst reserved-input no-end missing-coord duplicate-coord unused-coord bad-coord bad-count bad-control few-temps many-temps missing-control coord-before control-before second-bind late-tail draw-tail overlap-surface late-overlap prior-commit transfer-valid transfer-late-tail transfer-bad-control
+FP_BIND64_FIXTURES := $(addprefix $(BUILD)/fp-bind64-fixtures/,$(addsuffix .elf,$(FP_BIND64_MODES)))
+$(BUILD)/fp-bind64-fixtures/%.elf: tools/make_fp_bind64_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	mkdir -p $(@D)
+	python3 tools/make_fp_bind64_fixture.py $@ --mode $*
+.PHONY: test-fp-bind64-metadata
+test-fp-bind64-metadata: $(BUILD)/fp_bind64_metadata_tests $(FP_BIND64_FIXTURES)
+	$(BUILD)/fp_bind64_metadata_tests $(BUILD)/fp-bind64-fixtures
+
+$(BUILD)/index_metadata_tests: tests/index_metadata_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+INDEX_METADATA_MODES=valid clip-all cache-ni draw-valid draw-split draw-three bad-clip bad-high-clip bad-cache bad-ni bad-index-dma bad-index-align bad-index-range duplicate-index bad-mask no-attribute bad-index bad-range-start bad-count bad-end truncated bad-topology late-tail prior-commit
+INDEX_METADATA_FIXTURES=$(addprefix $(BUILD)/index-metadata-fixtures/,$(addsuffix .elf,$(INDEX_METADATA_MODES)))
+$(BUILD)/index-metadata-fixtures/%.elf: tools/make_index_metadata_fixture.py tools/make_gcm_first_segment_fixture.py | $(BUILD)
+	mkdir -p $(@D)
+	python3 tools/make_index_metadata_fixture.py $@ --mode $*
+.PHONY: test-index-metadata
+test-index-metadata: $(BUILD)/index_metadata_tests $(INDEX_METADATA_FIXTURES)
+	$(BUILD)/index_metadata_tests $(BUILD)/index-metadata-fixtures
+
+test: test-fp-bind64-metadata test-index-metadata
+.PHONY: test-public-psl1ght-rsxtest-fp-bind64-metadata test-public-psl1ght-rsxtest-indexed-metadata
+test-public-psl1ght-rsxtest-fp-bind64-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --fragment-bind64-metadata
+test-public-psl1ght-rsxtest-indexed-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --indexed-metadata
+
+$(BUILD)/inspect_spuparallel_dma_tag: tools/inspect_spuparallel_dma_tag.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_dma_tag_tests: tests/optional/spu_dma_tag_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-dma-tag
+test-public-psl1ght-spuparallel-dma-tag: $(BUILD)/inspect_spuparallel_dma_tag $(BUILD)/spu_dma_tag_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_dma_tag_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_dma_tag "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-get
+	$(BUILD)/inspect_spuparallel_dma_tag "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-tag
+
+$(BUILD)/inspect_spuparallel_dma_second: tools/inspect_spuparallel_dma_second.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_dma_second_tests: tests/optional/spu_dma_second_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-dma-second
+test-public-psl1ght-spuparallel-dma-second: $(BUILD)/inspect_spuparallel_dma_tag $(BUILD)/inspect_spuparallel_dma_second $(BUILD)/spu_dma_second_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_dma_second_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_dma_tag "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-tag
+	$(BUILD)/inspect_spuparallel_dma_second "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-second
+
+# Optional pure in-memory ordered mathematical indexed draw and snapshot adapter.
+# GMP is required only by these optional diagnostics, never the default core.
+RSX_ORDERED_SRC := $(RSX_SHADER_DIAGNOSTIC_SRC)/ordered
+RSX_ORDERED_BUILD := $(BUILD)/rsxtest-ordered-draw
+RSX_ORDERED_VP_CPP := $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp $(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp
+$(RSX_ORDERED_BUILD)/fp_engine.generated.hpp: $(RSX_SHADER_DIAGNOSTIC_SRC)/fp/fp_prefix.cpp $(RSX_IDEAL_RASTER_SRC)/prepare_engine.py
+	mkdir -p $(@D)
+	$(PYTHON) -B $(RSX_IDEAL_RASTER_SRC)/prepare_engine.py $< $@
+$(RSX_ORDERED_BUILD)/test: $(RSX_ORDERED_SRC)/indexed_draw.cpp $(RSX_ORDERED_SRC)/test.cpp $(RSX_ORDERED_SRC)/indexed_draw.hpp $(RSX_ORDERED_SRC)/geometry.inc $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp $(RSX_ORDERED_VP_CPP)
+	$(CXX) $(CXXFLAGS) -I$(RSX_ORDERED_BUILD) -I$(RSX_SHADER_DIAGNOSTIC_SRC)/vp -I$(RSX_SHADER_DIAGNOSTIC_SRC)/fp $(RSX_ORDERED_SRC)/indexed_draw.cpp $(RSX_ORDERED_SRC)/test.cpp $(RSX_ORDERED_VP_CPP) $(LDFLAGS) -lgmpxx -lgmp -o $@
+$(RSX_ORDERED_BUILD)/snapshot_test: $(RSX_ORDERED_SRC)/indexed_draw.cpp $(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp $(RSX_ORDERED_SRC)/snapshot_test.cpp $(RSX_ORDERED_SRC)/indexed_draw.hpp $(RSX_ORDERED_SRC)/indexed_draw_snapshot.hpp $(RSX_ORDERED_SRC)/geometry.inc $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp $(RSX_ORDERED_VP_CPP)
+	$(CXX) $(CXXFLAGS) -I$(RSX_ORDERED_BUILD) -I$(RSX_SHADER_DIAGNOSTIC_SRC)/vp -I$(RSX_SHADER_DIAGNOSTIC_SRC)/fp $(RSX_ORDERED_SRC)/indexed_draw.cpp $(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp $(RSX_ORDERED_SRC)/snapshot_test.cpp $(RSX_ORDERED_VP_CPP) $(LDFLAGS) -lgmpxx -lgmp -o $@
+.PHONY: test-public-psl1ght-rsxtest-ordered-draw test-owned-rsxtest-ordered-draw-witness
+test-public-psl1ght-rsxtest-ordered-draw: test-public-psl1ght-rsxtest-ideal-raster
+	$(MAKE) test-owned-rsxtest-ordered-draw-witness
+# Requires freshly regenerated and verified ideal-raster witnesses above.
+test-owned-rsxtest-ordered-draw-witness: $(RSX_ORDERED_BUILD)/test $(RSX_ORDERED_BUILD)/snapshot_test
+	cd $(RSX_ORDERED_BUILD) && set -e; for model in separate fused; do \
+	  ./test ../rsxtest-shader-witness/mesh/actual-second-fifo.bin ../rsxtest-shader-witness/mesh ../rsxtest-shader-witness/vp/actual-vp.bin ../rsxtest-shader-witness/fp ../rsxtest-shader-witness/mesh/texture-guest.bin ../rsxtest-ideal-raster $$model $$model.probes; \
+	  PYTHONPATH="$(abspath $(RSX_SHADER_DIAGNOSTIC_SRC)/fp)" $(PYTHON) -B "$(abspath $(RSX_ORDERED_SRC)/ordered_oracle.py)" ../rsxtest-shader-witness/vp/$$model-actual-vertex-model.bin ../rsxtest-shader-witness/mesh/sphere-indices.bin ../rsxtest-shader-witness/mesh/donut-indices.bin $$model.probes ../rsxtest-shader-witness/fp ../rsxtest-shader-witness/mesh/texture-guest.bin $$model; \
+	done
+	$(RSX_ORDERED_BUILD)/snapshot_test $(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin $(BUILD)/rsxtest-shader-witness/mesh $(BUILD)/rsxtest-shader-witness/vp/actual-vp.bin $(BUILD)/rsxtest-shader-witness/fp $(BUILD)/rsxtest-shader-witness/mesh/texture-guest.bin

@@ -47,6 +47,16 @@ struct OwnedMappedDmaSetupProfile {};
 // Separate synchronous first-owned mapping, one 32-byte GET on tag 1.
 // Tag-status channels and all PUTs remain explicitly unsupported.
 struct OwnedMappedDmaGetProfile {};
+// One verified GET tag1, mask2 and ALL update followed by one status read.
+struct OwnedMappedDmaTagProfile {};
+// Separate two-epoch synchronous tag1 GET32 then GET16 reference.
+struct OwnedMappedDmaSecondGetProfile {};
+struct MfcOwnedMappedTagState {
+    std::uint32_t mask=0;
+    std::optional<std::uint32_t> status;
+    unsigned reads=0;
+    bool operator==(const MfcOwnedMappedTagState&) const = default;
+};
 struct MfcDmaSetupState {
     std::optional<std::uint32_t> lsa,eah,eal,size,tag;
     bool operator==(const MfcDmaSetupState&) const = default;
@@ -91,6 +101,9 @@ class MfcChannels {
     bool signal_only_=false;
     bool owned_mapped_dma_setup_=false;
     bool owned_mapped_dma_get_=false;
+    bool owned_mapped_dma_tag_=false;
+    bool owned_mapped_dma_second_get_=false;
+    unsigned owned_mapped_tag_reads_=0;
     std::uint32_t owned_mapped_get_completed_=0;
     unsigned signal_config_=0;
     std::array<std::optional<std::uint32_t>,2> signals_{};
@@ -131,6 +144,14 @@ public:
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaSetupProfile);
     MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaGetProfile);
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaGetProfile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaTagProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaTagProfile);
+    MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaSecondGetProfile);
+    MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaSecondGetProfile);
+    [[nodiscard]] std::optional<MfcOwnedMappedTagState> owned_mapped_tag_state() const noexcept {
+        if(!owned_mapped_dma_tag_)return std::nullopt;
+        return MfcOwnedMappedTagState{mask_,status_,owned_mapped_tag_reads_};
+    }
     [[nodiscard]] std::optional<std::uint32_t> owned_mapped_get_completed_tags() const noexcept {
         if(!owned_mapped_dma_get_)return std::nullopt;
         return owned_mapped_get_completed_;

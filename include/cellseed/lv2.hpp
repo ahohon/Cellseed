@@ -285,9 +285,22 @@ struct RsxInlineLiteralModel {
     static constexpr std::size_t max_transfers=32,max_program_slots=128;
     std::uint64_t committed_transfers=0,committed_words=0;
 };
+// Explicit no-draw metadata profile: local BE16 index descriptor and
+// bounded lookahead witness. Never executes BEGIN/END or marks a draw done.
+struct RsxIndexedMetadata {
+    static constexpr std::uint32_t max_indices=16384;
+    std::optional<std::uint32_t> clip_planes,index_offset,index_dma;
+    std::uint64_t cache_generation=0,packets=0,writes=0;
+    std::uint32_t candidate_count=0,candidate_min=0,candidate_max=0,candidate_ranges=0,attribute_mask=0;
+};
 struct RsxFragmentBinding {
     std::optional<std::uint32_t> address,local_offset,control;
     std::uint64_t packets=0,writes=0;
+    // Explicit 64-byte local metadata profile; not a shader execution result.
+    std::uint32_t program_bytes=0,required_temporaries=0,declared_temporaries=0;
+    std::uint32_t required_texcoords=0;
+    std::array<std::optional<std::uint32_t>,8> texcoord_controls{};
+    bool metadata_complete=false;
 };
 struct RsxSurfaceState {
     // color A/B/C/D and Z; raw DMA handles, pitches and offsets.
@@ -427,6 +440,8 @@ struct RsxStateReject {
     std::uint64_t staged_uploaded_vp_instructions=0,staged_uploaded_constant_vectors=0;
     std::uint32_t staged_inline_literal_transfers=0,staged_inline_literal_words=0;
     std::array<RsxInlineLiteralWrite,RsxInlineLiteralModel::max_transfers> staged_inline_literals{};
+    std::optional<RsxFragmentBinding> staged_fragment_metadata{};
+    std::optional<RsxIndexedMetadata> staged_indexed_metadata{};
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -654,6 +669,8 @@ private:
     bool spu_thread_mapped_output_reference_enabled_=false;
     bool spu_owned_mapped_dma_setup_reference_enabled_=false;
     bool spu_owned_mapped_dma_get_reference_enabled_=false;
+    bool spu_owned_mapped_dma_tag_reference_enabled_=false;
+    bool spu_owned_mapped_dma_second_get_reference_enabled_=false;
     std::array<std::optional<Lv2DormantSpuThreadReference>,6> spu_thread_references_{};
     [[nodiscard]] Stop initialize_spu_thread(Ppu&,Memory&) noexcept;
     void close_spu_thread_references() noexcept;
@@ -715,6 +732,8 @@ private:
     std::optional<RsxVertexArrays> rsx_vertex_arrays_;
     std::optional<RsxFragmentBinding> rsx_fragment_binding_;
     std::optional<RsxInlineLiteralModel> rsx_inline_literal_model_;
+    bool rsx_fragment_bind64_metadata_enabled_=false;
+    std::optional<RsxIndexedMetadata> rsx_indexed_metadata_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
     std::optional<RsxClearState> rsx_clear_state_;
@@ -951,6 +970,14 @@ public:
     [[nodiscard]] bool enable_spu_owned_mapped_dma_get_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_setup_reference_enabled_ || spu_owned_mapped_dma_get_reference_enabled_)return false;
         spu_owned_mapped_dma_get_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_owned_mapped_dma_tag_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_get_reference_enabled_ || spu_owned_mapped_dma_tag_reference_enabled_)return false;
+        spu_owned_mapped_dma_tag_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_owned_mapped_dma_second_get_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_owned_mapped_dma_tag_reference_enabled_ || spu_owned_mapped_dma_second_get_reference_enabled_)return false;
+        spu_owned_mapped_dma_second_get_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_group_decrementer_sync_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_wait_reference_enabled_ || spu_group_decrementer_sync_reference_enabled_)return false;
@@ -1629,6 +1656,19 @@ public:
            rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
         rsx_inline_literal_model_.emplace();return true;
     }
+    // Explicit no-draw local FP binding metadata: full-precision,
+    // bounded validated program, exact active texture coordinate controls.
+    // Requires independent literal-only model; legacy 256-byte path intact.
+    bool enable_rsx_fragment_bind64_metadata() noexcept {
+        if(main_cpu_ || !rsx_fragment_binding_ || !rsx_inline_literal_model_ || rsx_fragment_bind64_metadata_enabled_ ||
+           rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_fragment_bind64_metadata_enabled_=true;return true;
+    }
+    bool enable_rsx_indexed_metadata() noexcept {
+        if(main_cpu_ || !rsx_fragment_bind64_metadata_enabled_ || !rsx_vertex_arrays_ || !rsx_shader_parameters_ ||
+           rsx_indexed_metadata_ || rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_)return false;
+        rsx_indexed_metadata_.emplace();return true;
+    }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;
         rsx_xrgb_backend_label_model_.emplace(RsxXrgbBackendLabelModel{owned_index,{}});return true;
@@ -1778,6 +1818,7 @@ public:
     [[nodiscard]] const auto& rsx_xrgb_backend_label_model() const noexcept {return rsx_xrgb_backend_label_model_;}
     [[nodiscard]] const auto& rsx_idle_barrier_model() const noexcept {return rsx_idle_barrier_model_;}
     [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
+    [[nodiscard]] const auto& rsx_indexed_metadata() const noexcept {return rsx_indexed_metadata_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}

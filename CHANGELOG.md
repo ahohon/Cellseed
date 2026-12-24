@@ -4,6 +4,9 @@
 
 ### Same-version actual MFC setup and transactional RSX literal updates
 
+- Explicit bounded MFC completed tag1 ALL status/read and second GET16: authentic six-member original spuparallel PPU68,323/198, member zero SPU218, seven genuine copies, LS result 2/4/6/8, source unchanged, next actual PUT refusal.
+- Explicit RSX local64 FP program/coordinate/control and local U16 indexed metadata. Original staged 6144 indices then true BEGIN_END refusal at 0x16b4, entire transaction rollback; no render.
+- Optional pure ordered mathematical indexed draw and owned snapshot adapter source, 116,954 depth passes per explicit profile, exact full pitched attachments, 7,312 independent ordered FP checks combined; no live parser or default dependency.
 - Separate owned GET32 reference: explicit command0x40/tag1, validated first mapped range and private LS, no access outside the owned spans; synchronous actual copy before internal completion. Original six real GETs (1,573,056 full LS/source bytes compared), PPU47,642/142, slot0 SPU167 next actual WRCH22 mask2. Direct41/255 with39,846,016 bytes and independent 54 poison replay with14,157,504 bytes compared. Prior setup-only refusal and sputhread exit0 gate-off unchanged. Guest tag status, PUT, timing and full DMA are not admitted.
 
 - Optional independent source-only ideal raster reference (C++20/GMP): 4,096 original mesh triangles, 651,352 bounded candidates, 93,455 ideal depth winners, 29 instructions each, all 7,372,800 depth/owner bytes and 841,095 input words independently compared; 5,704 full FP independent sample checks, all 921,600 masks and RGB bytes independently checked, explicit separate/fused model disagreement at 3 RGB pixels. No font, raster hardware calibration, actual queue acceptance, live rendering or game. Optional target regenerates pinned witness data privately.
