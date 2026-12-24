@@ -996,7 +996,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // SetSurface encodes floor(log2) dimensions; actual clip dimensions
         // define the surface extent, not the rounded format exponent.
         if(!width || !height || width>4095 || height>4095 || (*state.clip_h&0xffffu) || (*state.clip_v&0xffffu) ||
-           (format&0xffffu)!=(rsx_xrgb_clear_probe_?0x0145u:0x0148u) || ((format>>16)&0xffu)!=static_cast<unsigned>(std::bit_width(width)-1) ||
+           (format&0xffffu)!=((rsx_xrgb_clear_probe_||state.metadata_only_xrgb)?0x0145u:0x0148u) || ((format>>16)&0xffu)!=static_cast<unsigned>(std::bit_width(width)-1) ||
            (format>>24)!=static_cast<unsigned>(std::bit_width(height)-1) || *state.target!=1 || *state.window_offset ||
            *state.shader_window!=(0x1000u|height))return false;
         const auto local=m.rsx_local_size();
@@ -1010,12 +1010,19 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // rsxtimestamp alias to active A; the old offset0 profile is intact.
         const auto inactive_offset=rsx_xrgb_clear_probe_?(xrgb_second?
             rsx_xrgb_headless_readback_->captured->selected.descriptor.offset:*state.offset[0]):0u;
-        for(unsigned i=1;i<4;++i)
-            if(*state.pitch[i]!=64 || *state.offset[i]!=inactive_offset || !backed(i,4))return false;
+        for(unsigned i=1;i<4;++i){
+            // Single target A: the inactive slots have validated aligned
+            // metadata only. Never read or write their backing.
+            if(!backed(i,4) || (!state.metadata_only_xrgb &&
+               (*state.pitch[i]!=64 || *state.offset[i]!=inactive_offset)))return false;
+        }
         if(*state.pitch[0]<width*4 || *state.pitch[4]<width*4)return false;
         const auto color_span=static_cast<std::uint64_t>(*state.pitch[0])*(height-1)+width*4;
         const auto depth_span=static_cast<std::uint64_t>(*state.pitch[4])*(height-1)+width*4;
         if(!backed(0,color_span) || !backed(4,depth_span))return false;
+        if(state.metadata_only_xrgb &&
+           (m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+*state.offset[0],color_span,true)!=color_span ||
+            m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+*state.offset[4],depth_span,true)!=depth_span))return false;
         const auto color=*state.offset[0],depth=*state.offset[4];
         if(color<depth+depth_span && depth<color+color_span)return false;
         state.width=width;state.height=height;
@@ -1035,7 +1042,12 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             case 0x210:field=&state.offset[0];break;case 0x218:field=&state.offset[1];break;
             case 0x288:field=&state.offset[2];break;case 0x28c:field=&state.offset[3];break;
             case 0x214:field=&state.offset[4];break;
-            case 0x208:if((value&0xffffu)!=(rsx_xrgb_clear_probe_?0x145u:0x148u))return false;state.format=value;return true;
+            case 0x208:{
+                const bool metadata=rsx_xrgb_descriptor_metadata_enabled_ && !rsx_xrgb_clear_probe_ &&
+                                    (value&0xffffu)==0x145u;
+                if(!metadata && (value&0xffffu)!=(rsx_xrgb_clear_probe_?0x145u:0x148u))return false;
+                state.format=value;state.metadata_only_xrgb=metadata;return true;
+            }
             case 0x220:if(value!=1)return false;state.target=value;return true;
             case 0x200:case 0x204:
                 if((value&0xffffu) || !(value>>16) || (value>>16)>4095)return false;
@@ -1065,6 +1077,10 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(!word)return reject(0,0,0);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
             return reject(*word,*word&0xffffu,0);
+        if(surface && surface->metadata_only_xrgb &&
+           ((*word&0xffffu)==0x1d94u || (*word&0xffffu)==0x1808u ||
+            (*word&0xffffu)==0x1814u || (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
+            return reject(*word,*word&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0);
         // A backend label is only a staged synchronous effect in this
         // explicit no-draw model, after the two report events and actual
         // RGB+Z/S clear. Require the complete canonical offset/release pair
@@ -1623,6 +1639,14 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             staged->shade_model=*v;
             ++state_packets;++state_writes;next_get+=8;continue;
         }
+        // NV4097 FRONT_FACE is a single explicit register. No culling or
+        // face classification is executed by this metadata-only gate.
+        if(rsx_front_face_metadata_enabled_ && method==0x1834){
+            const auto v=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !v || (*v!=0x900u && *v!=0x901u))return reject(*word,method,v.value_or(0));
+            staged->front_face=*v;
+            ++state_packets;++state_writes;next_get+=8;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -1640,6 +1664,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
     if(point_phase==PointPhase::closed){
         if(staged && staged->shade_model)return reject(0,0x368,*staged->shade_model);
+        if(staged && staged->front_face)return reject(0,0x1834,*staged->front_face);
+        if(surface && surface->metadata_only_xrgb)return reject(0,0x208,*surface->format);
         if(second_frame){
             constexpr std::array<std::uint32_t,14> begins{0x1784,0x17c4,0x17fc,0x1834,0x1864,0x188c,0x18b4,0x18dc,0x1904,0x1934,0x196c,0x19a4,0x19d4,0x1a90};
             constexpr std::array<std::uint32_t,14> ends{0x179c,0x17dc,0x1814,0x184c,0x187c,0x18a4,0x18cc,0x18f4,0x191c,0x194c,0x1984,0x19bc,0x19ec,0x1aa8};
@@ -3171,8 +3197,9 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
             auto active=std::make_unique<Spu>(*t->context);
             active->gpr.fill({});active->gpr[1]={0x3fff0u,0,0,0};active->pc=t->entry;
             std::unique_ptr<MfcChannels> signal_channels;
-            if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config});
-            staged[i].emplace(Lv2RunningSpuReference{std::move(active),0,{},std::move(signal_channels),{},0,0});
+            if(spu_user_event_mailbox_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalUserEventMailboxProfile{t->signal_config});
+            else if(spu_signal_wait_reference_enabled_)signal_channels=std::make_unique<MfcChannels>(m,*active,SignalNotificationProfile{t->signal_config});
+            staged[i].emplace(Lv2RunningSpuReference{std::move(active),0,{},std::move(signal_channels),{},0,0,{},0,{}});
         }
     } catch(const std::bad_alloc&) {return Stop::model_limit;}
     // All allocations and state checks before committing the transition.
@@ -3180,6 +3207,57 @@ Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
     running_spu_references_=std::move(staged);
     for(auto& t:spu_thread_references_)if(t)t->context.reset();
     next_running_spu_=0;spu_group_reference_->started=true;p.gpr[3]=0;return Stop::running;
+}
+bool Lv2Process::route_spu_user_event(std::size_t index,Lv2RunningSpuReference& active) noexcept {
+    // The guest already retired its actual WRCH30. Admit exactly the secure
+    // user-event two-word protocol from the live thread's owned mailboxes.
+    if(!spu_user_event_mailbox_reference_enabled_ || !active.signal_channels || index>=spu_thread_references_.size() ||
+       !spu_thread_references_[index] || !spu_group_reference_ || !valid_spu_user_event_connections())return false;
+    const auto& thread=*spu_thread_references_[index];auto& channels=*active.signal_channels;
+    if(thread.group_id!=spu_group_reference_->id || channels.inbound_capacity()!=4u || channels.outbound_capacity()!=1u ||
+       channels.interrupt_outbound_capacity()!=1u || channels.inbound_count()!=0u || channels.outbound_count()!=1u ||
+       channels.interrupt_outbound_count()!=1u || channels.fault())return false;
+    const auto data=channels.host_peek_outbound(),interrupt=channels.host_peek_interrupt_outbound();
+    const auto irq=channels.host_class2_mailbox_state();
+    if(!data||!interrupt||!irq||!irq->status||irq->mask||irq->request_issued||irq->request_count)return false;
+    const auto port=*interrupt>>24;
+    if(port>=thread.user_event_connections.size())return false; // secure user send only, not throw/system commands
+    const auto queue_id=thread.user_event_connections[port];if(!queue_id)return false;
+    for(auto& q:owned_event_queues_)if(q&&q->id==queue_id){
+        if(q->type!=1 || !q->ports || q->waiters || q->storage.size()!=q->capacity || q->pending>=q->capacity)return false;
+        // Preflight entire bounded record + receiver capacity before mutation.
+        // Fixed storage, serialized queue/mailbox owner; ACK0 is the result
+        // of a successful real queue enqueue, not an invented producer.
+        q->storage[q->pending++]={0xffffffff53505501ull,thread.id,(std::uint64_t{port}<<32)|(*interrupt&0xffffffu),*data};
+        const auto drained_data=channels.host_read_outbound();
+        const auto drained_interrupt=channels.host_read_interrupt_outbound();
+        const auto cleared=channels.host_write_class2_mailbox_status(true);
+        const auto ack=channels.host_write_inbound(0);
+        // Validated one-word queues/empty inbound make these operations infallible
+        // in this serialized model. No host IRQ mask or delivery is involved.
+        if(drained_data!=data||drained_interrupt!=interrupt||!cleared||ack!=InboundWriteStatus::accepted)return false;
+        ++active.user_events_admitted;return true;
+    }
+    return false;
+}
+bool Lv2Process::finish_spu_thread(std::size_t index,Lv2RunningSpuReference& active,const Result& stopped) noexcept {
+    // Only the actual SDK thread-exit STOP (0x102) with a genuine queued
+    // outbound status word is an admitted exit. STOP alone is not success.
+    if(!spu_thread_exit_reference_enabled_ || stopped.reason!=Stop::signal || stopped.detail!=0x102 ||
+       !spu_group_reference_ || !spu_group_reference_->started || spu_group_reference_->completed ||
+       index>=spu_thread_references_.size() || !spu_thread_references_[index] || !active.context || !active.signal_channels ||
+       active.thread_exit_status || active.stop || active.signal_wait || active.mailbox_wait ||
+       spu_thread_references_[index]->group_id!=spu_group_reference_->id || !valid_spu_user_event_connections() ||
+       active.signal_channels->outbound_count()!=1u || active.signal_channels->interrupt_outbound_count()!=0u ||
+       active.signal_channels->inbound_count()!=0u || active.signal_channels->fault() ||
+       spu_group_reference_->exited_threads>=spu_group_reference_->count)return false;
+    const auto status=active.signal_channels->host_peek_outbound();if(!status)return false;
+    // All ownership and pending-state checks before consuming the actual word.
+    // No join, group destruction, queue removal or fabricated PPU wake here.
+    const auto consumed=active.signal_channels->host_read_outbound();if(consumed!=status)return false;
+    active.thread_exit_status=status;active.stop=stopped;++spu_group_reference_->exited_threads;
+    if(spu_group_reference_->exited_threads==spu_group_reference_->count)spu_group_reference_->completed=true;
+    return true;
 }
 bool Lv2Process::service_spu_group_execution() noexcept {
     if(!spu_group_reference_ || !spu_group_reference_->started)return true;
@@ -3192,11 +3270,24 @@ bool Lv2Process::service_spu_group_execution() noexcept {
         const auto i=(next_running_spu_+n)%running_spu_references_.size();
         auto& current=running_spu_references_[i];if(!current)continue;
         found=true;
-        if(!current->context||current->stop)return false;
+        if(!current->context)return false;
+        if(current->thread_exit_status){
+            if(!current->stop || current->stop->reason!=Stop::signal || current->stop->detail!=0x102)return false;
+            continue; // real completed member, never run it again
+        }
+        if(current->stop)return false;
         if(current->signal_wait){
             const auto ch=current->signal_wait->detail;
             if(!current->signal_channels || (ch!=3&&ch!=4))return false;
             if(current->signal_channels->signal_count(ch-3)!=1u)continue;
+        }
+        if(current->mailbox_wait){
+            if(!spu_user_event_mailbox_reference_enabled_||!current->signal_channels)return false;
+            const auto ch=current->mailbox_wait->detail;
+            if(ch==29){if(current->signal_channels->inbound_count()==0u)continue;}
+            else if(ch==28){if(current->signal_channels->outbound_count()==current->signal_channels->outbound_capacity())continue;}
+            else if(ch==30){if(current->signal_channels->interrupt_outbound_count()==current->signal_channels->interrupt_outbound_capacity())continue;}
+            else return false;
         }
         const auto pc=current->context->pc;
         std::uint32_t opcode=0;const bool fetched=current->context->local.fetch32(pc,opcode);
@@ -3206,11 +3297,26 @@ bool Lv2Process::service_spu_group_execution() noexcept {
         if(result.reason==Stop::channel_wait && !result.retired && current->signal_channels && (result.detail==3||result.detail==4)){
             current->signal_wait=result;return true;
         }
+        if(result.reason==Stop::channel_wait&&!result.retired&&spu_user_event_mailbox_reference_enabled_&&current->signal_channels&&
+           (result.detail==28||result.detail==29||result.detail==30)){
+            current->mailbox_wait=result;return true;
+        }
         if(result.reason==Stop::running || (current->signal_channels&&result.reason==Stop::budget&&result.retired==1)){
             if(current->signal_channels&&fetched&&(opcode>>21)==0x00d && (((opcode>>7)&127u)==3||((opcode>>7)&127u)==4))++current->signal_reads;
-            current->signal_wait.reset();return true;
+            current->signal_wait.reset();current->mailbox_wait.reset();
+            if(spu_user_event_mailbox_reference_enabled_&&current->signal_channels&&fetched&&(opcode>>21)==0x10d&&((opcode>>7)&127u)==30){
+                // The actual guest word is present but no event or ACK may be
+                // fabricated on an invalid/unowned/full route. Preserve both
+                // mailbox words and stop explicitly for those out-of-model cases.
+                if(!route_spu_user_event(i,*current)){
+                    current->stop=Result{Stop::model_limit,current->retired,pc,opcode,30};return false;
+                }
+            }
+            return true;
         }
-        result.retired=current->retired;current->stop=result;return false;
+        result.retired=current->retired;
+        if(result.reason==Stop::signal&&result.detail==0x102&&finish_spu_thread(i,*current,result))return true;
+        current->stop=result;return false;
     }
     // All owned SPUs may be blocked on real empty SNRs. PPU still runnable.
     return found;
@@ -3260,6 +3366,23 @@ Stop Lv2Process::create_owned_event_queue(Ppu& p,Memory& m) noexcept {
     const auto id=staged.id;
     owned_event_queues_[*free].emplace(std::move(staged));++owned_event_queue_next_id_;
     m.write(out,4,id);p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::receive_owned_event(Ppu& p,Memory& m) noexcept {
+    const auto id=p.gpr[3],dummy=p.gpr[4],sp=p.gpr[1];
+    // Immediate owned PPU FIFO receive only. The raw reference returns
+    // event words in r4-r7; the guest SDK wrapper itself copies them.
+    // Empty queues are an explicit model boundary, not a fabricated wait.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       (dummy&7) || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 || dummy<sp+0x30 ||
+       dummy>Memory::stack_end-32 || m.data_prefix(dummy,32,true)!=32)return Stop::model_limit;
+    for(auto& q:owned_event_queues_)if(q&&q->id==id){
+        if(q->type!=1 || !q->pending || q->pending>q->capacity || q->storage.size()!=q->capacity || q->waiters)return Stop::model_limit;
+        const auto event=q->storage[0];
+        std::move(q->storage.begin()+1,q->storage.begin()+q->pending,q->storage.begin());
+        --q->pending;q->storage[q->pending]={};
+        p.gpr[3]=0;for(unsigned i=0;i<4;++i)p.gpr[4+i]=event[i];return Stop::running;
+    }
+    return Stop::model_limit;
 }
 Stop Lv2Process::destroy_owned_event_queue(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || p.gpr[4])return Stop::model_limit;
@@ -4818,6 +4941,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         case 129: { // sys_event_queue_destroy
             if(!owned_event_queue_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
             const auto outcome=number==128?create_owned_event_queue(ppu,memory):destroy_owned_event_queue(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
+        case 130: { // sys_event_queue_receive, immediate owned FIFO only
+            if(!owned_event_receive_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=receive_owned_event(ppu,memory);
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

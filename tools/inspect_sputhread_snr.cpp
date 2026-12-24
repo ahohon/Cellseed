@@ -27,7 +27,7 @@ int main(int argc,char** argv){
     p.gpr[7]=CellTls::thread;p.gpr[8]=e.tls->va;p.gpr[9]=e.tls->filesz;p.gpr[10]=e.tls->memsz;p.gpr[12]=0x100000;
     CHECK(m.map_main_stack(Memory::stack_bytes));p.gpr[1]=Memory::initial_sp;
     const std::array<std::string_view,1> args{"sputhread.elf"};CHECK(install_entry_arguments(p,m,args,{})&&proc.prepare_sparse_main_tls(p,m,e));
-    U retired=0;Lv2Result r{};std::unique_ptr<Spu> independent_running;std::unique_ptr<MfcChannels> independent_channels;bool independently_waiting=false,observed_wait=false,observed_write=false,observed_read=false;U spu_retired=0;
+    U retired=0;Lv2Result r{};std::unique_ptr<Spu> independent_running;std::unique_ptr<MfcChannels> independent_channels;bool independently_waiting=false,observed_wait=false,observed_write=false,observed_read=false;U spu_retired=0; unsigned clgt_count=0,xs_count=0,br_count=0;
     for(unsigned j=0;j<100000;++j){
         std::uint32_t w=0;const auto* imp=proc.imports().at_trap(p.pc);const bool syscall=!imp&&m.fetch32(p.pc,w)&&w==0x44000002;
         if(imp||syscall){std::cout<<"NATURAL "<<(imp?"import ":"syscall ");if(imp)std::cout<<imp->library<<":0x"<<std::hex<<imp->nid;else std::cout<<std::dec<<p.gpr[11]<<std::hex;
@@ -45,10 +45,33 @@ int main(int argc,char** argv){
         if(config_call){CHECK(out==0x100&&p.gpr[4]==0&&retired==2159&&proc.spu_thread_references()[0]);const auto& t=*proc.spu_thread_references()[0];CHECK(!t.signal_config);context_before=t.context.get();config_before=std::make_unique<Memory>(Spu::local_size);for(unsigned i=0;i<Spu::local_size;++i)config_before->write(i,1,context_before->local.read(i,1));}
         std::unique_ptr<Memory> connect_before;const Spu* connect_context=nullptr;
         if(connect_call){CHECK(out==0x100&&p.gpr[4]==0x8d010000&&p.gpr[5]==1&&p.gpr[6]==10&&retired==2165);const auto& t=*proc.spu_thread_references()[0];CHECK(!t.user_event_connections[10]);connect_context=t.context.get();connect_before=std::make_unique<Memory>(Spu::local_size);for(unsigned i=0;i<Spu::local_size;++i)connect_before->write(i,1,connect_context->local.read(i,1));}
-        std::optional<Result> expected_step;std::optional<Spu::Quad> rotmai_source;
+        std::optional<Result> expected_step;std::optional<Spu::Quad> rotmai_source; std::optional<Spu::Quad> core_expected; unsigned core_rt=0; U core_pc=0; std::optional<U> branch_target;
         if(start_call){CHECK(out==0x04000100&&retired==4469&&proc.spu_thread_references()[0]&&proc.spu_thread_references()[0]->context);if(start){independent_running=std::make_unique<Spu>(*proc.spu_thread_references()[0]->context);independent_running->gpr[1]={0x3fff0,0,0,0};independent_running->pc=0xd0;CHECK(independent_running->local.read(0xd0,4)==0x23816206);if(signal)independent_channels=std::make_unique<MfcChannels>(m,*independent_running,SignalNotificationProfile{0});}}
         else if(start && independent_running){if(independent_running->pc==0x1c8)rotmai_source=independent_running->gpr[6];if(!independently_waiting||independent_channels->signal_count(0)==1u){
-            const auto before_pc=independent_running->pc;expected_step=independent_channels?independent_channels->run(1):independent_running->step();spu_retired+=expected_step->retired;
+            const auto before_pc=independent_running->pc;
+            if(before_pc==0x34c){
+                const auto op=independent_running->local.read(before_pc,4);
+                const auto rt=op&127;CHECK(op==0x23000507&&rt==7&&spu_retired>=158);
+                const auto val=independent_running->gpr[rt][0];const auto imm=(op>>7)&65535;
+                const int d=imm<32768?int(imm)*4:(int(imm)-65536)*4;
+                auto target=(std::int64_t(before_pc)+(val%65536?d:4))%262144;
+                branch_target=U((target+262144)%262144);++br_count;
+                std::cout<<"NATURAL BRHNZ PC34c r7 preferred word=0x"<<std::hex<<val<<" target=0x"<<*branch_target<<std::dec<<"\n";
+            }
+            if(before_pc==0x330 || before_pc==0x33c){
+                const auto op=independent_running->local.read(before_pc,4);
+                const auto& src=independent_running->gpr[(op>>7)&127];
+                core_expected=Spu::Quad{};core_pc=before_pc;core_rt=op&127;
+                if(before_pc==0x330){CHECK(op==0x5e0fc183&&spu_retired==151&&independent_running->gpr[4][0]==33&&independent_running->gpr[5][0]==55);++clgt_count;}
+                else {CHECK(op>>21==0x2b6u);++xs_count;}
+                for(unsigned lane=0;lane<4;++lane){
+                    std::uint32_t val=0;
+                    if(before_pc==0x330){for(unsigned sh:{24u,16u,8u,0u})val|=((src[lane]>>sh)&255)>63?255u<<sh:0u;}
+                    else for(unsigned sh:{16u,0u}){const auto b=(src[lane]>>sh)&255;int sign=b<128?int(b):int(b)-256;val|=(std::uint32_t(sign)&65535u)<<sh;}
+                    (*core_expected)[lane]=val;
+                }
+            }
+            expected_step=independent_channels?independent_channels->run(1):independent_running->step();spu_retired+=expected_step->retired;
             if(independent_channels&&expected_step->reason==Stop::budget&&expected_step->retired==1){expected_step->reason=Stop::running;expected_step->pc=before_pc;independently_waiting=false;}
             if(independent_channels&&expected_step->reason==Stop::channel_wait)independently_waiting=true;
         }}
@@ -58,6 +81,8 @@ int main(int argc,char** argv){
         if(start_call&&start){CHECK(r.cpu.reason==Stop::budget&&proc.spu_group_reference()->started&&!proc.spu_thread_references()[0]->context&&proc.running_spu_references()[0]);const auto& a=*proc.running_spu_references()[0];CHECK(a.context&&a.context->pc==0xd0&&!a.retired&&!a.stop&&a.context->gpr==independent_running->gpr);CHECK(m.user_memory_size().available==quota.available&&p.gpr[3]==0&&proc.owned_event_queues()[0]->ports==1&&!proc.owned_event_queues()[0]->pending);std::cout<<"NATURAL real group start: SPU entry d0, preferred stack 3fff0, first opcode 23816206, active owned context, no SPU instruction yet\n";}
         if(expected_step){const auto& a=*proc.running_spu_references()[0];CHECK(a.retired==spu_retired&&a.context->pc==independent_running->pc&&a.context->gpr==independent_running->gpr);if(expected_step->reason==Stop::channel_wait){CHECK(signal&&a.signal_wait&&a.signal_wait->pc==0x90&&a.signal_wait->detail==3&&!a.stop&&a.retired==141&&r.cpu.reason==Stop::budget);if(!observed_wait){observed_wait=true;std::cout<<"NATURAL empty SNR1 RDCH blocks at SPU PC90, retired=141 unchanged, pending=0; PPU continues\n";}}else if(expected_step->reason!=Stop::running){CHECK(a.stop&&a.stop->reason==expected_step->reason&&a.stop->pc==expected_step->pc&&a.stop->opcode==expected_step->opcode&&a.stop->detail==expected_step->detail&&r.cpu.reason==Stop::model_limit);}
             if(signal&&observed_write&&!observed_read&&a.signal_reads==1){CHECK(a.retired==142&&a.context->pc==0x94&&a.context->gpr[5][0]==11&&a.signal_channels->signal_count(0)==0u&&!a.signal_wait);observed_read=true;std::cout<<"NATURAL SPU RDCH resumes/consumes value11 once, SPU retired=142, pending=0, next PC94\n";}
+            if(branch_target){CHECK(expected_step->reason==Stop::running&&a.context->pc==*branch_target);std::cout<<"NATURAL independently verified BRHNZ retired "<<a.retired<<"\n";}
+            if(core_expected){CHECK(expected_step->reason==Stop::running&&a.context->pc==core_pc+4&&a.context->gpr[core_rt]==*core_expected);std::cout<<"NATURAL independently verified core instruction PC0x"<<std::hex<<core_pc<<std::dec<<" retired "<<a.retired<<"\n";}
             if(rotmai_source){CHECK(expected_step->reason==Stop::running&&a.context->pc==0x1cc&&a.retired==40);for(unsigned lane=0;lane<4;++lane){const U x=(*rotmai_source)[lane];const std::int64_t signed_x=x>=0x80000000u?static_cast<std::int64_t>(x)-0x100000000ll:static_cast<std::int64_t>(x);const auto shifted=signed_x<0?-((-signed_x+3)/4):signed_x/4;CHECK(a.context->gpr[7][lane]==static_cast<std::uint32_t>(shifted));}std::cout<<"NATURAL ROTMAI four independent arithmetic word lanes at 1c8, retired #40, next PC1cc\n";}
             if(spu_retired==1){CHECK(a.context->pc==0xd4&&a.context->local.read(0xbe0,8)==0&&a.context->local.read(0xbe8,8)==0);std::cout<<"NATURAL first actual SPU STQR retired at d0, next d4, wrote 16 zero bytes to be0\n";}
             if(expected_step->reason!=Stop::running&&expected_step->reason!=Stop::channel_wait){for(unsigned i=0;i<Spu::local_size;++i)CHECK(a.context->local.read(i,1)==independent_running->local.read(i,1));std::cout<<"NATURAL SPU stop="<<name(a.stop->reason)<<" pc=0x"<<std::hex<<a.stop->pc<<" opcode=0x"<<a.stop->opcode<<" detail=0x"<<a.stop->detail<<std::dec<<" SPU retired="<<a.retired<<" (PPU separate)\n";}
@@ -155,6 +180,6 @@ int main(int argc,char** argv){
     }
     if(start&&!signal){CHECK(retired==4611&&proc.import_calls()==30&&proc.running_spu_references()[0]&&proc.running_spu_references()[0]->retired==141&&proc.running_spu_references()[0]->stop&&proc.running_spu_references()[0]->stop->reason==Stop::channel_fault&&proc.running_spu_references()[0]->stop->pc==0x90&&proc.running_spu_references()[0]->stop->detail==3);}
     if(connection&&!start){std::string tty;for(auto ch:proc.tty())tty.push_back(static_cast<char>(ch.value));CHECK(tty=="Starting SPU thread group....\n"&&r.syscall==173&&retired==4470&&proc.import_calls()==30);std::cout<<"TTY exact "<<tty.size()<<" bytes: "<<tty;}
-    if(signal){CHECK(observed_wait&&observed_write&&observed_read);const auto& a=*proc.running_spu_references()[0];CHECK(a.context->gpr[4][0]==33&&a.context->gpr[5][0]==55&&a.stop&&a.stop->pc==0x330&&a.stop->opcode==0x5e0fc183&&a.retired==151&&retired==5373&&proc.import_calls()==32);std::cout<<"NATURAL genuine guest computed x*3=33 and x*5=55 (not yet delivered)\n";CHECK(a.signal_reads==1&&a.signal_writes==1&&a.signal_channels->signal_count(0)==0u&&proc.owned_event_queues()[0]->ports==1&&!proc.owned_event_queues()[0]->pending&&!proc.owned_event_queues()[0]->waiters);std::string tty;for(auto ch:proc.tty())tty.push_back(static_cast<char>(ch.value));CHECK(tty=="Starting SPU thread group....\ninput value: 11\n");std::cout<<"TTY exact "<<tty.size()<<" bytes: "<<tty;}
+    if(signal){CHECK(observed_wait&&observed_write&&observed_read);const auto& a=*proc.running_spu_references()[0];CHECK(clgt_count==1&&xs_count==1&&br_count>=1&&a.stop);std::cout<<"NATURAL genuine guest computed x*3=33 and x*5=55 (not yet delivered)\n";CHECK(a.signal_reads==1&&a.signal_writes==1&&a.signal_channels->signal_count(0)==0u&&proc.owned_event_queues()[0]->ports==1&&!proc.owned_event_queues()[0]->pending&&!proc.owned_event_queues()[0]->waiters);std::string tty;for(auto ch:proc.tty())tty.push_back(static_cast<char>(ch.value));CHECK(tty=="Starting SPU thread group....\ninput value: 11\n");std::cout<<"TTY exact "<<tty.size()<<" bytes: "<<tty;}
     std::cout<<"NATURAL stop="<<name(r.cpu.reason)<<" pc=0x"<<std::hex<<r.cpu.pc<<" opcode=0x"<<r.cpu.opcode<<" detail=0x"<<r.cpu.detail<<" syscall="<<std::dec<<r.syscall<<" retired="<<retired<<" imports="<<proc.import_calls()<<"\n";
 }

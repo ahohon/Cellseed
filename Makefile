@@ -2889,3 +2889,69 @@ test-public-psl1ght-rsxtest-shade-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrie
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
 	$(BUILD)/rsxtest_shade_metadata "$(RSXTEST_ELF)"
 	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --shade-metadata
+
+$(BUILD)/rsxtest_front_face_metadata: tests/optional/rsxtest_front_face_metadata.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/spu_clgtbi_xsbh_tests: tests/spu_clgtbi_xsbh_tests.cpp $(BUILD)/memory.o $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-spu-clgtbi-xsbh
+test-spu-clgtbi-xsbh: $(BUILD)/spu_clgtbi_xsbh_tests
+	$(BUILD)/spu_clgtbi_xsbh_tests
+test: test-spu-clgtbi-xsbh
+
+$(BUILD)/spu_brhnz_tests: tests/spu_brhnz_tests.cpp $(BUILD)/memory.o $(BUILD)/spu.o $(BUILD)/spu_elf.o $(BUILD)/mfc.o $(BUILD)/dma.o | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-spu-brhnz
+test-spu-brhnz: $(BUILD)/spu_brhnz_tests
+	$(BUILD)/spu_brhnz_tests
+test: test-spu-brhnz
+
+$(BUILD)/inspect_sputhread_mailbox: tools/inspect_sputhread_mailbox.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_mailbox_owned_tests: tests/optional/spu_mailbox_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-user-event-mailbox
+test-public-psl1ght-spu-user-event-mailbox: $(BUILD)/inspect_sputhread_mailbox $(BUILD)/spu_mailbox_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_mailbox_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_mailbox "$(SPUTHREAD_ELF)" --spu-limits-fstat signal
+	$(BUILD)/inspect_sputhread_mailbox "$(SPUTHREAD_ELF)" --spu-limits-fstat mailbox
+
+$(BUILD)/inspect_sputhread_exit: tools/inspect_sputhread_exit.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_exit_owned_tests: tests/optional/spu_exit_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-thread-exit
+test-public-psl1ght-spu-thread-exit: $(BUILD)/inspect_sputhread_exit $(BUILD)/spu_exit_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_exit_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_exit "$(SPUTHREAD_ELF)" --spu-limits-fstat signal
+	$(BUILD)/inspect_sputhread_exit "$(SPUTHREAD_ELF)" --spu-limits-fstat mailbox
+	$(BUILD)/inspect_sputhread_exit "$(SPUTHREAD_ELF)" --spu-limits-fstat exit
+
+.PHONY: test-public-psl1ght-rsxtest-front-face-metadata
+test-public-psl1ght-rsxtest-front-face-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier $(BUILD)/rsxtest_front_face_metadata
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/rsxtest_front_face_metadata "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --front-face-metadata
+
+$(BUILD)/rsxtest_xrgb_descriptor_metadata: tests/optional/rsxtest_xrgb_descriptor_metadata.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_sputhread_receive: tools/inspect_sputhread_receive.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) -o $@
+$(BUILD)/spu_receive_owned_tests: tests/optional/spu_receive_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) -o $@
+.PHONY: test-public-psl1ght-spu-ppu-fifo-receive
+test-public-psl1ght-spu-ppu-fifo-receive: $(BUILD)/inspect_sputhread_receive $(BUILD)/spu_receive_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_receive_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_receive "$(SPUTHREAD_ELF)" --spu-limits-fstat exit
+	$(BUILD)/inspect_sputhread_receive "$(SPUTHREAD_ELF)" --spu-limits-fstat receive
+
+.PHONY: test-public-psl1ght-rsxtest-xrgb-descriptor-metadata
+test-public-psl1ght-rsxtest-xrgb-descriptor-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier $(BUILD)/rsxtest_xrgb_descriptor_metadata
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/rsxtest_xrgb_descriptor_metadata "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --xrgb-descriptor-metadata

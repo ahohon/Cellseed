@@ -43,8 +43,11 @@ int main(){
                 CHECK(s.gpr[d][i]==ref);
             }
         }
-    // Unsigned greater-than byte-immediate is not this word instruction.
-    s.pc=0;s.local.write(0,4,0x5e000000);const auto regs=s.gpr;auto r=s.step();
-    CHECK(r.reason==Stop::unsupported && !r.retired && s.pc==0 && s.gpr==regs);
+    // CLGTBI is now independently verified: unsigned bytes compare against I10 low8=0.
+    // The destination aliases the source; all four words and all other GPRs are checked.
+    s.gpr[0]={0x00010200u,0xff80007fu,0u,0x010000feu};
+    auto expected=s.gpr;expected[0]={0x00ffff00u,0xffff00ffu,0u,0xff0000ffu};
+    s.pc=0;s.local.write(0,4,0x5e000000);auto r=s.step();
+    CHECK(r.reason==Stop::running && r.retired==1 && s.pc==4 && s.gpr==expected);
     std::cout<<"SPU copy ISA: CLGT/CLGTI unsigned order and signed I10, bitwise OR/ORC, lane/alias boundaries passed\n";
 }

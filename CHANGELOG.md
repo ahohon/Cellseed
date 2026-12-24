@@ -2,6 +2,12 @@
 
 ## 0.61
 
+### Same-version actual SPU queued event and thread exit, staged RSX front face
+
+- Architectural CLGTBI/XSBH 163,584 independent vectors/654,337 checks, BRHNZ 200,466 vectors/801,865 checks. Prior signal-only observer now truly stops unsupported RCHCNT ch29 at SPU159 /PPU5381, mailbox gate disabled; historical earlier CLGTBI151 and BRHNZ158 stops are archived proofs, not current unsupported claims. CPU-only strict RDCH141 unchanged.
+- Explicit secure USER event mailbox route 12 cases/54,054 checks. Original guest WRCH28/WRCH30 actual user payload, real owned queue source `0xffffffff53505501`, thread `0x100`, data2 `0xa00000021`, data3 `55`. ACK0 only after real enqueue; original consumes ACK0. Separate opt-in STOP0x102 completion 12 cases/54,012 checks, actual outbox status0 and completed one thread of one; SPU174, real event remains queued. PPU6,296/34 imports, exactly76 stdout bytes, natural unsupported raw130. Further explicit owned immediate FIFO receive 19 cases/121,590 checks; original consumes genuine queued event via raw130, real PPU wrapper stores result fields, stdout exact97 bytes includes output values 33 and 55, then natural raw178 at 8,293 /38. Prior exit-only raw130 refusal remains; no group join/destruction invented.
+- Explicit front-face metadata gate: original same 815-word second FIFO (SHA af75b5285dd606a0b8ad0f8aa165af820c7e527ace11bff4c9b93eb654620693), now advances to unsupported `0x0208` at IO `0x10f8`, value `0x090a0145`. Independent direct69,242/9; original2,727 checks; full atomic rollback, no second publication, draw or frame. Separate bounded XRGB descriptor metadata direct186,973/16, actual924,339 checks: stages 20 packets/52 writes/11 surface packets, validates 7,372,864 actual backing+guard bytes unchanged, next refusal IO11f8 method1fd8 value1. No second commit, draw, clear or scene.
+
 ### Same-version actual second original RSX FIFO and first cooperative SPU signal
 
 - Reuse already-published LBZX in the original rsxtest observer (48 actual LBZX operations); real second CPU PUT PC `0x1afb8`, retirement 5,212,039 /153 imports, PUT `0x1cec` GET `0x1030`, 815 live FIFO words (BE3260 SHA-256 `af75b5285dd606a0b8ad0f8aa165af820c7e527ace11bff4c9b93eb654620693`), 1,024 label words unchanged. The prior explicit LBZX replay rejects method `0x368`; separate shade metadata gate admits only bounded flat/smooth state, then rejects `0x1834` value `0x901` at IO `0x10cc`, nine staged packets/25 writes all rollback. Direct 69,242 checks/9 cases and original 2,726 checks; no second commit or frame.

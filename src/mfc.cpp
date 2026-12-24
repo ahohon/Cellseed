@@ -14,6 +14,12 @@ MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalNotificationProfile profile)
     : ram_(ram),spu_(spu),signal_only_(true),signal_config_(profile.config) {
     if(signal_config_>3)throw std::invalid_argument("signal configuration must be 0..3");
 }
+MfcChannels::MfcChannels(Memory& ram,Spu& spu,SignalUserEventMailboxProfile profile)
+    : MfcChannels(ram,spu,SignalNotificationProfile{profile.config}) {
+    // CBEA mailbox capacities: inbound four words, each outgoing mailbox one.
+    // No class-2 IRQ mask/delivery and no generic MFC enabled by this profile.
+    inbound_capacity_=4;outbound_capacity_=1;interrupt_capacity_=1;
+}
 bool MfcChannels::host_write_signal(unsigned index,std::uint32_t value) noexcept {
     if(!signal_only_||index>=signals_.size())return false;
     auto& signal=signals_[index];

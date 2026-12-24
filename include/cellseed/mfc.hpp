@@ -24,6 +24,9 @@ struct InterruptMailboxProfile { unsigned capacity; };
 // Two incoming single-value signal notification registers (CBEA 9.6).
 // Signal-only profile refuses generic MFC/mailbox/event channels.
 struct SignalNotificationProfile { unsigned config; };
+// Signal plus secure-user-event handshake mailbox storage only; generic
+// MFC commands and unrelated event/IRQ routes remain disabled.
+struct SignalUserEventMailboxProfile { unsigned config; };
 struct Class2MailboxState {
     bool mask=false,status=false,request_issued=false;
     std::uint64_t request_count=0; // host-visible eligible request epochs, not delivered IRQs
@@ -82,6 +85,7 @@ class MfcChannels {
 public:
     MfcChannels(Memory& ram, Spu& spu) : ram_(ram), spu_(spu) {}
     MfcChannels(Memory& ram, Spu& spu, SignalNotificationProfile profile);
+    MfcChannels(Memory& ram, Spu& spu, SignalUserEventMailboxProfile profile);
     // Explicit producer only. Index zero/one selects channel 3/4.
     [[nodiscard]] bool host_write_signal(unsigned index,std::uint32_t value) noexcept;
     [[nodiscard]] std::optional<unsigned> signal_count(unsigned index) const noexcept {

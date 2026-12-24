@@ -234,7 +234,7 @@ struct FlipAppendState {
 // guessed initial defaults. Each optional word is absent until committed.
 struct RsxRasterState {
     std::optional<std::uint32_t> color_mask,mrt_mask,viewport_horizontal,viewport_vertical,clip_min,clip_max,
-        clear_color,depth_test,depth_func,shade_model;
+        clear_color,depth_test,depth_func,shade_model,front_face;
     std::array<std::optional<std::uint32_t>,8> viewport_transform{};
     std::uint64_t packets=0,writes=0;
 };
@@ -270,6 +270,8 @@ struct RsxSurfaceState {
     std::optional<std::uint32_t> format,target,clip_h,clip_v,window_offset,shader_window;
     std::uint32_t width=0,height=0,color_span=0,depth_span=0;
     bool complete=false;
+    // X RGB backing is never interpreted, cleared, drawn or presented.
+    bool metadata_only_xrgb=false;
     std::uint64_t packets=0,writes=0;
 };
 struct RsxClearState {
@@ -460,6 +462,8 @@ struct Lv2SpuGroupReference {
     std::uint32_t id,count,priority,name_size,context_bytes,initialized_threads=0;
     std::array<std::uint8_t,128> name{};
     bool started=false;
+    std::uint32_t exited_threads=0;
+    bool completed=false;
 };
 struct Lv2OwnedEventQueueReference {
     using Event=std::array<std::uint64_t,4>;
@@ -487,6 +491,9 @@ struct Lv2RunningSpuReference {
     std::unique_ptr<MfcChannels> signal_channels;
     std::optional<Result> signal_wait;
     std::uint64_t signal_writes=0,signal_reads=0;
+    std::optional<Result> mailbox_wait;
+    std::uint64_t user_events_admitted=0;
+    std::optional<std::uint32_t> thread_exit_status; // actual STOP0x102 outbound status
 };
 struct Lv2Result {
     Result cpu; // retired is per invocation, not the process lifetime
@@ -612,6 +619,12 @@ private:
     [[nodiscard]] bool service_spu_group_execution() noexcept;
     bool spu_signal_wait_reference_enabled_=false;
     [[nodiscard]] Stop write_spu_thread_signal(Ppu&,Memory&) noexcept;
+    bool spu_user_event_mailbox_reference_enabled_=false;
+    [[nodiscard]] bool route_spu_user_event(std::size_t,Lv2RunningSpuReference&) noexcept;
+    bool spu_thread_exit_reference_enabled_=false;
+    [[nodiscard]] bool finish_spu_thread(std::size_t,Lv2RunningSpuReference&,const Result&) noexcept;
+    bool owned_event_receive_reference_enabled_=false;
+    [[nodiscard]] Stop receive_owned_event(Ppu&,Memory&) noexcept;
     bool owned_event_queue_reference_enabled_=false;
     static constexpr std::size_t owned_event_queue_limit_=4;
     std::array<std::optional<Lv2OwnedEventQueueReference>,owned_event_queue_limit_> owned_event_queues_{};
@@ -654,6 +667,8 @@ private:
     std::optional<RsxXrgbBackendLabelModel> rsx_xrgb_backend_label_model_;
     std::optional<RsxIdleBarrierModel> rsx_idle_barrier_model_;
     bool rsx_shade_model_metadata_enabled_=false;
+    bool rsx_front_face_metadata_enabled_=false;
+    bool rsx_xrgb_descriptor_metadata_enabled_=false;
     std::optional<RsxXrgbHeadlessReadback> rsx_xrgb_headless_readback_;
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
@@ -859,7 +874,19 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_start_reference_enabled_ || !spu_signal_config_reference_enabled_ || spu_signal_wait_reference_enabled_)return false;
         spu_signal_wait_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spu_user_event_mailbox_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_signal_wait_reference_enabled_ || !spu_user_event_connection_reference_enabled_ || spu_user_event_mailbox_reference_enabled_)return false;
+        spu_user_event_mailbox_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_thread_exit_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_user_event_mailbox_reference_enabled_ || spu_thread_exit_reference_enabled_)return false;
+        spu_thread_exit_reference_enabled_=true;return true;
+    }
     [[nodiscard]] const auto& running_spu_references() const noexcept {return running_spu_references_;}
+    [[nodiscard]] bool enable_owned_event_receive_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_user_event_mailbox_reference_enabled_ || owned_event_receive_reference_enabled_)return false;
+        owned_event_receive_reference_enabled_=true;return true;
+    }
     [[nodiscard]] const auto& owned_event_queues() const noexcept {return owned_event_queues_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !main_priority_query_enabled_ || !spu_resource_limits_reference_enabled_ || spurs_attribute_reference_enabled_)return false;
@@ -1455,6 +1482,18 @@ public:
     bool enable_rsx_shade_model_metadata() noexcept {
         if(main_cpu_ || !rsx_raster_state_ || rsx_shade_model_metadata_enabled_)return false;
         rsx_shade_model_metadata_enabled_=true;return true;
+    }
+    // Explicit winding-register metadata only; no face classification/culling.
+    bool enable_rsx_front_face_metadata() noexcept {
+        if(main_cpu_ || !rsx_raster_state_ || rsx_front_face_metadata_enabled_)return false;
+        rsx_front_face_metadata_enabled_=true;return true;
+    }
+    // Metadata-only XRGB is disjoint from the previous preserve-X model.
+    // It admits a fully validated local descriptor, not any pixel writes.
+    bool enable_rsx_xrgb_descriptor_metadata() noexcept {
+        if(main_cpu_ || !rsx_surface_state_ || rsx_xrgb_descriptor_metadata_enabled_ ||
+           rsx_xrgb_clear_probe_ || rsx_point_bridge_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_xrgb_descriptor_metadata_enabled_=true;return true;
     }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;

@@ -84,3 +84,7 @@ The later same-version [empty event queue](PSL1GHT-SPU-EVENT-QUEUE.md) and [dorm
 The later same-version [CROR](PPU-CROR.md), [pad info replay](RSXTEST-PAD-INFO-REPLAY.md), [analytical VREFP](PPU-VREFP-ANALYTICAL-MODEL.md), [signal config](PSL1GHT-SPU-SIGNAL-CONFIG.md) and [event attachment](PSL1GHT-SPU-USER-EVENT-ATTACHMENT.md) checkpoints preserve these prior controls without claiming SPU launch or a new scene.
 
 The later same-version [second actual FIFO](RSXTEST-SECOND-PUT.md), [shade state](RSXTEST-SHADE-METADATA.md), [group start](PSL1GHT-SPU-GROUP-START.md), [ROTMAI](SPU-ROTMAI.md) and [signal wait](PSL1GHT-SPU-SIGNAL-WAIT.md) retain prior strict controls; no second original rsxtest publication or delivered SPU results.
+
+The later same-version [CLGTBI/XSBH](SPU-CLGTBI-XSBH.md), [BRHNZ](SPU-BRHNZ.md), [USER mailbox](PSL1GHT-SPU-USER-EVENT-MAILBOX.md), [SPU exit](PSL1GHT-SPU-THREAD-EXIT.md), and [front-face metadata](RSXTEST-FRONT-FACE-METADATA.md) preserve earlier strict profiles and no second RSX commit or PPU event receive claim.
+
+The later same-version [XRGB descriptor metadata](RSXTEST-XRGB-DESCRIPTOR.md) and [owned immediate PPU FIFO receive](PSL1GHT-SPU-PPU-FIFO-RECEIVE.md) preserve earlier strict profiles; no second RSX commit or invented join.

@@ -172,6 +172,11 @@ Result Spu::step_with_channels(MfcChannels* channels) {
         case 0x5c: // clgti: sign-extend I10, then compare as UNSIGNED words
             for (unsigned i = 0; i != 4; ++i) gpr[rt][i] = gpr[ra][i] > i10 ? 0xffffffffu : 0u;
             break;
+        case 0x5e: // clgtbi: unsigned bytes vs low eight bits of I10 (IBM SPU ISA 1.2 p.169)
+            gpr[rt] = make_bytes([&](unsigned i) {
+                return byte_at(gpr[ra], i) > (i10 & 0xffu) ? 0xffu : 0u;
+            });
+            break;
         case 0x74: // mpyi: signed low halfword times signed I10
             for (unsigned i = 0; i != 4; ++i)
                 gpr[rt][i] = mpy_signed(gpr[ra][i], i10);
@@ -214,6 +219,9 @@ Result Spu::step_with_channels(MfcChannels* channels) {
             case 0x040: if (gpr[rt][0] == 0) next = (cia + disp) & mask; break;
             case 0x041: transfer(disp, true); break;
             case 0x042: if (gpr[rt][0] != 0) next = (cia + disp) & mask; break;
+            case 0x046: // brhnz: nonzero right halfword of preferred word; IBM SPU ISA 1.2 p.184
+                if (gpr[rt][0] & 0xffffu) next = (cia + disp) & mask;
+                break;
             case 0x047: transfer(cia + disp, true); break;
             case 0x060: next = disp & mask; break;
             case 0x061: transfer(disp, false); break;
@@ -587,6 +595,18 @@ Result Spu::step_with_channels(MfcChannels* channels) {
                 }
                 gpr[rt]=out;
                 fpscr_=status;
+                break;
+            }
+            case 0x2b6: { // xsbh: sign-extend right byte of each halfword (IBM SPU ISA 1.2 p.94)
+                if (rb) return {Stop::unsupported, 0, cia, w}; // reserved field
+                Quad out{};
+                for (unsigned i = 0; i != 4; ++i) {
+                    const auto a = gpr[ra][i];
+                    const auto hi = sign_extend((a >> 16) & 0xffu, 8);
+                    const auto lo = sign_extend(a & 0xffu, 8);
+                    out[i] = (hi << 16) | (lo & 0xffffu);
+                }
+                gpr[rt] = out;
                 break;
             }
             case 0x2a5: // clz: four unsigned 32-bit counts; zero input gives 32
