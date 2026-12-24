@@ -146,6 +146,7 @@ void Lv2Process::close_event_flags() noexcept {
 }
 
 Stop Lv2Process::mmapper_search_map(Ppu& p,Memory& m) noexcept {
+    if(mmapper_teardown_started_)return Stop::model_limit;
     // PSL1GHT raw 337: reservation EA, object ID, flags, u32*.
     // Model only the first RW 1MiB backing in the observed 256MiB VA reservation.
     constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
@@ -176,6 +177,7 @@ Stop Lv2Process::mmapper_search_map(Ppu& p,Memory& m) noexcept {
     return Stop::running;
 }
 Stop Lv2Process::mmapper_allocate_memory(Ppu& p,Memory& m) noexcept {
+    if(mmapper_teardown_started_)return Stop::model_limit;
     // SDK: s32 sysMMapperAllocateMemory(size_t,u64,sys_mem_id_t*).
     // Only the observed 1MiB-page request and aligned stack output
     // in the actual single-CPU sparse startup profile are admitted.
@@ -212,6 +214,7 @@ Stop Lv2Process::mmapper_allocate_memory(Ppu& p,Memory& m) noexcept {
     return Stop::running;
 }
 Stop Lv2Process::mmapper_reserve_address(Ppu& p,Memory& m) noexcept {
+    if(mmapper_teardown_started_)return Stop::model_limit;
     // Primary PSL1GHT raw330 signature: size, flags, alignment, u32*.
     // The pinned sample reserves VA space before allocating physical pages.
     // Only its exact 256MiB/0x40f/default-alignment request is modeled.
@@ -235,6 +238,62 @@ Stop Lv2Process::mmapper_reserve_address(Ppu& p,Memory& m) noexcept {
     mmapper_address_reservation_=MmapperAddressReservation{base,size,0x40f};
     p.gpr[3]=0; // signed status CELL_OK
     return Stop::running;
+}
+Stop Lv2Process::mmapper_unmap_memory(Ppu& p,Memory& m) noexcept {
+    // PSL1GHT sysMMapperUnmapMemory(start_addr, sys_mem_id_t*). The
+    // exact owned process mapping is detached, not the physical backing.
+    constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
+    const auto out=p.gpr[4];
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !m.sparse_initial_tls_active() ||
+       p.gpr[13]!=Memory::initial_tls_tp || spu_image_reference_ || spu_group_reference_ ||
+       rsx_context_ || second_mmapper_object_ || m.second_mmapper_backing_size() || m.second_mmapper_map_base() ||
+       !mmapper_address_reservation_ || mmapper_address_reservation_->base!=base ||
+       mmapper_address_reservation_->size!=0x10000000 || (out&3) || out<m.main_stack_begin() || out>Memory::stack_end-4 || !m.valid_output(out,4))
+        return Stop::model_limit;
+    // The pinned SDK sbrk sentinel has base zero and no allocation. Its
+    // real unmap fails EINVAL, preserving the caller's prior output word.
+    if(mmapper_teardown_started_ && !m.mmapper_mapped() && (p.gpr[3]==0 || p.gpr[3]==base)){
+        p.gpr[3]=signed_result(invalid);return Stop::running;
+    }
+    if(mmapper_teardown_started_ || !mmapper_memory_object_ || mmapper_memory_object_->id!=0x08000001 || mmapper_memory_object_->size!=size ||
+       mmapper_memory_object_->alignment!=size || mmapper_memory_object_->flags!=0x400 ||
+       p.gpr[3]!=base)
+        return Stop::model_limit;
+    // Refuse rather than orphan any registered users of the mapping. The
+    // shutdown profile allows no remap/handle recycling after teardown.
+    for(const auto& q:lwmutex_queues())if(q.control>=base && q.control<base+size)return Stop::model_limit;
+    for(std::size_t i=0;i<sparse_spinlock_count_;++i)
+        if(sparse_spinlocks_[i].address>=base && sparse_spinlocks_[i].address<base+size)return Stop::model_limit;
+    if(!m.unmap_single_mmapper_object(base))return Stop::model_limit;
+    mmapper_teardown_started_=true;
+    m.write(out,4,mmapper_memory_object_->id);p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::mmapper_free_memory(Ppu& p,Memory& m) noexcept {
+    // PSL1GHT sysMMapperFreeMemory(sys_mem_id_t). Only the exact previously
+    // detached owned handle can relinquish its physical quota.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || p.gpr[13]!=Memory::initial_tls_tp ||
+       !mmapper_teardown_started_ || !mmapper_address_reservation_ || second_mmapper_object_)return Stop::model_limit;
+    if(!mmapper_memory_object_ && !m.mmapper_backing_size() && p.gpr[3]==0x08000001){
+        p.gpr[3]=signed_result(0x80010005u);return Stop::running; // retired ID: ESRCH
+    }
+    if(!mmapper_memory_object_ || p.gpr[3]!=mmapper_memory_object_->id || mmapper_memory_object_->id!=0x08000001 ||
+       mmapper_memory_object_->size!=Memory::mmapper_object_bytes || second_mmapper_object_ ||
+       m.mmapper_mapped() || !m.free_unmapped_single_mmapper_object())return Stop::model_limit;
+    mmapper_memory_object_.reset();p.gpr[3]=0;return Stop::running;
+}
+Stop Lv2Process::mmapper_free_address(Ppu& p,Memory& m) noexcept {
+    // PSL1GHT raw331. Release only the exact empty owned reservation;
+    // no physical backing or quota change is implied by VA release.
+    constexpr auto base=Memory::mmapper_map_base;
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || p.gpr[13]!=Memory::initial_tls_tp ||
+       !mmapper_teardown_started_ || p.gpr[3]!=base || mmapper_memory_object_ || second_mmapper_object_ ||
+       m.mmapper_mapped() || m.mmapper_backing_size() || m.second_mmapper_map_base() || m.second_mmapper_backing_size())
+        return Stop::model_limit;
+    if(!mmapper_address_reservation_){p.gpr[3]=signed_result(invalid);return Stop::running;}
+    if(mmapper_address_reservation_->base!=base || mmapper_address_reservation_->size!=0x10000000)return Stop::model_limit;
+    for(std::uint64_t a=base;a<base+0x10000000ull;a+=0x10000u)
+        if(m.covers(a,1) || m.data_prefix(a,1,false) || m.data_prefix(a,1,true))return Stop::model_limit;
+    mmapper_address_reservation_.reset();p.gpr[3]=0;return Stop::running;
 }
 Stop Lv2Process::sparse_spinlock_initialize(Ppu& p,Memory& m) noexcept {
     // Primary PSL1GHT ABI: void sysSpinlockInitialize(s32*).
@@ -831,6 +890,9 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     auto parameters=rsx_shader_parameters_;
     auto vertex=rsx_vertex_arrays_;
     auto fragment=rsx_fragment_binding_;
+    auto texture=rsx_texture_metadata_;
+    std::array<bool,16> texture_dirty{};
+    std::uint32_t texture_packets=0,texture_writes=0;
     auto surface=rsx_surface_state_;
     if(rsx_xrgb_clear_probe_)rsx_xrgb_clear_witness_.reset();
     auto report_model=rsx_local_report_model_;
@@ -911,7 +973,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     bool surface_dirty=false;
     std::uint32_t nops=0,refs=0,state_packets=0,state_writes=0,transform_packets=0,transform_writes=0,parameter_packets=0,parameter_writes=0,vertex_packets=0,vertex_writes=0,fragment_packets=0,fragment_writes=0,surface_packets=0,surface_writes=0;
     const auto reject=[&](std::uint32_t header,std::uint32_t method,std::uint32_t value){
-        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations};
+        if(staged)rsx_state_reject_=RsxStateReject{next_get,header,method,value,state_packets,state_writes,transform_packets,transform_writes,parameter_packets,parameter_writes,vertex_packets,vertex_writes,fragment_packets,fragment_writes,surface_packets,surface_writes,surface && surface->complete,clear_packets,plan_count,color_pixels,depth_pixels,primitive_packets,primitive_writes,invalidations,staged->fragment_texture_invalidation_generation,staged->vertex_texture_invalidation_generation,texture_packets,texture_writes,texture?static_cast<std::uint32_t>(std::count_if(texture->slots.begin(),texture->slots.end(),[](const auto& t){return t.complete;})):0u};
         return false;
     };
     if(xrgb_second){
@@ -1072,11 +1134,37 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         }
         return false;
     };
+    const auto texture_method=[](std::uint32_t method){
+        if(method>=0x1840u && method<0x1880u && !(method&3u))return true;
+        return method>=0x1a00u && method<0x1c00u && !(method&3u) &&
+               ((method-0x1a00u)%32u)!=4u && ((method-0x1a00u)%32u)!=28u;
+    };
+    const auto validate_texture=[&](){
+        if(!texture)return true;
+        for(unsigned i=0;i<texture_dirty.size();++i){
+            if(!texture_dirty[i])continue;
+            auto& t=texture->slots[i];
+            if(!t.offset || !t.format || !t.remap || !t.size0 || !t.size1 || !t.control || !t.filter || !t.wrap)return false;
+            const auto width=*t.size0>>16,height=*t.size0&0xffffu,pitch=*t.size1&0xfffffu;
+            if(!width || !height || width>4096 || height>4096 || (*t.size1>>20)!=1u ||
+               !pitch || pitch>16384 || (pitch&3u) || pitch<width*4u)return false;
+            const auto span=static_cast<std::uint64_t>(pitch)*(height-1u)+width*4u;
+            const auto local=m.rsx_local_size(),off=*t.offset;
+            if(off>=local || span>local-off || m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+off,span,false)!=span)return false;
+            t.width=width;t.height=height;t.pitch=pitch;t.read_span=static_cast<std::uint32_t>(span);t.complete=true;
+            texture_dirty[i]=false;
+        }
+        return true;
+    };
     while(next_get<published) {
         const auto word=m.read_rsx_io_word(next_get);
         if(!word)return reject(0,0,0);
         if(surface_dirty && !surface_method(*word&0xffffu) && !validate_surface())
             return reject(*word,*word&0xffffu,0);
+        if(texture && !texture_method(*word&0xffffu) && !validate_texture())return reject(*word,*word&0xffffu,0);
+        if(texture && ((*word&0xffffu)==0x1808u || (*word&0xffffu)==0x1814u ||
+                       (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
+            return reject(*word,*word&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0);
         if(surface && surface->metadata_only_xrgb &&
            ((*word&0xffffu)==0x1d94u || (*word&0xffffu)==0x1808u ||
             (*word&0xffffu)==0x1814u || (*word&0xffffu)==0x1824u || (*word&0xffffu)==0xfeacu))
@@ -1322,6 +1410,56 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         // reserved bits, or truncated packets.
         if((*word&0xe0030003u) || !count || count>(published-next_get-4)/4)
             return reject(*word,method,0);
+        if(texture && texture_method(method)){
+            const bool size1=method>=0x1840u && method<0x1880u;
+            const auto slot=size1?(method-0x1840u)/4u:(method-0x1a00u)/32u;
+            const auto field=size1?32u:(method-0x1a00u)%32u;
+            auto& t=texture->slots[slot];
+            const auto v=m.read_rsx_io_word(next_get+4);
+            if(!v || count!=(field==0?2u:1u))return reject(*word,method,v.value_or(0));
+            if(field==0){
+                const auto f=m.read_rsx_io_word(next_get+8);
+                // Local, 2D, no border/cube, linear normalized A8R8G8B8,
+                // exactly one mip level. No compressed or main-memory path.
+                if(!f || *f!=0x0001a529u || (*v&3u) || *v>=m.rsx_local_size() ||
+                   m.data_prefix(static_cast<std::uint64_t>(Memory::rsx_local_base)+*v,4,false)!=4)
+                    return reject(*word,method,*v);
+                t.offset=*v;t.format=*f;
+            }else if(field==8){
+                // No gamma, depth compare encoding within defined range,
+                // repeat, mirror repeat, or clamp-to-edge in each axis.
+                const auto axis=[](std::uint32_t x){return x>=1u && x<=3u;};
+                if((*v&~0xf00f0f0fu) || (*v>>28)>7 || !axis(*v&15u) ||
+                   !axis((*v>>8)&15u) || !axis((*v>>16)&15u))return reject(*word,method,*v);
+                t.wrap=*v;
+            }else if(field==12){
+                // Enabled, minimum LOD zero, bounded max LOD field, no
+                // anisotropy or unrecognized bits. Single-level metadata.
+                if(!(*v&0x80000000u) || (*v&0x7ff8007fu))return reject(*word,method,*v);
+                t.control=*v;
+            }else if(field==16){
+                // Explicit documented remap order and channel inputs;
+                // each output selects zero, one or remap (not reserved3).
+                if(*v&~0x1ffffu)return reject(*word,method,*v);
+                for(unsigned bit=8;bit<=14;bit+=2)if(((*v>>bit)&3u)==3u)return reject(*word,method,*v);
+                t.remap=*v;
+            }else if(field==20){
+                const auto min=(*v>>16)&15u,mag=(*v>>24)&15u,conv=(*v>>13)&3u;
+                // Nearest/linear, no mip filtering or bias, documented
+                // quincunx encodings; these are raw metadata, not sampling.
+                if((*v&~0x0f0f7fffu) || (*v&0x1fffu) || (min!=1u&&min!=2u) ||
+                   (mag!=1u&&mag!=2u) || (conv!=1u&&conv!=3u))return reject(*word,method,*v);
+                t.filter=*v;
+            }else if(field==24){
+                if(!(*v>>16) || (*v>>16)>4096 || !(*v&0xffffu) || (*v&0xffffu)>4096)return reject(*word,method,*v);
+                t.size0=*v;
+            }else if(field==32){
+                if((*v>>20)!=1u || !(*v&0xfffffu) || (*v&0xfffffu)>16384 || (*v&3u))return reject(*word,method,*v);
+                t.size1=*v;
+            }else return reject(*word,method,*v);
+            t.complete=false;texture_dirty[slot]=true;++texture_packets;texture_writes+=count;
+            next_get+=4+4*count;continue;
+        }
         if(report_model && method==0x1800u){
             // Exactly the SDK timestamp helper's ZPASS type1 and first two
             // local indices. No reports for alternate DMA banks, arbitrary
@@ -1647,6 +1785,16 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
             staged->front_face=*v;
             ++state_packets;++state_writes;next_get+=8;continue;
         }
+        // NV4097 TEX_CACHE_CTL: explicit fragment/vertex invalidation
+        // generations; no cache or texture read exists in this gate.
+        if(rsx_texture_cache_metadata_enabled_ && method==0x1fd8){
+            const auto v=m.read_rsx_io_word(next_get+4);
+            if(count!=1 || !v || (*v!=1u && *v!=2u))return reject(*word,method,v.value_or(0));
+            auto& generation=*v==1u?staged->fragment_texture_invalidation_generation:
+                                     staged->vertex_texture_invalidation_generation;
+            if(generation==UINT64_MAX)return reject(*word,method,*v);
+            ++generation;++state_packets;++state_writes;next_get+=8;continue;
+        }
         auto packet_state=*staged;
         for(std::uint32_t i=0;i<count;++i) {
             const auto at=method+4*i;
@@ -1659,6 +1807,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         ++state_packets;state_writes+=count;next_get+=4+4*count;
     }
     if(surface_dirty && !validate_surface())return reject(0,0,0);
+    if(texture && !validate_texture())return reject(0,0,0);
     if((xrgb_second || rsx_xrgb_repeatable_frames_) && !queued_xrgb_readback)return reject(0,0xfeac,0);
     if(point_phase==PointPhase::begun || point_phase==PointPhase::batched)return reject(0,0x1808,0);
     if(rsx_draw_prefix_ && point_phase!=PointPhase::closed && !queued_experimental_flip)return reject(0,0x1808,0);
@@ -1666,6 +1815,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         if(staged && staged->shade_model)return reject(0,0x368,*staged->shade_model);
         if(staged && staged->front_face)return reject(0,0x1834,*staged->front_face);
         if(surface && surface->metadata_only_xrgb)return reject(0,0x208,*surface->format);
+        if(staged && (staged->fragment_texture_invalidation_generation || staged->vertex_texture_invalidation_generation))return reject(0,0x1fd8,0);
+        if(texture)return reject(0,0x1a00,0);
         if(second_frame){
             constexpr std::array<std::uint32_t,14> begins{0x1784,0x17c4,0x17fc,0x1834,0x1864,0x188c,0x18b4,0x18dc,0x1904,0x1934,0x196c,0x19a4,0x19d4,0x1a90};
             constexpr std::array<std::uint32_t,14> ends{0x179c,0x17dc,0x1814,0x184c,0x187c,0x18a4,0x18cc,0x18f4,0x191c,0x194c,0x1984,0x19bc,0x19ec,0x1aa8};
@@ -1864,6 +2015,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     }
     m.write(ref,4,next_ref);m.write(get,4,next_get);
     ctx.fifo_get=next_get;ctx.fifo_ref=next_ref;
+    if(texture){texture->packets+=texture_packets;texture->writes+=texture_writes;rsx_texture_metadata_=*texture;}
     if(staged) {
         staged->packets+=state_packets;staged->writes+=state_writes;
         rsx_raster_state_=*staged;
@@ -3035,14 +3187,32 @@ Stop Lv2Process::create_spu_group(Ppu& p,Memory& m) noexcept {
 }
 Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_group_reference_ ||
-       p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->started ||
-       m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes)return Stop::model_limit;
-    std::uint32_t dormant=0;
-    for(const auto& t:spu_thread_references_)if(t){
-        if(!spu_thread_reference_enabled_ || t->group_id!=spu_group_reference_->id || !t->context)return Stop::model_limit;
-        ++dormant;
+       p.gpr[3]!=spu_group_reference_->id || m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes ||
+       !valid_spu_user_event_connections())return Stop::model_limit;
+    if(spu_group_reference_->started){
+        // Separate joined cleanup admission. Preserve actual completed owners
+        // until disconnect and destroy; no destruction of unjoined/runnable
+        // members or queues with still-attached user ports in this profile.
+        if(!joined_spu_cleanup_reference_enabled_ || !spu_group_reference_->completed || !spu_group_reference_->joined ||
+           spu_group_reference_->exited_threads!=spu_group_reference_->count)return Stop::model_limit;
+        std::uint32_t finished=0;
+        for(std::size_t i=0;i<spu_thread_references_.size();++i){
+            const auto& t=spu_thread_references_[i];const auto& active=running_spu_references_[i];
+            if(!t&&!active)continue;
+            if(!t||!active||t->context||t->group_id!=spu_group_reference_->id||!active->context||!active->thread_exit_status||
+               !active->stop||active->stop->reason!=Stop::signal||active->stop->detail!=0x102||
+               std::any_of(t->user_event_connections.begin(),t->user_event_connections.end(),[](auto id){return id!=0;}))return Stop::model_limit;
+            ++finished;
+        }
+        if(finished!=spu_group_reference_->count)return Stop::model_limit;
+    }else{
+        std::uint32_t dormant=0;
+        for(const auto& t:spu_thread_references_)if(t){
+            if(!spu_thread_reference_enabled_ || t->group_id!=spu_group_reference_->id || !t->context)return Stop::model_limit;
+            ++dormant;
+        }
+        if(dormant!=spu_group_reference_->initialized_threads)return Stop::model_limit;
     }
-    if(dormant!=spu_group_reference_->initialized_threads || !valid_spu_user_event_connections())return Stop::model_limit;
     close_spu_thread_references();m.close_spu_group_context();spu_group_reference_.reset();p.gpr[3]=0;return Stop::running;
 }
 bool Lv2Process::valid_spu_user_event_connections() const noexcept {
@@ -3143,8 +3313,20 @@ Stop Lv2Process::configure_spu_thread_signal(std::uint64_t number,Ppu& p,Memory&
     }else return Stop::model_limit;
     p.gpr[3]=0;return Stop::running;
 }
+Lv2DormantSpuThreadReference* Lv2Process::find_joined_spu_thread(std::uint64_t id,Ppu& p,Memory& m) noexcept {
+    if(!joined_spu_cleanup_reference_enabled_ || main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       !spu_group_reference_ || !spu_group_reference_->completed || !spu_group_reference_->joined || !spu_image_reference_)return nullptr;
+    for(std::size_t i=0;i<spu_thread_references_.size();++i)if(auto& thread=spu_thread_references_[i];thread&&thread->id==id){
+        const auto& active=running_spu_references_[i];
+        if(thread->group_id!=spu_group_reference_->id || thread->image_id!=spu_image_reference_->id || thread->context ||
+           !active || !active->context || !active->thread_exit_status || !active->stop || active->stop->reason!=Stop::signal || active->stop->detail!=0x102)return nullptr;
+        return &*thread;
+    }
+    return nullptr;
+}
 Stop Lv2Process::connect_spu_user_event(std::uint64_t number,Ppu& p,Memory& m) noexcept {
     auto* thread=find_owned_dormant_spu_thread(p.gpr[3],p,m);
+    if(!thread&&number==192)thread=find_joined_spu_thread(p.gpr[3],p,m);
     if(!thread || !valid_spu_user_event_connections())return Stop::model_limit;
     const auto type=number==191?p.gpr[5]:p.gpr[4],port=number==191?p.gpr[6]:p.gpr[5];
     if(type!=1 || port>=thread->user_event_connections.size())return Stop::model_limit;
@@ -3258,6 +3440,31 @@ bool Lv2Process::finish_spu_thread(std::size_t index,Lv2RunningSpuReference& act
     active.thread_exit_status=status;active.stop=stopped;++spu_group_reference_->exited_threads;
     if(spu_group_reference_->exited_threads==spu_group_reference_->count)spu_group_reference_->completed=true;
     return true;
+}
+Stop Lv2Process::join_completed_spu_group(Ppu& p,Memory& m) noexcept {
+    const auto id=p.gpr[3],cause=p.gpr[4],status=p.gpr[5],sp=p.gpr[1];
+    // Completed-only normal join. No wait completion or success from a
+    // running/partially exited group and no recycling of a consumed join.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ ||
+       id!=spu_group_reference_->id || !spu_group_reference_->started || !spu_group_reference_->completed ||
+       spu_group_reference_->joined || spu_group_reference_->exited_threads!=spu_group_reference_->count ||
+       ((cause|status)&3) || cause==status || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 ||
+       cause<sp+0x30 || status<sp+0x30 || cause>Memory::stack_end-4 || status>Memory::stack_end-4 ||
+       m.data_prefix(cause,4,true)!=4 || m.data_prefix(status,4,true)!=4)return Stop::model_limit;
+    std::uint32_t finished=0;
+    for(std::size_t i=0;i<running_spu_references_.size();++i)if(const auto& active=running_spu_references_[i];active){
+        if(!spu_thread_references_[i]||spu_thread_references_[i]->group_id!=id||!active->thread_exit_status||
+           !active->stop||active->stop->reason!=Stop::signal||active->stop->detail!=0x102)return Stop::model_limit;
+        ++finished;
+    }
+    if(finished!=spu_group_reference_->count)return Stop::model_limit;
+    // Normal individual exits preserve the group's initialized status (0);
+    // per-member outbound statuses remain owned separately. Only this real
+    // all-threads-exit cause is admitted, not group terminate/group-exit.
+    constexpr std::uint32_t all_threads_exit=2;
+    const auto group_status=spu_group_reference_->group_exit_status;
+    m.write(cause,4,all_threads_exit);m.write(status,4,group_status);
+    p.gpr[3]=0;p.gpr[4]=all_threads_exit;p.gpr[5]=group_status;spu_group_reference_->joined=true;return Stop::running;
 }
 bool Lv2Process::service_spu_group_execution() noexcept {
     if(!spu_group_reference_ || !spu_group_reference_->started)return true;
@@ -4701,6 +4908,10 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 ?set_spurs_attribute_prefix(ppu,memory)
                 :spurs_attribute_reference_enabled_ && imp->library=="cellSpurs" && imp->nid==0x95180230
                 ?initialize_spurs_attribute(ppu,memory)
+                :mmapper_teardown_reference_enabled_ && imp->library=="sysPrxForUser" && imp->nid==0x4643ba6e
+                ?mmapper_unmap_memory(ppu,memory)
+                :mmapper_teardown_reference_enabled_ && imp->library=="sysPrxForUser" && imp->nid==0x409ad939
+                ?mmapper_free_memory(ppu,memory)
                 :mmapper_memory_object_enabled_ && imp->mmapper_allocate_memory()
                 ?mmapper_allocate_memory(ppu,memory)
                 :disconnected_pad_info_enabled_ && imp->pad_info()
@@ -4809,6 +5020,12 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
+        case 178: { // sys_spu_thread_group_join, genuine completed group only
+            if(!spu_group_join_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=join_completed_spu_group(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
         case 184: { // sys_spu_thread_write_snr
             if(!spu_signal_wait_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
             const auto outcome=write_spu_thread_signal(ppu,memory);
@@ -4909,6 +5126,11 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         case 330: {
             const auto outcome=mmapper_address_reservation_enabled_
                 ?mmapper_reserve_address(ppu,memory):Stop::unhandled_syscall;
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
+        case 331: {
+            const auto outcome=mmapper_teardown_reference_enabled_?mmapper_free_address(ppu,memory):Stop::unhandled_syscall;
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }

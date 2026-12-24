@@ -255,6 +255,8 @@ public:
     [[nodiscard]] std::span<const std::uint8_t> spu_group_context_backing() const noexcept {return spu_group_context_backing_;}
     static constexpr std::uint32_t mmapper_object_bytes=0x100000u,mmapper_map_base=0x20000000u;
     [[nodiscard]] bool map_mmapper_object(std::uint64_t base) noexcept;
+    [[nodiscard]] bool unmap_single_mmapper_object(std::uint64_t base) noexcept;
+    [[nodiscard]] bool free_unmapped_single_mmapper_object() noexcept;
     [[nodiscard]] bool mmapper_mapped() const noexcept {return mmapper_mapped_;}
     [[nodiscard]] bool allocate_mmapper_object(std::uint64_t size) noexcept;
     [[nodiscard]] bool allocate_second_mmapper_object(std::uint64_t size) noexcept;

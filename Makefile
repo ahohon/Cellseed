@@ -2955,3 +2955,54 @@ test-public-psl1ght-rsxtest-xrgb-descriptor-metadata: $(BUILD)/psl1ght_rsxtest_i
 	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
 	$(BUILD)/rsxtest_xrgb_descriptor_metadata "$(RSXTEST_ELF)"
 	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --xrgb-descriptor-metadata
+
+$(BUILD)/rsxtest_texture_cache_metadata: tests/optional/rsxtest_texture_cache_metadata.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+$(BUILD)/inspect_sputhread_join: tools/inspect_sputhread_join.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_join_owned_tests: tests/optional/spu_join_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-completed-join
+test-public-psl1ght-spu-completed-join: $(BUILD)/inspect_sputhread_join $(BUILD)/spu_join_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_join_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_join "$(SPUTHREAD_ELF)" --spu-limits-fstat receive
+	$(BUILD)/inspect_sputhread_join "$(SPUTHREAD_ELF)" --spu-limits-fstat join
+
+$(BUILD)/inspect_sputhread_cleanup: tools/inspect_sputhread_cleanup.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/spu_cleanup_owned_tests: tests/optional/spu_cleanup_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-joined-cleanup
+test-public-psl1ght-spu-joined-cleanup: $(BUILD)/inspect_sputhread_cleanup $(BUILD)/spu_cleanup_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_cleanup_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_cleanup "$(SPUTHREAD_ELF)" --spu-limits-fstat join
+	$(BUILD)/inspect_sputhread_cleanup "$(SPUTHREAD_ELF)" --spu-limits-fstat cleanup
+
+.PHONY: test-public-psl1ght-rsxtest-texture-cache-metadata
+test-public-psl1ght-rsxtest-texture-cache-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier $(BUILD)/rsxtest_texture_cache_metadata
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/rsxtest_texture_cache_metadata "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --texture-cache-metadata
+
+$(BUILD)/inspect_sputhread_mapper: tools/inspect_sputhread_mapper.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/mapper_owned_tests: tests/optional/mapper_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spu-original-exit
+test-public-psl1ght-spu-original-exit: $(BUILD)/inspect_sputhread_mapper $(BUILD)/mapper_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"' "$(SPUTHREAD_ELF)"
+	$(BUILD)/mapper_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_sputhread_mapper "$(SPUTHREAD_ELF)" --spu-limits-fstat cleanup
+	$(BUILD)/inspect_sputhread_mapper "$(SPUTHREAD_ELF)" --spu-limits-fstat teardown
+
+$(BUILD)/rsxtest_texture_descriptor_metadata: tests/optional/rsxtest_texture_descriptor_metadata.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
+
+.PHONY: test-public-psl1ght-rsxtest-texture-descriptor-metadata
+test-public-psl1ght-rsxtest-texture-descriptor-metadata: $(BUILD)/psl1ght_rsxtest_idle_barrier $(BUILD)/rsxtest_texture_descriptor_metadata
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b"' "$(RSXTEST_ELF)"
+	$(BUILD)/rsxtest_texture_descriptor_metadata "$(RSXTEST_ELF)"
+	$(BUILD)/psl1ght_rsxtest_idle_barrier "$(RSXTEST_ELF)" --texture-descriptor-metadata

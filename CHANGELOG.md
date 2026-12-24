@@ -2,6 +2,13 @@
 
 ## 0.61
 
+### Same-version actual original SPU process exit and staged RSX texture cache metadata
+
+- Completed-group join raw178, owned aligned BE32 outputs cause2 ALL_THREADS_EXIT and actual group status0; direct21/168,006, original PPU8,298/38 with next raw192 and SPU174. Joined-only disconnect/destroy/image close direct21/174,859: detached port10, returned 262,144-byte context quota and 65,536-byte image quota, original PPU8,893/45 with next mapper import. Previous disabled-gate witnesses remain true.
+- Explicit mapper teardown direct23/205,411: actual 1MiB detach/free, empty reservation release, zero-base sentinel EINVAL and stale handle ESRCH preserve output/quota. Original unchanged sputhread invokes existing real process-exit import e6f2c1e7, status0, PC1ff0348, PPU9,206/53, SPU174, stdout97 bytes unchanged. No owned group/image/queue/mapper remains, recovered quota32MiB. No fake #988 or game launch.
+- Independent RSX metadata direct15/115,596, actual924,341 checks: authentic 5,212,039/153 second PUT, exact815 words, label and backing guards unchanged. Fragment invalidation generation1 only staged, committed both0 at IO1200 method1a00 value0ee62c00 refusal. No second accepted publication or scene.
+- Separate bounded local linear fragment texture descriptor metadata direct22/513,906, actual932,557 checks: original slot0 local normalized ARGB8 128x128/pitch512, 65,536-byte footprint, seven staged packets/eight writes complete1, committed0. Same815 words; next clear refusal IO124c method1d94 valuef3, texture footprint+guards65,568 bytes and color/depth backing+guards7,372,864 bytes unchanged. No texture reads by renderer, clear, second commit or image.
+
 ### Same-version actual SPU queued event and thread exit, staged RSX front face
 
 - Architectural CLGTBI/XSBH 163,584 independent vectors/654,337 checks, BRHNZ 200,466 vectors/801,865 checks. Prior signal-only observer now truly stops unsupported RCHCNT ch29 at SPU159 /PPU5381, mailbox gate disabled; historical earlier CLGTBI151 and BRHNZ158 stops are archived proofs, not current unsupported claims. CPU-only strict RDCH141 unchanged.

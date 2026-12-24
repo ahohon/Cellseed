@@ -121,14 +121,16 @@ void direct(const std::vector<std::uint8_t>& b,unsigned mode){
         }
     }
 }
-void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt,bool mfocrf,bool cror,bool pad_info,bool vrefp,bool lbzx_replay,bool shade=false,bool front=false,bool descriptor=false){
-    Harness h(b,true,true,true,true,true,255,pad_info);if(shade)CHECK(h.proc.enable_rsx_shade_model_metadata());if(front)CHECK(h.proc.enable_rsx_front_face_metadata());if(descriptor)CHECK(h.proc.enable_rsx_xrgb_descriptor_metadata());if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());if(vrefp)CHECK(h.p.enable_analytical_vrefp()&&!h.p.uncalibrated_vrefp_used());std::uint64_t retired=0;Lv2Result r{};
+void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt,bool mfocrf,bool cror,bool pad_info,bool vrefp,bool lbzx_replay,bool shade=false,bool front=false,bool descriptor=false,bool cache=false,bool texdesc=false){
+    Harness h(b,true,true,true,true,true,255,pad_info);if(shade)CHECK(h.proc.enable_rsx_shade_model_metadata());if(front)CHECK(h.proc.enable_rsx_front_face_metadata());if(descriptor)CHECK(h.proc.enable_rsx_xrgb_descriptor_metadata());if(cache)CHECK(h.proc.enable_rsx_texture_cache_metadata());if(texdesc)CHECK(h.proc.enable_rsx_texture_descriptor_metadata());if(rsqrt)CHECK(h.p.enable_analytical_vrsqrte()&&!h.p.uncalibrated_vrsqrte_used());if(mfocrf)CHECK(h.p.enable_mfocrf_defined_mask()&&!h.p.mfocrf_undefined_representative_used());if(vrefp)CHECK(h.p.enable_analytical_vrefp()&&!h.p.uncalibrated_vrefp_used());std::uint64_t retired=0;Lv2Result r{};
     std::array<std::uint32_t,1024> before{};bool saw_put=false,commit=false,saw_poll=false,pre_fmadd=false,pre_fmadds=false;unsigned fmadd_count=0,fmadds_count=0,rsqrt_count=0,mfocrf_count=0,consumer_count=0,cror_count=0;bool pre_cror=false;unsigned pad_init_count=0,pad_info_count=0,vrefp_count=0,import_witnesses=0;bool pre_lbzx=false;unsigned lbzx_count=0;std::array<std::uint32_t,815> second_before{};std::array<std::uint32_t,1024> second_labels{};bool saw_second=false;
     // Actual source descriptor covers 1280*720 pixels at pitch5120.
     // Compare every eight-byte word in both active spans and 16-byte guards.
     constexpr std::array<std::uint64_t,2> actual_bases{Memory::rsx_local_base+0xf57afc0ull,Memory::rsx_local_base+0xee72f40ull};
     constexpr std::uint64_t actual_span=1280ull*720*4,guard=16;
     std::array<std::vector<std::uint64_t>,2> actual_backing;
+    constexpr std::uint64_t texture_base=Memory::rsx_local_base+0xee62c00ull,texture_span=128ull*128*4;
+    std::vector<std::uint64_t> texture_backing;
     for(unsigned i=0;i<10000000;++i){
         std::uint32_t opcode=0;bool fetch=h.m.fetch32(h.p.pc,opcode);
         const auto pc=h.p.pc;
@@ -146,6 +148,14 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
                     actual_backing[j].reserve(static_cast<std::size_t>(n/8));
                     for(std::uint64_t off=0;off<n;off+=8)actual_backing[j].push_back(h.m.read(at+off,8));
                 }
+            }
+            if(texdesc){
+                CHECK(second_before[(0x1200-0x1030)/4]==0x00081a00&&second_before[(0x1204-0x1030)/4]==0xee62c00&&
+                      second_before[(0x1208-0x1030)/4]==0x1a529&&second_before[(0x1218-0x1030)/4]==0x800080&&
+                      second_before[(0x1220-0x1030)/4]==0x100200);
+                CHECK(h.m.data_prefix(texture_base-guard,texture_span+2*guard,false)==texture_span+2*guard);
+                texture_backing.reserve(static_cast<std::size_t>((texture_span+2*guard)/8));
+                for(std::uint64_t off=0;off<texture_span+2*guard;off+=8)texture_backing.push_back(h.m.read(texture_base-guard+off,8));
             }
             second_labels=labels(h.m);saw_second=true;std::cout<<"NATURAL second guest PUT store preflight PC1afb8 actual r9=1cec, GET=PUT1030, queued815 words before execution\n";
         }
@@ -212,11 +222,24 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
             for(unsigned k=0;k<second_before.size();++k)CHECK(h.m.read(ea+0x1030+4*k,4)==second_before[k]);
             const auto& reject=h.proc.rsx_state_reject();CHECK(reject);if(!shade)CHECK(reject->io==0x10bc&&reject->method==0x368&&reject->value==0x1d01);else if(!front)CHECK(reject->io==0x10cc&&reject->method==0x1834&&reject->value==0x901&&reject->staged_packets==9&&reject->staged_writes==25&&!reject->staged_color_pixels&&!reject->staged_depth_pixels&&!h.proc.rsx_raster_state()->shade_model);else if(!descriptor)CHECK(reject->io==0x10f8&&reject->method==0x208&&reject->value==0x90a0145&&reject->staged_packets==10&&reject->staged_writes==26&&reject->staged_surface_packets==4&&!reject->staged_color_pixels&&!reject->staged_depth_pixels&&!h.proc.rsx_raster_state()->front_face&&!h.proc.rsx_raster_state()->shade_model);
             else {
-                CHECK(reject->io==0x11f8&&reject->method==0x1fd8&&reject->value==1&&reject->staged_packets==20&&reject->staged_writes==52&&reject->staged_surface_packets==11&&reject->staged_surface_writes==21&&reject->staged_surface_complete&&!reject->staged_color_pixels&&!reject->staged_depth_pixels&&!h.proc.rsx_surface_state()->complete && !h.proc.rsx_surface_state()->metadata_only_xrgb && !h.proc.rsx_surface_state()->format);
+                if(!cache)CHECK(reject->io==0x11f8&&reject->method==0x1fd8&&reject->value==1&&reject->staged_packets==20&&reject->staged_writes==52);
+                else if(!texdesc)CHECK(reject->io==0x1200&&reject->method==0x1a00&&reject->value==0xee62c00&&reject->staged_packets==21&&reject->staged_writes==53&&reject->staged_fragment_texture_generation==1&&!reject->staged_vertex_texture_generation&&
+                           !h.proc.rsx_raster_state()->fragment_texture_invalidation_generation&&!h.proc.rsx_raster_state()->vertex_texture_invalidation_generation);
+                else {
+                    CHECK(reject->io==0x124c&&reject->method==0x1d94&&reject->value==0xf3&&reject->staged_packets==22&&reject->staged_writes==54&&
+                          reject->staged_fragment_texture_generation==1&&!reject->staged_vertex_texture_generation&&
+                          reject->staged_texture_packets==7&&reject->staged_texture_writes==8&&reject->staged_complete_textures==1);
+                    const auto& tm=*h.proc.rsx_texture_metadata();CHECK(!tm.packets&&!tm.writes);
+                    for(const auto& t:tm.slots)CHECK(!t.complete&&!t.offset);
+                    for(std::size_t j=0;j<texture_backing.size();++j)CHECK(h.m.read(texture_base-guard+8*j,8)==texture_backing[j]);
+                    std::cout<<"actual texture footprint plus guards unchanged bytes="<<texture_span+2*guard<<" staged_texture_packets="<<reject->staged_texture_packets<<" writes="<<reject->staged_texture_writes<<" complete="<<reject->staged_complete_textures<<" committed=0\n";
+                }
+                CHECK(reject->staged_surface_packets==11&&reject->staged_surface_writes==21&&reject->staged_surface_complete&&!reject->staged_color_pixels&&!reject->staged_depth_pixels&&!h.proc.rsx_surface_state()->complete && !h.proc.rsx_surface_state()->metadata_only_xrgb && !h.proc.rsx_surface_state()->format);
                 for(unsigned j=0;j<2;++j){const auto at=actual_bases[j]-guard;
                     for(std::size_t k=0;k<actual_backing[j].size();++k)CHECK(h.m.read(at+8*k,8)==actual_backing[j][k]);
                 }
                 std::cout<<"actual local active color/depth and guards unchanged bytes="<<2*(actual_span+2*guard)<<"\n";
+                if(cache)std::cout<<"cache metadata staged fragment="<<reject->staged_fragment_texture_generation<<" vertex="<<reject->staged_vertex_texture_generation<<" committed fragment=0 vertex=0\n";
             }
             std::cout<<"NATURAL second PUT refusal verified words=815 label_words=1024 unchanged, staged_packets="<<reject->staged_packets<<" staged_writes="<<reject->staged_writes<<" staged_surface_packets="<<reject->staged_surface_packets<<" staged_primitive_packets="<<reject->staged_primitive_packets<<" staged_color_pixels="<<reject->staged_color_pixels<<" staged_depth_pixels="<<reject->staged_depth_pixels<<"\n";
         }
@@ -329,10 +352,10 @@ void actual(const std::vector<std::uint8_t>& b,bool fmadd,bool fmadds,bool rsqrt
 
 }
 int main(int argc,char**argv){
-    CHECK(argc==2||argc==3);const bool descriptor=argc==3&&std::string_view(argv[2])=="--xrgb-descriptor-metadata";const bool front=descriptor||(argc==3&&std::string_view(argv[2])=="--front-face-metadata");const bool shade=front||(argc==3&&std::string_view(argv[2])=="--shade-metadata");const bool lbzx_replay=shade||(argc==3&&std::string_view(argv[2])=="--lbzx-replay");const bool vrefp=lbzx_replay||(argc==3&&std::string_view(argv[2])=="--vrefp-analytical");const bool pad_info=vrefp||(argc==3&&std::string_view(argv[2])=="--pad-info");const bool cror=pad_info||(argc==3&&std::string_view(argv[2])=="--cror");const bool mfocrf=cror||(argc==3&&std::string_view(argv[2])=="--mfocrf-defined-mask");const bool rsqrt=mfocrf||(argc==3&&std::string_view(argv[2])=="--rsqrt-analytical");const bool fmadds=rsqrt||(argc==3&&std::string_view(argv[2])=="--fmadds");const bool fmadd=fmadds||(argc==3&&std::string_view(argv[2])=="--fmadd");CHECK(argc==2||fmadd);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
+    CHECK(argc==2||argc==3);const bool texdesc=argc==3&&std::string_view(argv[2])=="--texture-descriptor-metadata";const bool cache=texdesc||(argc==3&&std::string_view(argv[2])=="--texture-cache-metadata");const bool descriptor=cache||(argc==3&&std::string_view(argv[2])=="--xrgb-descriptor-metadata");const bool front=descriptor||(argc==3&&std::string_view(argv[2])=="--front-face-metadata");const bool shade=front||(argc==3&&std::string_view(argv[2])=="--shade-metadata");const bool lbzx_replay=shade||(argc==3&&std::string_view(argv[2])=="--lbzx-replay");const bool vrefp=lbzx_replay||(argc==3&&std::string_view(argv[2])=="--vrefp-analytical");const bool pad_info=vrefp||(argc==3&&std::string_view(argv[2])=="--pad-info");const bool cror=pad_info||(argc==3&&std::string_view(argv[2])=="--cror");const bool mfocrf=cror||(argc==3&&std::string_view(argv[2])=="--mfocrf-defined-mask");const bool rsqrt=mfocrf||(argc==3&&std::string_view(argv[2])=="--rsqrt-analytical");const bool fmadds=rsqrt||(argc==3&&std::string_view(argv[2])=="--fmadds");const bool fmadd=fmadds||(argc==3&&std::string_view(argv[2])=="--fmadd");CHECK(argc==2||fmadd);std::ifstream in(argv[1],std::ios::binary);CHECK(in);
     std::vector<std::uint8_t>b{std::istreambuf_iterator<char>(in),{}};
     {Lv2Process p;CHECK(!p.enable_rsx_idle_barrier_model(255));CHECK(p.enable_rsx_clear_state());CHECK(!p.enable_rsx_idle_barrier_model(1)&&!p.enable_rsx_idle_barrier_model(256));}
     if(!fmadd)for(unsigned mode=0;mode<=20;++mode)direct(b,mode);
-    actual(b,fmadd,fmadds,rsqrt,mfocrf,cror,pad_info,vrefp,lbzx_replay,shade,front,descriptor);
+    actual(b,fmadd,fmadds,rsqrt,mfocrf,cror,pad_info,vrefp,lbzx_replay,shade,front,descriptor,cache,texdesc);
     std::cout<<"idle barrier checks="<<checks<<"\n";return 0;
 }

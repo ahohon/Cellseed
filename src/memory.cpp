@@ -384,6 +384,20 @@ bool Memory::map_mmapper_object(std::uint64_t base) noexcept {
     mmapper_mapped_=true; // no allocation, same physically charged backing
     return true;
 }
+bool Memory::unmap_single_mmapper_object(std::uint64_t base) noexcept {
+    if(base!=mmapper_map_base || !mmapper_mapped_ || mmapper_object_backing_.size()!=mmapper_object_bytes ||
+       second_mmapper_map_base_ || !second_mmapper_backing_.empty())return false;
+    for(auto ea:rsx_ea_)if(ea>=mmapper_map_base && ea<mmapper_map_base+mmapper_object_bytes)return false;
+    mmapper_mapped_=false; // physical handle and quota deliberately survive unmap
+    return true;
+}
+bool Memory::free_unmapped_single_mmapper_object() noexcept {
+    if(mmapper_mapped_ || mmapper_object_backing_.size()!=mmapper_object_bytes ||
+       second_mmapper_map_base_ || !second_mmapper_backing_.empty())return false;
+    for(auto ea:rsx_ea_)if(ea>=mmapper_map_base && ea<mmapper_map_base+mmapper_object_bytes)return false;
+    std::vector<std::uint8_t>().swap(mmapper_object_backing_);
+    return true;
+}
 bool Memory::allocate_second_mmapper_object(std::uint64_t size) noexcept {
     if(!extended_mmapper_quota_ || !sparse_initial_tls_active_ || !mmapper_mapped_ ||
        mmapper_object_backing_.size()!=mmapper_object_bytes || !second_mmapper_backing_.empty() ||

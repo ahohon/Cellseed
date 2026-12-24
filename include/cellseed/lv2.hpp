@@ -236,6 +236,9 @@ struct RsxRasterState {
     std::optional<std::uint32_t> color_mask,mrt_mask,viewport_horizontal,viewport_vertical,clip_min,clip_max,
         clear_color,depth_test,depth_func,shade_model,front_face;
     std::array<std::optional<std::uint32_t>,8> viewport_transform{};
+    // Logical ordered invalidation events only. No texture cache contents or
+    // actual sampling exist in this metadata-only gate.
+    std::uint64_t fragment_texture_invalidation_generation=0,vertex_texture_invalidation_generation=0;
     std::uint64_t packets=0,writes=0;
 };
 struct RsxTransformState {
@@ -258,6 +261,17 @@ struct RsxVertexArrayBinding {
 };
 struct RsxVertexArrays {
     std::array<RsxVertexArrayBinding,16> attributes{};
+    std::uint64_t packets=0,writes=0;
+};
+// Explicit local, normalized linear single-level color texture descriptor
+// metadata. No reads of texture contents or sampling are performed.
+struct RsxTextureDescriptorMetadata {
+    std::optional<std::uint32_t> offset,format,remap,size0,size1,control,filter,wrap;
+    std::uint32_t width=0,height=0,pitch=0,read_span=0;
+    bool complete=false;
+};
+struct RsxTextureMetadataState {
+    std::array<RsxTextureDescriptorMetadata,16> slots{};
     std::uint64_t packets=0,writes=0;
 };
 struct RsxFragmentBinding {
@@ -386,6 +400,8 @@ struct RsxStateReject {
     std::uint32_t staged_clear_packets=0,staged_clear_operations=0;
     std::uint64_t staged_color_pixels=0,staged_depth_pixels=0;
     std::uint32_t staged_primitive_packets=0,staged_primitive_writes=0,staged_invalidations=0;
+    std::uint64_t staged_fragment_texture_generation=0,staged_vertex_texture_generation=0;
+    std::uint32_t staged_texture_packets=0,staged_texture_writes=0,staged_complete_textures=0;
 };
 struct RsxMappedFifoStats {
     std::uint64_t maps=0,unmaps=0,resets=0,publishes=0,nops=0,set_refs=0;
@@ -464,6 +480,8 @@ struct Lv2SpuGroupReference {
     bool started=false;
     std::uint32_t exited_threads=0;
     bool completed=false;
+    bool joined=false;
+    std::uint32_t group_exit_status=0; // actual group status, distinct from each member status
 };
 struct Lv2OwnedEventQueueReference {
     using Event=std::array<std::uint64_t,4>;
@@ -552,6 +570,10 @@ private:
     [[nodiscard]] Stop disconnected_pad_info(Ppu&,Memory&) noexcept;
     std::uint64_t stdout_fstat_errors_=0;
     [[nodiscard]] Stop mmapper_search_map(Ppu&,Memory&) noexcept;
+    bool mmapper_teardown_reference_enabled_=false,mmapper_teardown_started_=false;
+    [[nodiscard]] Stop mmapper_unmap_memory(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop mmapper_free_memory(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop mmapper_free_address(Ppu&,Memory&) noexcept;
     std::optional<MmapperMemoryObject> mmapper_memory_object_;
     bool extended_mmapper_allocation_enabled_=false,second_mmapper_search_map_enabled_=false,second_mmapper_gcm_io_enabled_=false,gcm_label_address_enabled_=false;
     std::optional<MmapperMemoryObject> second_mmapper_object_;
@@ -625,6 +647,10 @@ private:
     [[nodiscard]] bool finish_spu_thread(std::size_t,Lv2RunningSpuReference&,const Result&) noexcept;
     bool owned_event_receive_reference_enabled_=false;
     [[nodiscard]] Stop receive_owned_event(Ppu&,Memory&) noexcept;
+    bool spu_group_join_reference_enabled_=false;
+    [[nodiscard]] Stop join_completed_spu_group(Ppu&,Memory&) noexcept;
+    bool joined_spu_cleanup_reference_enabled_=false;
+    [[nodiscard]] Lv2DormantSpuThreadReference* find_joined_spu_thread(std::uint64_t,Ppu&,Memory&) noexcept;
     bool owned_event_queue_reference_enabled_=false;
     static constexpr std::size_t owned_event_queue_limit_=4;
     std::array<std::optional<Lv2OwnedEventQueueReference>,owned_event_queue_limit_> owned_event_queues_{};
@@ -658,6 +684,7 @@ private:
     std::optional<RsxShaderParameters> rsx_shader_parameters_;
     std::optional<RsxVertexArrays> rsx_vertex_arrays_;
     std::optional<RsxFragmentBinding> rsx_fragment_binding_;
+    std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
     std::optional<RsxClearState> rsx_clear_state_;
     bool rsx_xrgb_clear_probe_=false;
@@ -669,6 +696,7 @@ private:
     bool rsx_shade_model_metadata_enabled_=false;
     bool rsx_front_face_metadata_enabled_=false;
     bool rsx_xrgb_descriptor_metadata_enabled_=false;
+    bool rsx_texture_cache_metadata_enabled_=false;
     std::optional<RsxXrgbHeadlessReadback> rsx_xrgb_headless_readback_;
     std::optional<RsxPrimitiveState> rsx_primitive_state_;
     std::optional<RsxPointBridgeStats> rsx_point_bridge_;
@@ -887,6 +915,14 @@ public:
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_user_event_mailbox_reference_enabled_ || owned_event_receive_reference_enabled_)return false;
         owned_event_receive_reference_enabled_=true;return true;
     }
+    [[nodiscard]] bool enable_spu_group_join_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_exit_reference_enabled_ || spu_group_join_reference_enabled_)return false;
+        spu_group_join_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_joined_spu_cleanup_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_join_reference_enabled_ || !spu_user_event_connection_reference_enabled_ || joined_spu_cleanup_reference_enabled_)return false;
+        joined_spu_cleanup_reference_enabled_=true;return true;
+    }
     [[nodiscard]] const auto& owned_event_queues() const noexcept {return owned_event_queues_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !main_priority_query_enabled_ || !spu_resource_limits_reference_enabled_ || spurs_attribute_reference_enabled_)return false;
@@ -942,6 +978,10 @@ public:
     [[nodiscard]] bool enable_mmapper_search_map() noexcept {
         if(main_cpu_ || thread_pair_ || !mmapper_memory_object_enabled_ || mmapper_search_map_enabled_)return false;
         mmapper_search_map_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_mmapper_teardown_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !mmapper_search_map_enabled_ || mmapper_teardown_reference_enabled_)return false;
+        mmapper_teardown_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_mapped_lwmutex_create() noexcept {
         if(main_cpu_ || thread_pair_ || !mmapper_search_map_enabled_ || mapped_lwmutex_create_enabled_)return false;
@@ -1495,6 +1535,17 @@ public:
            rsx_xrgb_clear_probe_ || rsx_point_bridge_ || headless_flip_ || static1_capture_expected_)return false;
         rsx_xrgb_descriptor_metadata_enabled_=true;return true;
     }
+    // Explicit cache-invalidation event generations, not a physical cache.
+    bool enable_rsx_texture_cache_metadata() noexcept {
+        if(main_cpu_ || !rsx_raster_state_ || rsx_texture_cache_metadata_enabled_ ||
+           rsx_point_bridge_ || rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_texture_cache_metadata_enabled_=true;return true;
+    }
+    bool enable_rsx_texture_descriptor_metadata() noexcept {
+        if(main_cpu_ || !rsx_raster_state_ || rsx_texture_metadata_ || rsx_point_bridge_ ||
+           rsx_xrgb_clear_probe_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_texture_metadata_.emplace();return true;
+    }
     bool enable_rsx_xrgb_backend_label_model(std::uint32_t owned_index) noexcept {
         if(owned_index>=256 || owned_index==1 || !enable_rsx_xrgb_preserve_storage_model())return false;
         rsx_xrgb_backend_label_model_.emplace(RsxXrgbBackendLabelModel{owned_index,{}});return true;
@@ -1648,6 +1699,7 @@ public:
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
     [[nodiscard]] const auto& rsx_transform_state() const noexcept {return rsx_transform_state_;}
     [[nodiscard]] const auto& rsx_raster_state() const noexcept {return rsx_raster_state_;}
+    [[nodiscard]] const auto& rsx_texture_metadata() const noexcept {return rsx_texture_metadata_;}
     [[nodiscard]] const auto& rsx_state_reject() const noexcept {return rsx_state_reject_;}
     [[nodiscard]] const auto& flip_append() const noexcept {return flip_append_;}
     [[nodiscard]] const auto& flip_waiting() const noexcept {return flip_waiting_;}
