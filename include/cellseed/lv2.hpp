@@ -588,6 +588,7 @@ struct Lv2SpuGroupReference {
     bool joined=false;
     std::uint32_t group_exit_status=0; // actual group status, distinct from each member status
     std::uint32_t closed_image_id=0; // historical association, never a live image handle
+    std::uint32_t exception_queue_id=0; // distinct group event, never a thread USER port
 };
 struct Lv2OwnedEventQueueReference {
     using Event=std::array<std::uint64_t,4>;
@@ -596,6 +597,7 @@ struct Lv2OwnedEventQueueReference {
     std::array<std::uint8_t,8> name{};
     std::vector<Event> storage;
     std::uint32_t pending=0,waiters=0,ports=0;
+    std::uint32_t group_exception_refs=0;
 };
 struct Lv2DormantSpuThreadReference {
     std::uint32_t id,group_id,slot,image_id,entry,name_size,option;
@@ -753,6 +755,9 @@ private:
     [[nodiscard]] Stop connect_spu_user_event(std::uint64_t,Ppu&,Memory&) noexcept;
     bool spu_common_event_port_reference_enabled_=false;
     [[nodiscard]] Stop connect_spu_common_event_port(std::uint64_t,Ppu&,Memory&) noexcept;
+    bool spu_group_exception_queue_reference_enabled_=false;
+    [[nodiscard]] Stop connect_spu_group_exception_queue(std::uint64_t,Ppu&,Memory&) noexcept;
+    [[nodiscard]] bool valid_spu_group_exception_connection() const noexcept;
     [[nodiscard]] bool valid_spu_user_event_connections() const noexcept;
     bool spu_group_start_reference_enabled_=false,spu_group_start_arguments_reference_enabled_=false;
     bool spu_group_decrementer_sync_reference_enabled_=false;
@@ -820,6 +825,8 @@ private:
     std::optional<RsxIndexedBackendLabelModel> rsx_indexed_backend_label_model_;
     bool rsx_indexed_flip_submission_enabled_=false;
     std::optional<RsxIndexedPendingFlip> rsx_indexed_pending_flip_;
+    bool gcm_indexed_wait_flip_enqueue_enabled_=false;
+    std::optional<std::uint32_t> gcm_indexed_wait_flip_ea_;
 
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
@@ -852,6 +859,7 @@ private:
     [[nodiscard]] Stop flip_append_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_sdk_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_xrgb_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
+    [[nodiscard]] Stop gcm_indexed_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_xrgb_poll_sleep(const Memory&,bool completed=false) const noexcept;
     [[nodiscard]] bool valid_xrgb_completion_frame(const Memory&) const noexcept;
     [[nodiscard]] bool ready_xrgb_second_frame(const Memory&) const noexcept;
@@ -1042,6 +1050,11 @@ public:
     [[nodiscard]] bool enable_spu_common_event_port_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_user_event_connection_reference_enabled_ || spu_common_event_port_reference_enabled_)return false;
         spu_common_event_port_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_spu_group_exception_queue_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || !owned_event_queue_reference_enabled_ ||
+           spu_group_exception_queue_reference_enabled_)return false;
+        spu_group_exception_queue_reference_enabled_=true;return true;
     }
     [[nodiscard]] bool enable_spu_group_start_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_thread_reference_enabled_ || spu_group_start_reference_enabled_)return false;
@@ -1820,6 +1833,12 @@ public:
            headless_flip_ || experimental_prefix_flip_ || rsx_xrgb_headless_readback_)return false;
         rsx_indexed_flip_submission_enabled_=true;return true;
     }
+    // Independently enable the SDK wait command append, not flip completion.
+    bool enable_gcm_indexed_wait_flip_enqueue() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_indexed_flip_submission_enabled_ || gcm_indexed_wait_flip_enqueue_enabled_)return false;
+        gcm_indexed_wait_flip_enqueue_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& gcm_indexed_wait_flip_ea() const noexcept {return gcm_indexed_wait_flip_ea_;}
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;

@@ -18,7 +18,8 @@ std::vector<std::uint8_t> sphere_fp,torus_fp;
 std::string_view mode;
 bool ref_profile(){return true;}
 bool successful(){return true;}
-bool flip_success(){return mode=="valid";}
+bool wait_mode(){return mode.starts_with("wait-");}
+bool flip_success(){return mode=="valid"||wait_mode();}
 
 #define CHECK(x) do{++checks;if(!(x)){std::cerr<<mode<<":"<<__LINE__<<": " #x "\n";std::abort();}}while(false)
 constexpr unsigned W=1280,H=720,P=5120;
@@ -171,6 +172,7 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
     if(mode!="gate-off"){CHECK(proc.enable_rsx_indexed_backend_label_model(254));CHECK(!proc.enable_rsx_indexed_backend_label_model(254));}
     if(mode!="flip-gate-off"){CHECK(proc.enable_rsx_indexed_flip_submission());CHECK(!proc.enable_rsx_indexed_flip_submission());}
 
+    if(wait_mode()){CHECK(proc.enable_gcm_indexed_wait_flip_enqueue());CHECK(!proc.enable_gcm_indexed_wait_flip_enqueue());}
     CHECK(p.enable_analytical_vrsqrte());CHECK(p.enable_mfocrf_defined_mask());CHECK(p.enable_analytical_vrefp());
     bool first=false,second=false,finished=false,flip_enqueued=false,third=false;std::uint64_t retired=0;Lv2Result r{};
     std::optional<std::array<std::uint32_t,1024>> pending_labels;std::optional<std::uint64_t> pending_clock;
@@ -356,6 +358,83 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
         if(finished){
             if(const auto* imp=proc.imports().at_trap(pc)){++post_imports;
                 std::cout<<"POST original import "<<imp->library<<":"<<std::hex<<imp->nid<<" pc="<<pc<<" r3="<<p.gpr[3]<<" r4="<<p.gpr[4]<<" r5="<<p.gpr[5]<<" r6="<<p.gpr[6]<<std::dec<<" retired_before="<<retired<<"\n";}
+            if(const auto* imp=proc.imports().at_trap(pc);imp&&imp->gcm_wait_flip()&&wait_mode()){
+                CHECK(third&&flip_enqueued&&retired==5212283&&proc.import_calls()==157&&proc.rsx_indexed_pending_flip());
+                constexpr auto context=Memory::rsx_device_base;
+                const auto current=m.read(context+8,4);
+                CHECK(current==ea+0x1d04&&p.gpr[3]==context);
+                if(mode=="wait-bad-context")p.gpr[3]=context+4u;
+                if(mode=="wait-high-context")p.gpr[3]=(std::uint64_t{1}<<32)|context;
+                if(mode=="wait-bad-callback")m.write(context+12,4,0);
+                if(mode=="wait-stale-current")m.write(context+8,4,current+4u);
+                if(mode=="wait-stale-owner-label")m.write(bank+0xfe0,4,0u);
+                if(mode=="wait-stale-flip-id")m.write(current-4,4,1u);
+                if(mode=="wait-stale-get")m.write(put+4,4,0x1cecu);
+                if(mode=="wait-short-range")m.write(context+4,4,current+8u);
+                const auto old_registers=p.gpr;const auto old_wait_labels=labels(m);
+                const auto old_clock=proc.clock_us();
+                std::array<std::uint32_t,7> old_words{};
+                for(unsigned j=0;j<old_words.size();++j)old_words[j]=static_cast<std::uint32_t>(m.read(current-8+4*j,4));
+                std::array<std::uint32_t,4> old_context{};
+                for(unsigned j=0;j<old_context.size();++j)old_context[j]=static_cast<std::uint32_t>(m.read(context+4*j,4));
+                std::array<std::uint32_t,3> old_control{};
+                for(unsigned j=0;j<old_control.size();++j)old_control[j]=static_cast<std::uint32_t>(m.read(put+4*j,4));
+                std::array<std::vector<std::uint8_t>,spans.size()> save;
+                for(unsigned z=0;z<spans.size();++z)save[z]=snapshot(m,spans[z]);
+                const auto save_font=snapshot(m,font_color);
+                const auto old_pending=*proc.rsx_indexed_pending_flip();
+                r=proc.run(p,m,1);retired+=r.cpu.retired;
+                const bool yes=mode=="wait-valid";
+                const bool preflight=mode=="wait-bad-callback"||mode=="wait-stale-get"||mode=="wait-short-range";
+                CHECK(r.cpu.reason==(yes?Stop::budget:Stop::model_limit)&&r.cpu.retired==(preflight?0u:1u)&&retired==(preflight?5212283u:5212284u)&&proc.import_calls()==(preflight?157u:158u));
+                CHECK(p.gpr==old_registers&&labels(m)==old_wait_labels&&proc.clock_us()==old_clock);
+                CHECK(proc.rsx_fifo_stats().publishes==3&&proc.flip_waiting()->status_known&&!proc.flip_waiting()->done);
+                const auto& pending=*proc.rsx_indexed_pending_flip();
+                CHECK(pending.context_id==old_pending.context_id&&pending.selected.descriptor==old_pending.selected.descriptor&&pending.guest_put==old_pending.guest_put&&pending.guest_ref==old_pending.guest_ref&&pending.flip_io==old_pending.flip_io&&pending.backend_index==old_pending.backend_index&&pending.backend_value==old_pending.backend_value);
+                for(unsigned j=0;j<old_context.size();++j)CHECK(m.read(context+4*j,4)==old_context[j]+(yes&&j==2?12u:0u));
+                for(unsigned j=0;j<old_control.size();++j)CHECK(m.read(put+4*j,4)==old_control[j]);
+                if(yes){old_words[2]=0x00080064u;old_words[3]=0x10u;old_words[4]=0;CHECK(proc.gcm_indexed_wait_flip_ea()==current);}
+                else CHECK(!proc.gcm_indexed_wait_flip_ea());
+                for(unsigned j=0;j<old_words.size();++j)CHECK(m.read(current-8+4*j,4)==old_words[j]);
+                for(unsigned z=0;z<spans.size();++z)CHECK(snapshot(m,spans[z])==save[z]);
+                CHECK(snapshot(m,font_color)==save_font);
+                std::cout<<"INDEXED WAIT "<<mode<<" outcome="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" controls/labels/clock/guarded bytes/void registers unchanged, no completion\n";
+                if(yes){
+                    bool next_put=false;std::vector<std::uint8_t> batch;
+                    const auto& d1=*proc.display_setup()->buffers[1];
+                    CHECK(d1.offset==0xf1f6f80u&&d1.pitch==5120u&&d1.width==W&&d1.height==H);
+                    const auto before_buffer_1=snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n});
+                    for(unsigned j=0;j<1000000;++j){
+                        const auto pc2=p.pc;
+                        if(const auto* next=proc.imports().at_trap(pc2))std::cout<<"WAIT NEXT import "<<next->library<<":"<<std::hex<<next->nid<<" pc="<<pc2<<" r3="<<p.gpr[3]<<" r4="<<p.gpr[4]<<std::dec<<" retired_before="<<retired<<"\n";
+                        std::uint32_t op2=0;
+                        if(m.fetch32(pc2,op2)&&pc2==0x1afb8&&op2==0x913f0000u&&p.gpr[31]==put){
+                            CHECK(!next_put&&retired==5253250&&proc.import_calls()==170&&m.read(put,4)==0x1d04u&&m.read(put+4,4)==0x1d04u&&p.gpr[9]==0x2928u);
+                            next_put=true;
+                            std::cout<<"WAIT NEXT PUT prior="<<std::hex<<m.read(put+4,4)<<" next="<<p.gpr[9]<<std::dec<<" retired="<<retired<<"\n";
+                            for(std::uint32_t io=0x1d04u;io<0x2928u;io+=4){
+                                const auto word=m.read_rsx_io_word(io);CHECK(word&&m.read(ea+io,4)==*word);
+                                for(unsigned k=0;k<4;++k)batch.push_back(static_cast<std::uint8_t>(*word>>(24-8*k)));
+                            }
+                            CHECK(batch.size()==777u*4u&&be(batch,0)==0x80064u&&be(batch,4)==0x10u&&be(batch,8)==0u&&be(batch,0x3c)==d1.offset);
+                            CHECK(be(batch,batch.size()-16)==0x41d6cu&&be(batch,batch.size()-12)==0xfe0u&&be(batch,batch.size()-8)==0x41d70u&&be(batch,batch.size()-4)==0x20000u);
+                            write(outdir/"actual-fourth-fifo.bin",batch);
+                        }
+                        r=proc.run(p,m,1);retired+=r.cpu.retired;
+                        if(r.cpu.reason!=Stop::budget)break;
+                    }
+                    std::cout<<"WAIT NEXT natural stop="<<name(r.cpu.reason)<<" retired="<<retired<<" imports="<<proc.import_calls()<<" pc="<<std::hex<<r.cpu.pc<<" opcode="<<r.cpu.opcode<<" detail="<<r.cpu.detail<<" CURRENT="<<m.read(context+8,4)<<" PUT="<<m.read(put,4)<<" GET="<<m.read(put+4,4)<<std::dec<<" publishes="<<proc.rsx_fifo_stats().publishes<<"\n";
+                    CHECK(next_put&&r.cpu.reason==Stop::model_limit&&retired==5253251&&proc.import_calls()==170&&r.cpu.pc==0x1afb8u&&r.cpu.opcode==0x913f0000u);
+                    CHECK(m.read(put,4)==0x2928u&&m.read(put+4,4)==0x1d04u&&m.read(put+8,4)==UINT32_MAX&&m.read(context+8,4)==ea+0x2928u);
+                    CHECK(proc.rsx_fifo_stats().publishes==3&&proc.flip_waiting()->status_known&&!proc.flip_waiting()->done&&proc.clock_us()==old_clock);
+                    CHECK(proc.flip_waiting()->waiting_queries==0&&proc.flip_waiting()->completed_queries==0&&labels(m)==old_wait_labels&&calls==2&&font_calls==1);
+                    CHECK(proc.rsx_indexed_pending_flip()&&proc.rsx_indexed_pending_flip()->selected.id==0u);
+                    CHECK(snapshot(m,spans[0])==save[0]&&snapshot(m,spans[1])==save[1]&&snapshot(m,{Memory::rsx_local_base+static_cast<std::uint64_t>(d1.offset),n})==before_buffer_1);
+                    CHECK(proc.rsx_state_reject()&&proc.rsx_state_reject()->io==0x1d04u);
+                    std::cout<<"Fourth original 777 words (3108 bytes) with queued acquire, buffer1 surface and label254 value2; no draw consumed or new render, guard A0/A1/Z unchanged\n";
+                }
+                return;
+            }
             if(const auto* imp=proc.imports().at_trap(pc);imp&&imp->gcm_sdk_flip()){
                 CHECK(!flip_enqueued&&proc.flip_append()->commands==0&&proc.flip_waiting()->status_known&&!proc.flip_waiting()->done&&p.gpr[3]==Memory::rsx_device_base&&p.gpr[4]==0);
                 const auto current=m.read(Memory::rsx_device_base+8,4),prior_put=m.read(put,4),prior_get=m.read(put+4,4),prior_ref=m.read(put+8,4);
@@ -402,10 +481,10 @@ void run_original(const std::vector<std::uint8_t>& b,const std::filesystem::path
 }
 int main(int argc,char** argv){
     CHECK(argc==8||argc==9);
-    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());}
+    {Lv2Process p;CHECK(!p.enable_rsx_indexed_flip_submission());CHECK(!p.enable_gcm_indexed_wait_flip_enqueue());}
     auto b=read(argv[1]);auto fifo=read(argv[2]);auto expected=read(argv[4]);auto depth=read(argv[5]);sphere_fp=read(argv[6]);torus_fp=read(argv[7]);
     CHECK(expected.size()==W*H*3&&depth.size()==W*H*4&&sphere_fp.size()==640&&torus_fp.size()==640);
-    constexpr std::array<std::string_view,10> modes{"valid","flip-gate-off","flip-bad-depth","flip-bad-blend","flip-bad-header","flip-wrong-id","flip-truncated","flip-late-tail","flip-label-stale","flip-current-stale"};
+    constexpr std::array<std::string_view,19> modes{"valid","flip-gate-off","flip-bad-depth","flip-bad-blend","flip-bad-header","flip-wrong-id","flip-truncated","flip-late-tail","flip-label-stale","flip-current-stale","wait-valid","wait-bad-context","wait-high-context","wait-bad-callback","wait-stale-current","wait-stale-owner-label","wait-stale-flip-id","wait-stale-get","wait-short-range"};
     if(argc==9){mode=argv[8];CHECK(std::find(modes.begin(),modes.end(),mode)!=modes.end());run_original(b,argv[3],fifo,expected,depth);}
     else for(auto m0:modes){mode=m0;run_original(b,argv[3],fifo,expected,depth);}
     std::cout<<"original-indexed-pending-flip checks="<<checks<<"; explicit uncalibrated ideal render and synchronous label, no physical frame/flip claim\n";

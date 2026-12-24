@@ -3535,4 +3535,16 @@ test-public-psl1ght-rsxtest-original-pending-flip: $(OBJ) $(RSX_ORDERED_BUILD)/f
 	mkdir -p $(BUILD)/original-pending-flip-output
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(RSX_ORDERED_BUILD)" -I"$(RSX_ORDERED_SRC)" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" -I"$(RSX_FONT_SRC)" tests/original_rsxtest_pending_flip_tests.cpp "$(RSX_ORDERED_SRC)/indexed_draw.cpp" "$(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp" "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/original-pending-flip-tests
 	$(BUILD)/original-pending-flip-tests "$(RSXTEST_ELF)" "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" "$(BUILD)/original-pending-flip-output" "$(INDEXED_FONT_EXPECTED_RGB)" "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" $(RSXTEST_PENDING_FLIP_MODE)
-	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = valid ]; then printf '%s  %s\n' 3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e "$(BUILD)/original-pending-flip-output/actual-third-fifo.bin" | sha256sum -c -; fi
+	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = valid ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-valid ]; then printf '%s  %s\n' 3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e "$(BUILD)/original-pending-flip-output/actual-third-fifo.bin" | sha256sum -c -; fi
+	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = wait-valid ]; then printf '%s  %s\n' 83dd0324b0d1340e28fa23213add6cf6bfa6d9f588b2b3442b7e6390fee04ee5 "$(BUILD)/original-pending-flip-output/actual-fourth-fifo.bin" | sha256sum -c -; fi
+
+# Group exception attachment is separate from all-thread USER-port bindings.
+.PHONY: test-public-psl1ght-spu-group-exception-queue
+$(BUILD)/spu_group_exception_owned_tests: tests/optional/spu_group_exception_owned_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+test-public-psl1ght-spu-group-exception-queue: $(BUILD)/spu_group_exception_owned_tests $(BUILD)/inspect_psl1ght_spurs_startup
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243"; assert hashlib.sha256(open(sys.argv[2],"rb").read()).hexdigest()=="a50b47b6376ad32d495ca58d4be3417c2c34688817822fcb373c78a06c3122d6"' "$(SPUTHREAD_ELF)" "$(SPURS_ELF)"
+	$(BUILD)/spu_group_exception_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review > "$(BUILD)/spurs-exception-queue-gate-off.log"
+	$(BUILD)/inspect_psl1ght_spurs_startup "$(SPURS_ELF)" --spu-limits-instance-review-exception-queue > "$(BUILD)/spurs-exception-queue-gate-on.log"
+	$(PYTHON) -c 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_bytes()==pathlib.Path(sys.argv[2]).read_bytes()' "$(BUILD)/spurs-exception-queue-gate-off.log" "$(BUILD)/spurs-exception-queue-gate-on.log"

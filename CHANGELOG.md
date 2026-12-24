@@ -2,6 +2,11 @@
 
 ## 0.61
 
+### Same-version original indexed wait enqueue and dormant SPU exception ownership
+
+- Separate opt-in indexed SDK `gcmSetWaitFlip` append (three dwords) preserves the committed third PUT, pending descriptor, labels, clock and registers. Actual original fourth PUT boundary: 5,253,251 PPU / 170 imports, PUT0x2928, GET0x1d04; 777 words (3,108 bytes) SHA-256 `83dd0324b0d1340e28fa23213add6cf6bfa6d9f588b2b3442b7e6390fee04ee5`. Buffer 1 draw commands are queued only; buffer 0 remains WAITING, both color and depth contents unchanged. No second rendered frame, completion or timing.
+- Explicit dormant SPU group exception queue raw185/186 type2: 42 scenarios / 14,569,364 checks, distinct queue references and ownership, group teardown and queue destruction controls. No exception producer or delivery. Earlier common-port reference unchanged; actual original SPURS initializer still refuses at its prior boundary with gate on/off.
+
 ### Same-version actual original pending flip publication
 
 - Actual SDK enqueue only and authentic PPU third PUT, six words/24 bytes SHA3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e. Separate explicit one-shot pending gate validates genuine prior label, surface/display and context; restores depth1/blend0, GET=PUT1d04, three publications, pending buffer0 while WAITING. Authored perturbation controls plus unchanged original: 27,669,056 checks / 10 modes; strict FEAC1cfc refusal retained. Original natural stop gcmSetWaitFlip983fb9aa PC1ff04c8 at PPU5212284/158. No physical flip status, readback, timing or present; ideal uncertainty sticky.

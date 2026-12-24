@@ -3180,6 +3180,63 @@ Stop Lv2Process::gcm_xrgb_logical_timestamp_import(Ppu& p,Memory& m) noexcept {
         return Stop::model_limit;
     p.gpr[3]=live;++count;return Stop::running;
 }
+Stop Lv2Process::gcm_indexed_wait_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
+    // Only the explicit, owned indexed pending submission permits this void SDK append.
+    // This does not consume any queue, produce a completion, or modify labels.
+    if(main_cpu_!=&p || main_memory_!=&m || terminal_ || thread_pair_ ||
+       gcm_indexed_wait_flip_ea_ || !rsx_indexed_pending_flip_ ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+       flip_waiting_->resets!=1 || flip_waiting_->completed_queries ||
+       !flip_append_ || flip_append_->commands!=1 || !gcm_first_segment_ ||
+       !rsx_context_ || !rsx_context_->fifo_ready || rsx_context_->pending ||
+       !m.has_rsx_context() || !m.has_rsx_device() || !display_setup_ ||
+       !rsx_surface_state_ || !rsx_surface_state_->complete ||
+       !rsx_indexed_backend_label_model_ || !rsx_indexed_backend_label_model_->committed ||
+       !rsx_idle_barrier_model_ || !rsx_idle_barrier_model_->committed ||
+       rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || rsx_fifo_stats_.publishes!=3)
+        return Stop::model_limit;
+    const auto& g=*gcm_first_segment_;
+    const auto& f=*rsx_indexed_pending_flip_;
+    const auto& ctx=*rsx_context_;
+    const auto& prior=*rsx_indexed_backend_label_model_->committed;
+    const auto& d=f.selected.descriptor;
+    const auto& surface=*rsx_surface_state_;
+    const auto begin=m.read(g.context,4),end=m.read(g.context+4,4),current=m.read(g.context+8,4);
+    if(f.context_id!=ctx.id || prior.context_id!=ctx.id || prior.output_get!=f.input_get ||
+       f.selected.id>=display_setup_->buffers.size() || !display_setup_->buffers[f.selected.id] ||
+       *display_setup_->buffers[f.selected.id]!=d || !surface.offset[0] || !surface.pitch[0] ||
+       *surface.offset[0]!=d.offset || *surface.pitch[0]!=d.pitch || surface.width!=d.width || surface.height!=d.height ||
+       !f.uncalibrated_render || !f.uncalibrated_reference_init || !f.uncalibrated_dither_quantization ||
+       f.backend_index>=256 || f.backend_index==1 || f.backend_index==rsx_idle_barrier_model_->owned_index ||
+       f.backend_index!=prior.release.index || f.backend_index!=rsx_indexed_backend_label_model_->owned_index ||
+       f.backend_value!=prior.release.value || m.data_prefix(reports+16u*f.backend_index,16,false)!=16 ||
+       m.read(reports+16u*f.backend_index,4)!=f.backend_value ||
+       p.gpr[3]!=g.context || m.data_prefix(g.context,16,true)!=16 ||
+       begin!=g.io+GcmFirstSegment::first_begin || end!=g.io+GcmFirstSegment::first_end ||
+       m.read(g.context+12,4)!=g.callback || current<begin || current>end || end-current<12u ||
+       (current&3u) || current!=static_cast<std::uint64_t>(g.io)+f.guest_put ||
+       f.guest_get!=f.guest_put || f.guest_get!=f.flip_io+8u ||
+       ctx.fifo_get!=f.guest_get || ctx.fifo_ref!=f.guest_ref ||
+       m.read(put,4)!=f.guest_put || m.read(get,4)!=f.guest_get || m.read(ref,4)!=f.guest_ref ||
+       flip_append_->last_ea!=g.io+f.flip_io || flip_append_->last_id!=f.selected.id ||
+       m.read_rsx_io_word(f.flip_io)!=0x0004feacu || m.read_rsx_io_word(f.flip_io+4u)!=f.selected.id ||
+       !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) || !m.covers(current,12) ||
+       m.rsx_io_offset(current)!=current-g.io || m.rsx_io_offset(current+4u)!=current+4u-g.io ||
+       m.rsx_io_offset(current+8u)!=current+8u-g.io)
+        return Stop::model_limit;
+    const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height-1u)+static_cast<std::uint64_t>(d.width)*4u;
+    const auto local=m.rsx_local_size();
+    if(!d.width || !d.height || d.width>1280u || d.height>720u || d.pitch<d.width*4u ||
+       d.offset>=local || span>local-d.offset || surface.color_span!=span ||
+       m.data_prefix(Memory::rsx_local_base+static_cast<std::uint64_t>(d.offset),span,false)!=span)
+        return Stop::model_limit;
+    m.write(current,4,0x00080064u); // incrementing count=2 offset/acquire
+    m.write(current+4,4,0x10u);     // reserved flip slot1; not released here
+    m.write(current+8,4,0u);
+    m.write(g.context+8,4,current+12u);
+    gcm_indexed_wait_flip_ea_=static_cast<std::uint32_t>(current);
+    return Stop::running; // void: all argument registers unchanged
+}
 Stop Lv2Process::gcm_xrgb_wait_flip_enqueue_import(Ppu& p,Memory& m) noexcept {
     // Explicit reference-model void enqueue of contiguous offset/acquire
     // registers. Strict/default and other profiles still refuse this import.
@@ -3974,7 +4031,21 @@ Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
     }
     close_spu_thread_references();m.close_spu_group_context();spu_group_reference_.reset();p.gpr[3]=0;return Stop::running;
 }
+bool Lv2Process::valid_spu_group_exception_connection() const noexcept {
+    const auto id=spu_group_reference_?spu_group_reference_->exception_queue_id:0;
+    bool found=false;
+    for(const auto& queue:owned_event_queues_)if(queue){
+        const bool attached=id && queue->id==id;
+        if(queue->group_exception_refs!=(attached?1u:0u))return false;
+        if(attached){
+            if(found || queue->type!=1)return false;
+            found=true;
+        }
+    }
+    return !id || (found && spu_group_exception_queue_reference_enabled_ && !spu_group_reference_->started);
+}
 bool Lv2Process::valid_spu_user_event_connections() const noexcept {
+    if(!valid_spu_group_exception_connection())return false;
     std::array<std::uint32_t,owned_event_queue_limit_> connections{};
     for(const auto& t:spu_thread_references_)if(t)for(auto id:t->user_event_connections)if(id){
         bool found=false;
@@ -3987,6 +4058,10 @@ bool Lv2Process::valid_spu_user_event_connections() const noexcept {
 void Lv2Process::close_spu_thread_references() noexcept {
     for(auto& active:running_spu_references_)active.reset();
     next_running_spu_=0;
+    if(spu_group_reference_ && spu_group_reference_->exception_queue_id){
+        for(auto& q:owned_event_queues_)if(q&&q->id==spu_group_reference_->exception_queue_id&&q->group_exception_refs){--q->group_exception_refs;break;}
+        spu_group_reference_->exception_queue_id=0;
+    }
     // The group destroy path preflights all references. Process exit always
     // releases the entire queue registry after these thread records.
     for(auto& thread:spu_thread_references_)if(thread){
@@ -4184,9 +4259,42 @@ Stop Lv2Process::connect_spu_common_event_port(std::uint64_t number,Ppu& p,Memor
     }else return Stop::model_limit;
     p.gpr[3]=0;return Stop::running;
 }
+Stop Lv2Process::connect_spu_group_exception_queue(std::uint64_t number,Ppu& p,Memory& m) noexcept {
+    // Public PSL1GHT raw185/186, SPU_THREAD_GROUP_EVENT_EXCEPTION (2).
+    // Only the distinct owned dormant group-to-PPU-queue connection. No
+    // exception producer, delivery, scheduler, or privileged interrupt.
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
+       !spu_group_reference_ || !spu_image_reference_ || !valid_spu_user_event_connections())return Stop::model_limit;
+    auto& group=*spu_group_reference_;
+    if(p.gpr[3]!=group.id || group.started || !group.count || group.initialized_threads!=group.count ||
+       group.count>spu_thread_references_.size() || m.spu_group_context_backing().size()!=group.context_bytes)return Stop::model_limit;
+    for(std::size_t i=0;i<spu_thread_references_.size();++i){
+        const auto& t=spu_thread_references_[i];
+        if(running_spu_references_[i])return Stop::model_limit;
+        if(i>=group.count){if(t)return Stop::model_limit;continue;}
+        if(!t || !t->context || t->slot!=i || t->group_id!=group.id || t->image_id!=spu_image_reference_->id)return Stop::model_limit;
+    }
+    const auto type=number==185?p.gpr[5]:p.gpr[4];
+    if(type!=2)return Stop::model_limit;
+    if(number==185){
+        if(group.exception_queue_id)return Stop::model_limit;
+        for(auto& q:owned_event_queues_)if(q&&q->id==p.gpr[4]){
+            if(q->type!=1 || q->pending || q->waiters || q->group_exception_refs || q->storage.size()!=q->capacity)return Stop::model_limit;
+            group.exception_queue_id=q->id;++q->group_exception_refs;p.gpr[3]=0;return Stop::running;
+        }
+    }else if(number==186){
+        if(!group.exception_queue_id)return Stop::model_limit;
+        for(auto& q:owned_event_queues_)if(q&&q->id==group.exception_queue_id){
+            if(q->type!=1 || q->pending || q->waiters || q->group_exception_refs!=1 || q->storage.size()!=q->capacity)return Stop::model_limit;
+            group.exception_queue_id=0;--q->group_exception_refs;p.gpr[3]=0;return Stop::running;
+        }
+    }
+    return Stop::model_limit;
+}
 Stop Lv2Process::start_spu_group(Ppu& p,Memory& m) noexcept {
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !spu_group_reference_ || !spu_image_reference_ ||
        p.gpr[3]!=spu_group_reference_->id || spu_group_reference_->started ||
+       spu_group_reference_->exception_queue_id || // exception delivery is outside this dormant profile
        spu_group_reference_->initialized_threads!=spu_group_reference_->count ||
        m.spu_group_context_backing().size()!=spu_group_reference_->context_bytes || !valid_spu_user_event_connections())return Stop::model_limit;
     // Parameter-only MFC reference needs genuine first owned RW mapping.
@@ -4542,9 +4650,9 @@ Stop Lv2Process::receive_owned_event(Ppu& p,Memory& m) noexcept {
     return Stop::model_limit;
 }
 Stop Lv2Process::destroy_owned_event_queue(Ppu& p,Memory& m) noexcept {
-    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || p.gpr[4])return Stop::model_limit;
+    if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || p.gpr[4] || !valid_spu_group_exception_connection())return Stop::model_limit;
     for(auto& q:owned_event_queues_)if(q&&q->id==p.gpr[3]){
-        if(q->pending||q->ports||q->waiters||q->storage.size()!=q->capacity)return Stop::model_limit;
+        if(q->pending||q->ports||q->waiters||q->group_exception_refs||q->storage.size()!=q->capacity)return Stop::model_limit;
         q.reset();p.gpr[3]=0;return Stop::running;
     }
     return Stop::model_limit;
@@ -5886,6 +5994,8 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
                 ?gcm_debug_output_import(ppu,memory)
                 :rsx_xrgb_logical_timestamp_reads_ && imp->gcm_timestamp()
                 ?gcm_xrgb_logical_timestamp_import(ppu,memory)
+                :gcm_indexed_wait_flip_enqueue_enabled_ && imp->gcm_wait_flip()
+                ?gcm_indexed_wait_flip_enqueue_import(ppu,memory)
                 :gcm_xrgb_wait_flip_enqueue_enabled_ && imp->gcm_wait_flip()
                 ?gcm_xrgb_wait_flip_enqueue_import(ppu,memory)
                 :gcm_sdk_flip_enqueue_enabled_ && imp->gcm_sdk_flip()
@@ -5979,6 +6089,13 @@ Lv2Result Lv2Process::run(Ppu& ppu, Memory& memory, std::uint64_t budget) {
         case 184: { // sys_spu_thread_write_snr
             if(!spu_signal_wait_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
             const auto outcome=write_spu_thread_signal(ppu,memory);
+            if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
+            break;
+        }
+        case 185: // sys_spu_thread_group_connect_event (exception only)
+        case 186: { // sys_spu_thread_group_disconnect_event
+            if(!spu_group_exception_queue_reference_enabled_){trap.reason=Stop::unhandled_syscall;terminal_=Lv2Result{trap,number};return *terminal_;}
+            const auto outcome=connect_spu_group_exception_queue(number,ppu,memory);
             if(outcome!=Stop::running){trap.reason=outcome;terminal_=Lv2Result{trap,number};return *terminal_;}
             break;
         }
