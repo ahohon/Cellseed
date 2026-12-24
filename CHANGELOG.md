@@ -2,6 +2,22 @@
 
 ## 0.61
 
+### Same-version actual original pending flip publication
+
+- Actual SDK enqueue only and authentic PPU third PUT, six words/24 bytes SHA3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e. Separate explicit one-shot pending gate validates genuine prior label, surface/display and context; restores depth1/blend0, GET=PUT1d04, three publications, pending buffer0 while WAITING. Authored perturbation controls plus unchanged original: 27,669,056 checks / 10 modes; strict FEAC1cfc refusal retained. Original natural stop gcmSetWaitFlip983fb9aa PC1ff04c8 at PPU5212284/158. No physical flip status, readback, timing or present; ideal uncertainty sticky.
+
+### Same-version actual original spuparallel process exit
+
+- Separate quiescent historical mapping teardown gate: 20 direct cases / 4,656,860 checks, exact all-member STOP0x102, owned MFC context with two GET/three PUT/three consumed tags, no pending latches, faults, signals or waits; existing mapping/ownership guards intact. Actual unchanged open spuparallel unmaps ID08000001, frees exact 1 MiB physical backing, releases VA, genuine process exit e6f2c1e7 PC1ff034c status0. PPU107333/311, six SPU285 each, TTY1069 with 24 doubled values, image/group/queue/thread/mapping owners absent, original quota32MiB recovered. Earlier image-close-only gate still refuses unmap. SFX experimental taint retained; no game or physical timing claim.
+
+### Same-version actual original RSXTest second publication
+
+- Genuine original unmodified open RSXTest PPU 5,212,039/153, second PUT GET1030→1cec, 815 words/226 packets, 4096 indexed triangles, 116954 geometry FP depth passes, 4 font QUADS and 288 samples/201 transparent/87 changed. All 921600 RGB/depth pixels match the independent ideal model; actual synchronous owned backend label254 0→1 after four ordered invalidate packets, all other labels/backing guarded. Explicit reference-init/dither uncertainty retained. Actual PPU continues to gcmSetFlip dc09357e; no physical flip or game.
+
+### Same-version actual joined SPU image close
+
+- Separate opt-in owned image retirement after all real STOP0x102 and genuine join. Direct20/150,761, old cleanup21/174,859, original exact guarded 4,194,304 private LS/group backing/mapping bytes. Real PPU107020/303, TTY1069, `Closing image... 00000000`, exact image quota +65536; all six completed owner/event states retained. Natural next mapper unmap import4643ba6e PC1ff024c still refuses. No fabricated teardown or process exit; historical association is not a live image handle, no restart.
+
 ### Same-version actual authored geometry/font and six-SPU fenced synchronization
 
 - Three ordered authored scopes in a real guest PUT: 4,096 indexed triangles, 116,954 geometry depth-pass FP calls, four font QUADS, 288 covered / 201 transparent / 87 foreground and changed pixels. Guest exit0 at 374856/2; 90,143 nonzero RGB pixels. All 2,764,800 RGB bytes independently matched and all 3,686,400 Z24S8 bytes retain the two-geometry-scope output. Whole-batch rollback for unsupported tail, inter-scope clear, renderer refusal and private attachment corruption. 4,608,450 strict authored checks; separate combined reference-init variant 4,608,174 checks, guest exit0 at 374772/2, identical RGB/Z and all independent probes, failed late callback leaves live state unchanged. Final committed depth test0, blend1 and logic0 match the real guest packets; negative controls compare previous state exactly. No original full PUT, display flip or commercial frame.

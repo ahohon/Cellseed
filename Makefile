@@ -3484,3 +3484,55 @@ test-reference-font:
 	cmp $(BUILD)/font-three-output/live-owned-three.z24s8.bin $(BUILD)/reference-three-output/live-owned-three.z24s8.bin
 	cmp $(BUILD)/font-three-output/live-owned-three.probe.txt $(BUILD)/reference-three-output/live-owned-three.probe.txt
 	$(PYTHON) -B $(RSX_FONT_SRC)/oracle.py "$(FONT_WITNESS_DIR)" "$(INDEXED_OFFLINE_RGB)" "$(BUILD)/reference-three-output/live-owned-three"
+
+# Image backing retirement after actual completed joined one-shot group.
+$(BUILD)/spu_joined_image_close_tests: tests/optional/spu_joined_image_close_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_spuparallel_image_close: tools/inspect_spuparallel_image_close.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-image-close
+test-public-psl1ght-spuparallel-image-close: $(BUILD)/spu_joined_image_close_tests $(BUILD)/inspect_spuparallel_image_close $(BUILD)/inspect_spuparallel_sync_putf $(BUILD)/spu_cleanup_owned_tests
+	$(PYTHON) -c 'import hashlib,sys; assert [hashlib.sha256(open(p,"rb").read()).hexdigest() for p in sys.argv[1:]]==["b15c035f167aa0a8c1a1fffc0e662b657e4ea754ba0dad80dd2c5f0bc9d21243","31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"]' "$(SPUTHREAD_ELF)" "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_cleanup_owned_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/spu_joined_image_close_tests "$(SPUTHREAD_ELF)"
+	$(BUILD)/inspect_spuparallel_sync_putf "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-dma-sync-putf
+	$(BUILD)/inspect_spuparallel_image_close "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-joined-image-close
+
+# Unchanged open RSXTest second real PUT; explicit reference-init/ideal-RNE
+# original guest buffer and synchronous ordered owned label, not a flip.
+# Regenerate the existing pinned FIFO/font/ideal model witnesses first.
+RSXTEST_SECOND_PUT_MODE ?=
+.PHONY: test-public-psl1ght-rsxtest-original-second-put
+test-public-psl1ght-rsxtest-original-second-put: $(OBJ) $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
+	@test -n "$(RSXTEST_ELF)" -a -n "$(FONT_WITNESS_DIR)" -a -n "$(INDEXED_FONT_EXPECTED_RGB)"
+	cd "$(FONT_WITNESS_DIR)" && sha256sum -c "$(abspath $(RSX_FONT_SRC)/WITNESS-SHA256.txt)"
+	printf '%s  %s\n' b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b "$(RSXTEST_ELF)" af75b5285dd606a0b8ad0f8aa165af820c7e527ace11bff4c9b93eb654620693 "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" 488c99f6121c280e23b0977938b5d297850a808f633e4442130d571b14a130fb "$(INDEXED_FONT_EXPECTED_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" 1716933593de23c305a04d27399ccf42c75f338add56bca91c7428fcf973d8c2 "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" 692e051ef3b6b3b4ec3737c56e64fa4946134078f51dfc7d9a16ebe239ece015 "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" | sha256sum -c -
+	mkdir -p $(BUILD)/original-second-put-output
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(RSX_ORDERED_BUILD)" -I"$(RSX_ORDERED_SRC)" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" -I"$(RSX_FONT_SRC)" tests/original_rsxtest_second_put_tests.cpp "$(RSX_ORDERED_SRC)/indexed_draw.cpp" "$(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp" "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/original-second-put-tests
+	$(BUILD)/original-second-put-tests "$(RSXTEST_ELF)" "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" "$(BUILD)/original-second-put-output" "$(INDEXED_FONT_EXPECTED_RGB)" "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" $(RSXTEST_SECOND_PUT_MODE)
+	@if [ -z "$(RSXTEST_SECOND_PUT_MODE)" ] || [ "$(RSXTEST_SECOND_PUT_MODE)" = valid ]; then $(PYTHON) -B $(RSX_FONT_SRC)/oracle.py "$(FONT_WITNESS_DIR)" "$(BUILD)/rsxtest-ideal-raster/separate-shaded.rgb.bin" "$(BUILD)/original-second-put-output/original-second-put"; fi
+
+# Separate quiescent joined mapping teardown after real image close.
+$(BUILD)/spu_joined_mapping_tests: tests/optional/spu_joined_mapping_tests.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+$(BUILD)/inspect_spuparallel_joined_mapping: tools/inspect_spuparallel_joined_mapping.cpp $(OBJ) | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJ) $(LDFLAGS) $(LDLIBS) -o $@
+.PHONY: test-public-psl1ght-spuparallel-joined-mapping
+test-public-psl1ght-spuparallel-joined-mapping: $(BUILD)/spu_joined_mapping_tests $(BUILD)/inspect_spuparallel_joined_mapping $(BUILD)/inspect_spuparallel_image_close
+	$(PYTHON) -c 'import hashlib,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()=="31cadff9c70795e4b1d85d69aa77cddd31fd5e88873983547ba693b652f7f394"' "$(SPUPARALLEL_ELF)"
+	$(BUILD)/spu_joined_mapping_tests "$(SPUPARALLEL_ELF)"
+	$(BUILD)/inspect_spuparallel_image_close "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-joined-image-close
+	$(BUILD)/inspect_spuparallel_joined_mapping "$(SPUPARALLEL_ELF)" --spu-limits-fstat teardown-joined-mapping
+
+
+# Authentic third FIFO logical pending flip; no completion or signal.
+RSXTEST_PENDING_FLIP_MODE ?=
+.PHONY: test-public-psl1ght-rsxtest-original-pending-flip
+test-public-psl1ght-rsxtest-original-pending-flip: $(OBJ) $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp
+	@test -n "$(RSXTEST_ELF)" -a -n "$(FONT_WITNESS_DIR)" -a -n "$(INDEXED_FONT_EXPECTED_RGB)"
+	cd "$(FONT_WITNESS_DIR)" && sha256sum -c "$(abspath $(RSX_FONT_SRC)/WITNESS-SHA256.txt)"
+	printf '%s  %s\n' b7e172287551ceb14c6aa3f22e82c39f1be0264e708344084f7333d0a186f56b "$(RSXTEST_ELF)" af75b5285dd606a0b8ad0f8aa165af820c7e527ace11bff4c9b93eb654620693 "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" 488c99f6121c280e23b0977938b5d297850a808f633e4442130d571b14a130fb "$(INDEXED_FONT_EXPECTED_RGB)" 7fd5de99c0d38e4cf4af06231e241b201b6c63ec56dabc4115f7561f08a2f806 "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" 1716933593de23c305a04d27399ccf42c75f338add56bca91c7428fcf973d8c2 "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" 692e051ef3b6b3b4ec3737c56e64fa4946134078f51dfc7d9a16ebe239ece015 "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" | sha256sum -c -
+	mkdir -p $(BUILD)/original-pending-flip-output
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(RSX_ORDERED_BUILD)" -I"$(RSX_ORDERED_SRC)" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" -I"$(RSX_FONT_SRC)" tests/original_rsxtest_pending_flip_tests.cpp "$(RSX_ORDERED_SRC)/indexed_draw.cpp" "$(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_exact.cpp" "$(RSX_SHADER_DIAGNOSTIC_SRC)/vp/rsxtest_diffuse_rounded.cpp" "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $(BUILD)/original-pending-flip-tests
+	$(BUILD)/original-pending-flip-tests "$(RSXTEST_ELF)" "$(BUILD)/rsxtest-shader-witness/mesh/actual-second-fifo.bin" "$(BUILD)/original-pending-flip-output" "$(INDEXED_FONT_EXPECTED_RGB)" "$(BUILD)/rsxtest-ideal-raster/separate.depth.bin" "$(BUILD)/rsxtest-shader-witness/fp/sphere-fp.bin" "$(BUILD)/rsxtest-shader-witness/fp/donut-fp.bin" $(RSXTEST_PENDING_FLIP_MODE)
+	@if [ -z "$(RSXTEST_PENDING_FLIP_MODE)" ] || [ "$(RSXTEST_PENDING_FLIP_MODE)" = valid ]; then printf '%s  %s\n' 3b1d4308a142ae699fd0e7368b7234b0b655e92c7fa97b8593deb7de8ab3e26e "$(BUILD)/original-pending-flip-output/actual-third-fifo.bin" | sha256sum -c -; fi

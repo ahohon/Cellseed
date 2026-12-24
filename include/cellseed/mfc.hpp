@@ -173,6 +173,19 @@ public:
     MfcChannels(Memory&,Spu&,SignalNotificationProfile,OwnedMappedDmaSyncPutfProfile);
     MfcChannels(Memory&,Spu&,SignalUserEventMailboxProfile,OwnedMappedDmaSyncPutfProfile);
     [[nodiscard]] bool authorize_owned_mapped_sync_putf(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;
+    // This is a historical quiescence predicate, not a drain or a rewrite.
+    // Valid only for the exact bounded synchronous two-GET/three-PUT profile.
+    [[nodiscard]] bool owned_mapped_sync_retired_quiescent(const Memory& owner,const Spu& member,std::uint64_t arg0) const noexcept {
+        return &ram_==&owner && &spu_==&member && signal_only_ && owned_mapped_dma_sync_putf_ &&
+            counters_.gets==2 && counters_.puts==3 && owned_mapped_get_completed_==2u &&
+            owned_mapped_tag_reads_==3 && mask_==2 && !status_ && !lsa_ && !eah_ && !eal_ && !size_ && !tag_ &&
+            !owned_mapped_put_authorization_ && !fault_ && !signals_[0] && !signals_[1] &&
+            !inbound_count_ && !outbound_count_ && !interrupt_count_ && !decrementer_ &&
+            !class2_m_.status && !class2_m_.request_issued && !printf_event_owner_ &&
+            owned_mapped_read_spans_[0] && owned_mapped_read_spans_[1] &&
+            owned_mapped_read_spans_[0]->ea==arg0 && owned_mapped_read_spans_[0]->bytes==32 &&
+            owned_mapped_read_spans_[1]->bytes==16;
+    }
     [[nodiscard]] const auto& owned_mapped_read_spans() const noexcept {return owned_mapped_read_spans_;}
     [[nodiscard]] bool authorize_owned_mapped_return_put(std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;
     [[nodiscard]] bool authorize_owned_mapped_response_put(std::uint64_t owned_arg0,std::span<const MfcProtectedGuestSpan> protected_spans) noexcept;

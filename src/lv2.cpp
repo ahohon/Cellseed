@@ -239,13 +239,38 @@ Stop Lv2Process::mmapper_reserve_address(Ppu& p,Memory& m) noexcept {
     p.gpr[3]=0; // signed status CELL_OK
     return Stop::running;
 }
+bool Lv2Process::joined_spu_mapping_quiescent(const Memory& m) const noexcept {
+    if(!joined_spu_mapping_teardown_reference_enabled_ || !spu_group_reference_ || spu_image_reference_ ||
+       !m.spu_image_backing().empty() || !valid_spu_user_event_connections())return false;
+    const auto& g=*spu_group_reference_;
+    if(!g.started||!g.completed||!g.joined||!g.closed_image_id||g.initialized_threads!=g.count||g.exited_threads!=g.count||
+       m.spu_group_context_backing().size()!=g.context_bytes)return false;
+    constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
+    const auto historically_mapped=[](std::uint64_t ea,unsigned n){return ea>=base&&ea-base<=size&&n<=size-(ea-base);};
+    std::uint32_t finished=0;
+    for(std::size_t i=0;i<spu_thread_references_.size();++i){
+        const auto& t=spu_thread_references_[i];const auto& a=running_spu_references_[i];
+        if(!t&&!a)continue;
+        if(!t||!a||t->context||t->option||t->slot!=i||i>=g.count||t->group_id!=g.id||t->image_id!=g.closed_image_id||
+           !t->mapped_id_output||*t->mapped_id_output!=t->arguments[0]||
+           !a->context||!a->thread_exit_status||!a->stop||a->stop->reason!=Stop::signal||a->stop->detail!=0x102||
+           a->signal_wait||a->mailbox_wait||a->decrementer_wait||!a->signal_channels||
+           !a->signal_channels->owned_mapped_sync_retired_quiescent(m,*a->context,t->arguments[0]))return false;
+        const auto& spans=a->signal_channels->owned_mapped_read_spans();
+        for(const auto& span:spans)if(!span||!historically_mapped(span->ea,span->bytes)||
+            span->lsa>Spu::local_size||span->bytes>Spu::local_size-span->lsa)return false;
+        ++finished;
+    }
+    return finished==g.count;
+}
 Stop Lv2Process::mmapper_unmap_memory(Ppu& p,Memory& m) noexcept {
     // PSL1GHT sysMMapperUnmapMemory(start_addr, sys_mem_id_t*). The
     // exact owned process mapping is detached, not the physical backing.
     constexpr auto base=Memory::mmapper_map_base,size=Memory::mmapper_object_bytes;
     const auto out=p.gpr[4];
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ || !m.sparse_initial_tls_active() ||
-       p.gpr[13]!=Memory::initial_tls_tp || spu_image_reference_ || spu_group_reference_ ||
+       p.gpr[13]!=Memory::initial_tls_tp || spu_image_reference_ ||
+       (spu_group_reference_ && !joined_spu_mapping_quiescent(m)) ||
        rsx_context_ || second_mmapper_object_ || m.second_mmapper_backing_size() || m.second_mmapper_map_base() ||
        !mmapper_address_reservation_ || mmapper_address_reservation_->base!=base ||
        mmapper_address_reservation_->size!=0x10000000 || (out&3) || out<m.main_stack_begin() || out>Memory::stack_end-4 || !m.valid_output(out,4))
@@ -881,6 +906,88 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         ++rsx_fifo_stats_.publishes;
         return true;
     }
+    // A separate explicitly selected one-shot first indexed/font flip
+    // submission. The previous whole draw/label publication is durable.
+    // Accept ONLY the next complete two state restores + official SDK
+    // append owned by this context. No generic fallback or completion.
+    if(rsx_indexed_flip_submission_enabled_ && rsx_indexed_backend_label_model_ &&
+       rsx_indexed_backend_label_model_->committed){
+        const auto start=ctx.fifo_get;
+        const auto reject_flip=[&](std::uint32_t io,std::uint32_t header,std::uint32_t value){
+            rsx_state_reject_=RsxStateReject{io,header,header&0xffffu,value,0,0};
+            return false;
+        };
+        const auto& model=*rsx_indexed_backend_label_model_;
+        const auto& previous=*model.committed;
+        if(rsx_indexed_pending_flip_ || !gcm_first_segment_ || !rsx_idle_barrier_model_ || !rsx_idle_barrier_model_->committed ||
+           !rsx_indexed_metadata_ || !rsx_indexed_metadata_->reference_init || !rsx_raster_state_ ||
+           !rsx_indexed_bridge_stats_ || rsx_indexed_bridge_stats_->committed_draws!=2u || !rsx_indexed_bridge_stats_->uncalibrated ||
+           !rsx_font_bridge_stats_ || rsx_font_bridge_stats_->committed_draws!=1u || !rsx_font_bridge_stats_->uncalibrated ||
+           !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_surface_state_->metadata_only_xrgb ||
+           !rsx_surface_state_->format || (*rsx_surface_state_->format&0xffffu)!=0x145u ||
+           !rsx_surface_state_->offset[0] || !rsx_surface_state_->pitch[0] || !display_setup_ || !display_setup_->buffers[0] ||
+           !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done || flip_waiting_->resets!=1 ||
+           flip_waiting_->completed_queries || !flip_append_ || flip_append_->commands!=1 || flip_append_->last_id!=0 ||
+           previous.context_id!=ctx.id || previous.output_get!=start || previous.release.index!=model.owned_index ||
+           model.owned_index>=256 || model.owned_index==1 || model.owned_index==rsx_idle_barrier_model_->owned_index ||
+           rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 || rsx_fifo_stats_.publishes!=2 || ctx.pending ||
+           ctx.fifo_ref!=rsx_idle_barrier_model_->committed->guest_ref)
+            return reject_flip(start,0,0);
+        const auto& g=*gcm_first_segment_;
+        const auto& surface=*rsx_surface_state_;
+        const auto d=*display_setup_->buffers[0];
+        auto raster=*rsx_raster_state_;
+        auto indexed=*rsx_indexed_metadata_;
+        auto& quality=*indexed.reference_init;
+        // Exact fresh source-generation state: reference/ideal flags remain
+        // sticky and font's real blend/depth transition must precede restore.
+        if(quality.context_id!=ctx.id || !quality.uncalibrated_reference_init ||
+           !quality.uncalibrated_dither_quantization || quality.raw[6]!=1u ||
+           quality.raw[1]!=1u || quality.origin[1]!=RsxToggleOrigin::guest_packet ||
+           quality.raw[3]!=0u || quality.origin[3]!=RsxToggleOrigin::guest_packet ||
+           indexed.disable_toggles[1]!=1u || indexed.disable_toggles[3]!=0u || raster.depth_test!=0u ||
+           raster.packets==UINT64_MAX || raster.writes==UINT64_MAX || indexed.packets==UINT64_MAX || indexed.writes==UINT64_MAX)
+            return reject_flip(start,0,0);
+        if(published-start!=24u || m.read(g.context+8,4)!=static_cast<std::uint64_t>(g.io)+published ||
+           flip_append_->last_ea!=static_cast<std::uint64_t>(g.io)+start+16u ||
+           !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes) || !m.covers(static_cast<std::uint64_t>(g.io)+start,24u) ||
+           m.rsx_io_offset(static_cast<std::uint64_t>(g.io)+start)!=start ||
+           m.rsx_io_offset(static_cast<std::uint64_t>(g.io)+published-4u)!=published-4u ||
+           m.data_prefix(get,4,true)!=4 || m.read(get,4)!=start || m.read(put,4)!=published || m.read(ref,4)!=ctx.fifo_ref)
+            return reject_flip(start,0,0);
+        const auto local=m.rsx_local_size();
+        if(!d.width || !d.height || d.width>1280u || d.height>720u || d.pitch<d.width*4u ||
+           d.offset!=*surface.offset[0] || d.pitch!=*surface.pitch[0] || d.width!=surface.width || d.height!=surface.height)
+            return reject_flip(start+16u,0x0004feacu,0);
+        const auto span=static_cast<std::uint64_t>(d.pitch)*(d.height-1u)+static_cast<std::uint64_t>(d.width)*4u;
+        const auto color=static_cast<std::uint64_t>(Memory::rsx_local_base)+d.offset;
+        const auto label=reports+16u*previous.release.index;
+        if(d.offset>=local || span>local-d.offset || surface.color_span!=span ||
+           m.data_prefix(color,span,false)!=span || m.data_prefix(label,16,false)!=16 ||
+           m.read(label,4)!=previous.release.value)
+            return reject_flip(start+16u,0x0004feacu,0);
+        // Freeze the six actually published words. No inferred state,
+        // synthesized FIFO traffic, or consumption of a valid-looking prefix.
+        constexpr std::array<std::uint32_t,3> headers{0x00040a74u,0x00040310u,0x0004feacu};
+        constexpr std::array<std::uint32_t,3> args{1u,0u,0u};
+        for(unsigned n=0;n<headers.size();++n){
+            const auto io=start+8u*n;
+            const auto h=m.read_rsx_io_word(io),v=m.read_rsx_io_word(io+4u);
+            if(!h || !v || *h!=headers[n] || *v!=args[n])
+                return reject_flip(io,h.value_or(0),v.value_or(0));
+        }
+        if(!quality.write(1u,0u))return reject_flip(start+8u,headers[1],0u);
+        raster.depth_test=1u;++raster.packets;++raster.writes;
+        indexed.disable_toggles[1]=0u;++indexed.packets;++indexed.writes;
+        const RsxIndexedPendingFlip pending{ctx.id,start,start+16u,published,published,ctx.fifo_ref,
+            HeadlessFlipBuffer{0u,d},previous.release.index,previous.release.value};
+        // Whole transaction commits only the two actual restores and logical
+        // submission. No label write, status DONE, capture, timing or present.
+        m.write(get,4,published);ctx.fifo_get=published;
+        rsx_raster_state_=raster;rsx_indexed_metadata_=indexed;
+        rsx_indexed_pending_flip_=pending;++rsx_fifo_stats_.publishes;
+        return true;
+    }
     // Default transaction covers entire PUT batch. Explicit prefix
     // profile instead commits only one fully executed draw scope at a
     // time; unsupported later state leaves earlier committed GET intact.
@@ -902,6 +1009,7 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     unsigned indexed_scope_count=0;
     RsxFontMetadata font_metadata{};
     bool font_closed=false;
+    std::optional<RsxIndexedBackendLabelWitness> indexed_backend_tail;
     const auto font_phase=[&](){return rsx_font_metadata_enabled_ && indexed_scope_count==2 && !font_closed;};
     std::uint32_t indexed_end_io=0;
     bool fragment_pending=false,fragment_seen=false;
@@ -1260,6 +1368,55 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     while(next_get<published) {
         const auto word=m.read_rsx_io_word(next_get);
         if(!word)return reject(0,0,0);
+        // A complete explicit SDK font tail may only follow the closed
+        // third scope in the context that passed the initial idle barrier.
+        // Match all four cache invalidations and the contiguous terminal
+        // user-owned backend-label pair. No callback or live write occurs
+        // here: the entire PUT and private renderer must succeed first.
+        if(font_closed && rsx_indexed_backend_label_model_ && !indexed_backend_tail){
+            const auto& model=*rsx_indexed_backend_label_model_;
+            const auto start=next_get;
+            if(model.committed || !rsx_idle_barrier_model_ || !rsx_idle_barrier_model_->committed ||
+               !indexed || !indexed->reference_init || indexed->reference_init->context_id!=ctx.id ||
+               rsx_fifo_stats_.publishes!=1 || rsx_fifo_stats_.maps!=1 || rsx_fifo_stats_.resets!=1 ||
+               ctx.fifo_get!=rsx_idle_barrier_model_->committed->guest_get || ctx.pending ||
+               report_model || backend_model || queued_flip || indexed->cache_generation>UINT64_MAX-4 ||
+               indexed->packets>UINT64_MAX-4 || indexed->writes>UINT64_MAX-4)
+                return reject(*word,*word&0xffffu,0);
+            constexpr std::array<std::uint32_t,6> headers{0x00041710u,0x00041714u,0x00041714u,0x00041714u,
+                                                         0x00041d6cu,0x00041d70u};
+            std::array<std::uint32_t,6> args{};
+            for(unsigned n=0;n<headers.size();++n){
+                next_get=start+8*n;
+                if(next_get>=published)return reject(0,headers[n]&0xffffu,0);
+                const auto h=m.read_rsx_io_word(next_get);
+                if(!h)return reject(0,headers[n]&0xffffu,0);
+                const auto method=*h&0xffffu;
+                if(published-next_get<8)return reject(*h,method,0);
+                const auto v=m.read_rsx_io_word(next_get+4);
+                if(!v || *h!=headers[n] || (n<4 && *v!=0u) || (n==4 && *v!=16u*model.owned_index))
+                    return reject(*h,method,v.value_or(0));
+                args[n]=*v;
+            }
+            next_get=start+48;
+            if(next_get!=published){
+                const auto extra=m.read_rsx_io_word(next_get).value_or(0);
+                return reject(extra,extra&0xffffu,published-next_get>=8?m.read_rsx_io_word(next_get+4).value_or(0):0u);
+            }
+            const auto at=reports+args[4];
+            if(m.data_prefix(at,16,true)!=16 || m.data_prefix(at,16,false)!=16 ||
+               m.data_prefix(get,4,true)!=4 || m.data_prefix(ref,4,true)!=4 ||
+               m.read(get,4)!=ctx.fifo_get || m.read(put,4)!=published || m.read(ref,4)!=ctx.fifo_ref)
+                return reject(headers[4],0x1d6cu,args[4]);
+            // Same SDK byte permutation as the pre-existing independent
+            // backend-label profile. These are actual queued words, never
+            // a host-generated value or guest acknowledgement.
+            const auto value=(args[5]&0xff00ff00u)|((args[5]>>16)&0xffu)|((args[5]&0xffu)<<16);
+            indexed->cache_generation+=4;indexed->packets+=4;indexed->writes+=4;
+            indexed_backend_tail=RsxIndexedBackendLabelWitness{ctx.id,ctx.fifo_get,start,published,4u,
+                RsxBackendLabelRelease{model.owned_index,args[5],static_cast<std::uint32_t>(m.read(at,4)),value}};
+            continue;
+        }
         if(indexed_draw_planned && *word && *word!=0x00040050u){
             // A second explicit indexed scope can only modify draw-local
             // inputs; attachment, textures and clear plans remain immutable.
@@ -2231,6 +2388,8 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         ++state_packets;state_writes+=count;next_get+=4+4*count;
     }
     if(font_phase())return reject(0,0x1808,8); // never commit a two-draw prefix
+    if(rsx_indexed_backend_label_model_ && !rsx_indexed_backend_label_model_->committed &&
+       indexed_draw_planned && (!font_closed || !indexed_backend_tail))return reject(0,0x1d6cu,0);
     if(indexed_draw_planned && indexed_scope_count!=rsx_indexed_draw_limit_)return reject(0,0x1808,5);
     if(surface_dirty && !validate_surface())return reject(0,0,0);
     if(texture && !validate_texture())return reject(0,0,0);
@@ -2569,6 +2728,14 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
     // FIFO words only now, never the odd padding word or instructions.
     for(std::uint32_t i=0;i<inline_count;++i){const auto& w=inline_writes[i];
         for(unsigned j=0;j<w.word_count;++j)m.write(static_cast<std::uint64_t>(Memory::rsx_local_base)+w.destination+4*j,4,w.data[j]);
+    }
+    // The true indexed/font release follows all validated drawing and
+    // literal effects, immediately before committing GET/REF and metadata.
+    // The guest is suspended for this entire synchronous model operation.
+    if(indexed_backend_tail){
+        const auto& release=indexed_backend_tail->release;
+        m.write(reports+16u*release.index,4,release.value);
+        rsx_indexed_backend_label_model_->committed=indexed_backend_tail;
     }
     if(inline_model)rsx_inline_literal_model_=*inline_model;
     if(indexed)rsx_indexed_metadata_=*indexed;
@@ -3079,7 +3246,7 @@ Stop Lv2Process::flip_waiting_import(std::uint32_t nid,Ppu& p,Memory& m) noexcep
     auto& flip=*flip_waiting_;
     if(nid==0xb2e761d4) {
         // Void export: reset marks waiting, not completion nor even submission.
-        if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return Stop::model_limit;
+        if(rsx_indexed_pending_flip_ || (headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return Stop::model_limit;
         flip.status_known=true;flip.done=false;++flip.resets;return Stop::running;
     }
     if(nid==0x72a577ce){
@@ -3124,7 +3291,7 @@ Stop Lv2Process::display_setup_import(std::uint32_t nid,Ppu& p,Memory& m) noexce
     if(main_cpu_!=&p || main_memory_!=&m || !display_setup_ ||
        !gcm_first_segment_ || !rsx_context_ || !service_rsx_context(m))return Stop::model_limit;
     auto& setup=*display_setup_;
-    if((headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return Stop::model_limit;
+    if(rsx_indexed_pending_flip_ || (headless_flip_ && headless_flip_->pending) || (experimental_prefix_flip_ && experimental_prefix_flip_->pending))return Stop::model_limit;
     if(nid==0x4ae8d215) {
         const auto mode=static_cast<std::uint32_t>(p.gpr[3]);
         if(mode<1 || mode>3)return Stop::model_limit;
@@ -3667,6 +3834,7 @@ Stop Lv2Process::import_spu_image(Ppu& p,Memory& m) noexcept {
     // Direct mode and every non-ELF format remain unsupported.
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
        !spu_resource_limits_ || spu_image_reference_ || !m.spu_image_backing().empty() || mode ||
+       (spu_group_reference_ && spu_group_reference_->closed_image_id) ||
        spu_image_next_id_>0x220000ffu || (out&3) || sp<m.main_stack_begin() ||
        sp>Memory::stack_end-0x30 || out<sp+0x30 || out>Memory::stack_end-16 ||
        m.data_prefix(out,16,true)!=16 || source<Memory::sparse_image_begin || source>=Memory::sparse_image_end ||
@@ -3723,11 +3891,33 @@ Stop Lv2Process::import_spu_image(Ppu& p,Memory& m) noexcept {
 Stop Lv2Process::close_spu_image(Ppu& p,Memory& m) noexcept {
     const auto out=p.gpr[3],sp=p.gpr[1];
     if(main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !spu_image_reference_ ||
-       (spu_group_reference_ && spu_group_reference_->initialized_threads) ||
        out!=spu_image_reference_->descriptor || sp<m.main_stack_begin() || sp>Memory::stack_end-0x30 ||
        out<sp+0x30 || out>Memory::stack_end-16 || m.data_prefix(out,16,true)!=16 ||
        m.read(out,4)!=1 || m.read(out+4,4)!=spu_image_reference_->id || m.read(out+8,4) || m.read(out+12,4) ||
        m.spu_image_backing().size()!=Memory::spu_image_backing_bytes)return Stop::model_limit;
+    if(spu_group_reference_&&spu_group_reference_->initialized_threads){
+        // Public reference distinguishes image handle retirement from a
+        // group destroy. Only admit the already completed, joined one-shot
+        // group, with every owner still independently holding its exact LS.
+        // No subsequent deployment/restart or new image while this retired
+        // association is live. Event port and group backing stay owned.
+        const auto& group=*spu_group_reference_;const auto& image=*spu_image_reference_;
+        if(!joined_spu_image_close_reference_enabled_ || !group.started || !group.completed || !group.joined ||
+           group.closed_image_id || group.initialized_threads!=group.count || group.exited_threads!=group.count ||
+           m.spu_group_context_backing().size()!=group.context_bytes || !valid_spu_user_event_connections())return Stop::model_limit;
+        std::uint32_t finished=0;
+        for(std::size_t i=0;i<spu_thread_references_.size();++i){
+            const auto& t=spu_thread_references_[i];const auto& active=running_spu_references_[i];
+            if(!t&&!active)continue;
+            if(!t||!active||t->context||t->slot!=i||i>=group.count||t->group_id!=group.id||t->image_id!=image.id||t->entry!=image.entry||
+               !active->context||active->context->local.size()!=Spu::local_size||active->context->local.has_sparse_image()||
+               !active->thread_exit_status||!active->stop||active->stop->reason!=Stop::signal||active->stop->detail!=0x102||
+               active->signal_wait||active->decrementer_wait||active->mailbox_wait)return Stop::model_limit;
+            ++finished;
+        }
+        if(finished!=group.count)return Stop::model_limit;
+        spu_group_reference_->closed_image_id=image.id;
+    }
     m.close_spu_image_backing();spu_image_reference_.reset();p.gpr[3]=0;return Stop::running;
 }
 Stop Lv2Process::create_spu_group(Ppu& p,Memory& m) noexcept {
@@ -3767,7 +3957,8 @@ Stop Lv2Process::destroy_spu_group(Ppu& p,Memory& m) noexcept {
         for(std::size_t i=0;i<spu_thread_references_.size();++i){
             const auto& t=spu_thread_references_[i];const auto& active=running_spu_references_[i];
             if(!t&&!active)continue;
-            if(!t||!active||t->context||t->group_id!=spu_group_reference_->id||!active->context||!active->thread_exit_status||
+            if(!t||!active||t->context||t->group_id!=spu_group_reference_->id||
+               (spu_group_reference_->closed_image_id && t->image_id!=spu_group_reference_->closed_image_id)||!active->context||!active->thread_exit_status||
                !active->stop||active->stop->reason!=Stop::signal||active->stop->detail!=0x102||
                std::any_of(t->user_event_connections.begin(),t->user_event_connections.end(),[](auto id){return id!=0;}))return Stop::model_limit;
             ++finished;
@@ -3901,10 +4092,13 @@ Stop Lv2Process::configure_spu_thread_signal(std::uint64_t number,Ppu& p,Memory&
 }
 Lv2DormantSpuThreadReference* Lv2Process::find_joined_spu_thread(std::uint64_t id,Ppu& p,Memory& m) noexcept {
     if(!joined_spu_cleanup_reference_enabled_ || main_cpu_!=&p || main_memory_!=&m || thread_pair_ || !tls_ready_ ||
-       !spu_group_reference_ || !spu_group_reference_->completed || !spu_group_reference_->joined || !spu_image_reference_)return nullptr;
+       !spu_group_reference_ || !spu_group_reference_->completed || !spu_group_reference_->joined)return nullptr;
+    const auto image_id=spu_image_reference_?spu_image_reference_->id:spu_group_reference_->closed_image_id;
+    if(!image_id || (!spu_image_reference_ && (!joined_spu_image_close_reference_enabled_ ||
+       !m.spu_image_backing().empty() || !spu_group_reference_->closed_image_id)))return nullptr;
     for(std::size_t i=0;i<spu_thread_references_.size();++i)if(auto& thread=spu_thread_references_[i];thread&&thread->id==id){
         const auto& active=running_spu_references_[i];
-        if(thread->group_id!=spu_group_reference_->id || thread->image_id!=spu_image_reference_->id || thread->context ||
+        if(thread->group_id!=spu_group_reference_->id || thread->image_id!=image_id || thread->context ||
            !active || !active->context || !active->thread_exit_status || !active->stop || active->stop->reason!=Stop::signal || active->stop->detail!=0x102)return nullptr;
         return &*thread;
     }

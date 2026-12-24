@@ -392,6 +392,27 @@ struct RsxXrgbPreserveStorageModel {
 struct RsxBackendLabelRelease {
     std::uint32_t index,encoded,before,value;
 };
+// Opt-in synchronous *indexed/font* completion witness. The owned
+// label is released only after the actual complete draw publication;
+// this is not physical pipeline latency, a flip, or a cache simulation.
+struct RsxIndexedBackendLabelWitness {
+    std::uint32_t context_id,input_get,tail_io,output_get;
+    std::uint32_t invalidations;
+    RsxBackendLabelRelease release;
+};
+struct RsxIndexedBackendLabelModel {
+    std::uint32_t owned_index;
+    std::optional<RsxIndexedBackendLabelWitness> committed;
+};
+// Dedicated one-shot queued submission of a previously committed
+// indexed/font ideal-model attachment. This is not a displayed image,
+// completion token, timing event or host readback.
+struct RsxIndexedPendingFlip {
+    std::uint32_t context_id,input_get,flip_io,guest_put,guest_get,guest_ref;
+    HeadlessFlipBuffer selected;
+    std::uint32_t backend_index,backend_value;
+    bool uncalibrated_render=true,uncalibrated_reference_init=true,uncalibrated_dither_quantization=true;
+};
 struct RsxXrgbBackendLabelModel {
     std::uint32_t owned_index;
     std::optional<RsxBackendLabelRelease> committed_release;
@@ -566,6 +587,7 @@ struct Lv2SpuGroupReference {
     bool completed=false;
     bool joined=false;
     std::uint32_t group_exit_status=0; // actual group status, distinct from each member status
+    std::uint32_t closed_image_id=0; // historical association, never a live image handle
 };
 struct Lv2OwnedEventQueueReference {
     using Event=std::array<std::uint64_t,4>;
@@ -749,6 +771,9 @@ private:
     bool spu_group_join_reference_enabled_=false;
     [[nodiscard]] Stop join_completed_spu_group(Ppu&,Memory&) noexcept;
     bool joined_spu_cleanup_reference_enabled_=false;
+    bool joined_spu_image_close_reference_enabled_=false;
+    bool joined_spu_mapping_teardown_reference_enabled_=false;
+    [[nodiscard]] bool joined_spu_mapping_quiescent(const Memory&) const noexcept;
     [[nodiscard]] Lv2DormantSpuThreadReference* find_joined_spu_thread(std::uint64_t,Ppu&,Memory&) noexcept;
     bool owned_event_queue_reference_enabled_=false;
     static constexpr std::size_t owned_event_queue_limit_=4;
@@ -792,6 +817,10 @@ private:
     bool rsx_font_metadata_enabled_=false;
     RsxFontRenderer rsx_font_renderer_=nullptr;
     std::optional<RsxFontBridgeStats> rsx_font_bridge_stats_;
+    std::optional<RsxIndexedBackendLabelModel> rsx_indexed_backend_label_model_;
+    bool rsx_indexed_flip_submission_enabled_=false;
+    std::optional<RsxIndexedPendingFlip> rsx_indexed_pending_flip_;
+
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
     std::optional<RsxSurfaceState> rsx_surface_state_;
@@ -1084,6 +1113,15 @@ public:
     [[nodiscard]] bool enable_joined_spu_cleanup_reference() noexcept {
         if(main_cpu_ || thread_pair_ || tls_ready_ || !spu_group_join_reference_enabled_ || !spu_user_event_connection_reference_enabled_ || joined_spu_cleanup_reference_enabled_)return false;
         joined_spu_cleanup_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_joined_spu_image_close_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !joined_spu_cleanup_reference_enabled_ || joined_spu_image_close_reference_enabled_)return false;
+        joined_spu_image_close_reference_enabled_=true;return true;
+    }
+    [[nodiscard]] bool enable_joined_spu_mapping_teardown_reference() noexcept {
+        if(main_cpu_ || thread_pair_ || tls_ready_ || !joined_spu_image_close_reference_enabled_ ||
+           !spu_owned_mapped_dma_sync_putf_reference_enabled_ || !mmapper_teardown_reference_enabled_ || joined_spu_mapping_teardown_reference_enabled_)return false;
+        joined_spu_mapping_teardown_reference_enabled_=true;return true;
     }
     [[nodiscard]] const auto& owned_event_queues() const noexcept {return owned_event_queues_;}
     [[nodiscard]] bool enable_spurs_attribute_reference() noexcept {
@@ -1765,6 +1803,23 @@ public:
         if(main_cpu_ || !renderer || !rsx_font_metadata_enabled_ || rsx_font_renderer_)return false;
         rsx_font_renderer_=renderer;rsx_font_bridge_stats_.emplace();return true;
     }
+    // Distinct caller-owned font completion slot; the startup idle
+    // slot and display-flip semaphore remain independently reserved.
+    bool enable_rsx_indexed_backend_label_model(std::uint32_t owned_index) noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_font_renderer_ || !rsx_reference_init_ideal_rne_enabled_ ||
+           !rsx_idle_barrier_model_ || owned_index>=256 || owned_index==1 ||
+           owned_index==rsx_idle_barrier_model_->owned_index || rsx_indexed_backend_label_model_ ||
+           rsx_xrgb_backend_label_model_ || rsx_local_report_model_ || headless_flip_ || static1_capture_expected_)return false;
+        rsx_indexed_backend_label_model_.emplace(RsxIndexedBackendLabelModel{owned_index,{}});return true;
+    }
+    // Independent one-shot logical submission. No implicit upgrade from
+    // either SDK enqueue or the indexed/font renderer.
+    bool enable_rsx_indexed_flip_submission() noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_sdk_flip_enqueue_enabled_ || !rsx_indexed_backend_label_model_ ||
+           !flip_waiting_ || !display_setup_ || rsx_indexed_flip_submission_enabled_ ||
+           headless_flip_ || experimental_prefix_flip_ || rsx_xrgb_headless_readback_)return false;
+        rsx_indexed_flip_submission_enabled_=true;return true;
+    }
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;
@@ -1920,6 +1975,8 @@ public:
     [[nodiscard]] const auto& rsx_fragment_binding() const noexcept {return rsx_fragment_binding_;}
     [[nodiscard]] const auto& rsx_indexed_metadata() const noexcept {return rsx_indexed_metadata_;}
     [[nodiscard]] const auto& rsx_font_bridge_stats() const noexcept {return rsx_font_bridge_stats_;}
+    [[nodiscard]] const auto& rsx_indexed_backend_label_model() const noexcept {return rsx_indexed_backend_label_model_;}
+    [[nodiscard]] const auto& rsx_indexed_pending_flip() const noexcept {return rsx_indexed_pending_flip_;}
     [[nodiscard]] const auto& rsx_indexed_bridge_stats() const noexcept {return rsx_indexed_bridge_stats_;}
     [[nodiscard]] const auto& rsx_vertex_arrays() const noexcept {return rsx_vertex_arrays_;}
     [[nodiscard]] const auto& rsx_shader_parameters() const noexcept {return rsx_shader_parameters_;}
