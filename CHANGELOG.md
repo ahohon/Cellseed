@@ -2,6 +2,10 @@
 
 ## 0.61
 
+### Same-version focused open-fixture testing
+
+- The optional pinned eleven-input plaintext verifier accepts an explicit named `--only` subset for faster repeat testing. It checks all selected identities before guest execution and rejects missing, mismatched, unknown, or duplicate entries. The default still requires the complete matrix; selected results are labeled separately. Four new selection-policy test groups; no change to executable compatibility, guest execution, SELF support or game status.
+
 ### Same-version PPU/SPU architecture and second owned wait
 
 - Eight Cell PPE partial vector memory operations LVLX/LVRX/LVLXL/LVRXL/STVLX/STVRX/STVLXL/STVRXL: 129,088 valid, 16,440 reserved, 44 atomic faults, 12 aligned empty-right, 256 sparse permission and 8 short-backing controls; 29,611,320 exact full-state/memory checks. Explicit LHAX signed halfword indexed load: 258,176 edge/alias cases, 65,536 exhaustive halfwords, 32,768 reserved, 384 faults, 30 sparse cases; 49,640,444 exact checks. All occur as real static opcodes in pinned open software; original VPU remains strictly stopped at VREFP and original SPURS at its instance import, not claimed executed there.

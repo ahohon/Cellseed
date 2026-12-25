@@ -31,8 +31,25 @@ def run(exe,path,mode,budget=None):
     return result
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('emulator',type=Path);p.add_argument('fixtures',type=Path);a=p.parse_args();exe=a.emulator.resolve(strict=True);directory=a.fixtures.resolve(strict=True)
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('emulator',type=Path)
+    p.add_argument('fixtures',type=Path)
+    pins={row[0]:row[1] for row in PPU+SPU}
+    p.add_argument('--only',action='append',choices=tuple(pins),metavar='FIXTURE',
+                   help='verify an explicit named subset (repeatable); missing/mismatched selections fail')
+    a=p.parse_args();exe=a.emulator.resolve(strict=True);directory=a.fixtures.resolve(strict=True)
+    if a.only is not None and len(set(a.only))!=len(a.only):
+        p.error('duplicate --only fixture')
+    selected=set(a.only) if a.only is not None else set(pins)
+    # Validate every selected name before running any guest. Unselected files
+    # are not inferred from directory contents and cannot silently become tests.
+    for name,pin in pins.items():
+        if name not in selected:continue
+        f=directory/name
+        if not f.is_file():raise SystemExit(f'missing selected fixture: {name}')
+        if sha(f)!=pin:raise SystemExit(f'{name}: identity mismatch')
     for name,pin,profile,entry,toc,tls,memsz,param in PPU:
+        if name not in selected:continue
         f=directory/name;assert sha(f)==pin,(name,'identity mismatch')
         r=run(exe,f,'--elf-preflight-'+profile)
         status=f'preflight.profile={profile} stage=elf-image status=validated-image-only guest_started=0 retired=0'
@@ -41,6 +58,7 @@ def main():
         assert (r.returncode,r.stdout.splitlines(),r.stderr)==(0,lines,''),(name,r.stdout,r.stderr)
         print(name,profile,'validated-image-only',expected)
     for name,pin,stop,legacy in SPU:
+        if name not in selected:continue
         f=directory/name;assert sha(f)==pin,(name,'identity mismatch')
         r=run(exe,f,'--spu-elf',100000)
         if legacy:
@@ -54,11 +72,19 @@ def main():
         ('sys_semaphore.ppu.elf','--lv2-cell-page-ramfs-summary',200000,'stop=unhandled-syscall pc=0x1ad58 opcode=0x44000002 retired=2717'),
         ('rsxtimestamp.elf','--lv2-cell-sparse-startup-082',100000,'stop=unhandled-syscall pc=0x20e2c opcode=0x44000002 retired=1535'),
     ):
+        if name not in selected:continue
         r=run(exe,directory/name,mode,budget);assert r.returncode==1 and natural in r.stdout.splitlines() and not r.stderr,(name,r.stdout,r.stderr)
         print(name,'existing explicitly selected execution',natural)
     for name,expected in (('static1.elf','unsupported CELL_LV2 primary process parameters'),('rsxtest.elf','invalid PT_LOAD file or guest memory range'),('spurs.elf','invalid PT_LOAD file or guest memory range')):
+        if name not in selected:continue
         r=run(exe,directory/name,'--lv2-cell-page-ramfs-summary',100000)
         assert (r.returncode,r.stdout,r.stderr)==(1,'',expected+'\n'),(name,r.stdout,r.stderr)
         print(name,'ordinary launch remains rejected before execution:',expected)
-    print('PASS 8/8 pinned open PPC64 images in explicit formats, 3/3 SPU diagnostics, ordinary launch defaults unchanged; no game or physical execution claim')
+    if a.only is None:
+        print('PASS 8/8 pinned open PPC64 images in explicit formats, 3/3 SPU diagnostics, ordinary launch defaults unchanged; no game or physical execution claim')
+    else:
+        ppu_count=sum(row[0] in selected for row in PPU)
+        spu_count=sum(row[0] in selected for row in SPU)
+        print(f'PASS SELECTED ONLY {len(selected)}/{len(pins)} fixtures: {ppu_count}/8 PPC64 images, '
+              f'{spu_count}/3 SPU diagnostics; no full-matrix, game or physical execution claim')
 if __name__=='__main__':main()

@@ -3618,6 +3618,7 @@ test: test-elf-tls-tail
 test: test-cell-process-preflight-cli
 test-cell-process-preflight-cli: $(APP)
 	$(PYTHON) tests/test_cell_process_preflight_cli.py $(APP) -v
+	$(PYTHON) tests/test_public_plaintext_loader_selection.py -v
 
 # Import-free baseline descriptors: exact metadata, no generated stubs.
 .PHONY: test-prx-empty

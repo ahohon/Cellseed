@@ -81,3 +81,18 @@ CLI test authors bounded synthetic ELF specimens and covers true selected
 profiles, missing/malformed records, wrong profile, wrong flags/ranges,
 opaque signatures, truncated headers and rejected instruction-budget
 arguments. Existing LV2 CLI tests remain unchanged and passing.
+
+For focused repetition after recovering only named pinned fixtures, pass one or
+more explicit `--only FIXTURE` options to the same verifier. For example:
+
+```
+python -B tools/verify_public_plaintext_loader_profiles.py build/cellseed /path/to/open-fixtures --only static1.elf --only sys_event_flag.ppu.elf
+```
+
+The full default still requires all eleven fixtures and performs its complete
+original checks. An explicit selection runs all existing checks belonging to
+the selected names, verifies every selected identity before execution, and
+fails on missing, mismatched, unknown, or duplicate names. It does not discover
+or silently skip available files, and concludes only with a `PASS SELECTED
+ONLY` count. This is a quicker regression workflow, not additional guest or
+format support.
