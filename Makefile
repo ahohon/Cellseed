@@ -3693,3 +3693,18 @@ $(BUILD)/owned_main_stack_page_query_tests: tests/owned_main_stack_page_query_te
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ $(LDFLAGS) $(LDLIBS) -o $@
 test-owned-main-stack-page-query: $(BUILD)/owned_main_stack_page_query_tests
 	$(BUILD)/owned_main_stack_page_query_tests
+
+# Experimental witness-dependent authored two-epoch renderer regression.
+# Deliberately not a default test, requires the separately reviewed second
+# logical event implementation and pinned external public witness fixtures.
+.PHONY: test-owned-indexed-two-epoch
+$(BUILD)/owned_indexed_two_epoch_tests: tests/optional/owned_indexed_two_epoch_tests.cpp $(OBJ) $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp $(RSX_ORDERED_SRC)/indexed_draw.cpp $(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp $(RSX_ORDERED_VP_CPP) $(RSX_FONT_SRC)/font_draw.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(RSX_ORDERED_BUILD)" -I"$(RSX_ORDERED_SRC)" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" -I"$(RSX_FONT_SRC)" $< "$(RSX_ORDERED_SRC)/indexed_draw.cpp" "$(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp" $(RSX_ORDERED_VP_CPP) "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $@
+test-owned-indexed-two-epoch: $(BUILD)/owned_indexed_two_epoch_tests
+	@test -n "$(OWNED_INDEXED_WITNESS_DIR)" -a -n "$(OWNED_INDEXED_REF_DIR)"
+	mkdir -p "$(BUILD)/owned-indexed-two-epoch"
+	$(PYTHON) -B tools/make_owned_indexed_two_epoch_fixture.py "$(OWNED_INDEXED_WITNESS_DIR)" "$(BUILD)/owned-indexed-two-epoch/initialized.elf"
+	$(PYTHON) -B tools/make_owned_indexed_two_epoch_fixture.py "$(OWNED_INDEXED_WITNESS_DIR)" "$(BUILD)/owned-indexed-two-epoch/omit-init.elf" --omit-owned-label-init
+	$(BUILD)/owned_indexed_two_epoch_tests "$(BUILD)/owned-indexed-two-epoch/initialized.elf" "$(OWNED_INDEXED_REF_DIR)" valid
+	$(BUILD)/owned_indexed_two_epoch_tests "$(BUILD)/owned-indexed-two-epoch/initialized.elf" "$(OWNED_INDEXED_REF_DIR)" gate-off
+	$(BUILD)/owned_indexed_two_epoch_tests "$(BUILD)/owned-indexed-two-epoch/omit-init.elf" "$(OWNED_INDEXED_REF_DIR)" omit-init

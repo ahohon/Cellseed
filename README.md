@@ -14,6 +14,8 @@
 
 ## New in 0.61
 
+- **Opt-in owned second logical completion.** A separate explicit host event records DONE for pending buffer 1 only after validating the existing first completion/acquire, two prior backed draws and genuine second wait. The reserved slot is already zero and is not written. An optional independent authored PPU test checks two ideal backed buffers and five FIFO publications, with gate-off and omitted-label controls. No second acquire, sixth publication, physical presentation or game frame. See [owned two-epoch experiment](docs/RSX-OWNED-INDEXED-TWO-EPOCH-EXPERIMENT.md).
+
 - **Focused open-fixture regression testing.** The optional eleven-input plaintext ELF verifier supports an explicit `--only` selection while preserving the complete default matrix, exact identity checks and distinct partial-result reporting. This speeds iteration without changing the loader or supported guest formats. See [process-record preflight](docs/CELL-PROCESS-PREFLIGHT.md).
 
 - **Additional deterministic architecture and owned runtime operations.** Nine PPU partial-vector/indexed-halfword operations and three SPU mask-expansion operations are independently verified; original VPU/ALU strict stops remain unchanged. Two explicit SPU image-only menu entries and separate owned PPU queue batch/drain/destroy and main-stack metadata profiles preserve old strict gates. The original RSXTest now executes its owned second SDK wait append at 5,253,536 PPU / 176 imports; the pending flip is not completed or physically presented. See [PPU vector memory](docs/PPU-VMX-PARTIAL-MEMORY.md), [PPU LHAX](docs/PPU-LHAX-OPEN-SPURS.md), [SPU FSMB](docs/SPU-FSMB-087.md), [owned local events](docs/PPU-LOCAL-EVENT-PORT.md), [stack page query](docs/OWNED-MAIN-STACK-PAGE-QUERY.md).

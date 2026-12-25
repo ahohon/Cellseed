@@ -877,6 +877,8 @@ private:
     bool rsx_indexed_second_flip_submission_enabled_=false;
     bool gcm_indexed_second_wait_flip_enqueue_enabled_=false;
     std::optional<std::uint32_t> gcm_indexed_second_wait_flip_ea_;
+    bool rsx_indexed_second_completion_enabled_=false;
+    std::optional<RsxIndexedFlipCompletion> rsx_indexed_second_completion_;
 
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
@@ -911,6 +913,7 @@ private:
     [[nodiscard]] Stop gcm_xrgb_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_indexed_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_rsx_indexed_completion_context(const Memory&,bool delivered,std::uint32_t published) const noexcept;
+    [[nodiscard]] bool valid_rsx_indexed_second_completion_context(const Memory&) const noexcept;
     [[nodiscard]] bool valid_xrgb_poll_sleep(const Memory&,bool completed=false) const noexcept;
     [[nodiscard]] bool valid_xrgb_completion_frame(const Memory&) const noexcept;
     [[nodiscard]] bool ready_xrgb_second_frame(const Memory&) const noexcept;
@@ -1972,6 +1975,16 @@ public:
         gcm_indexed_second_wait_flip_enqueue_enabled_=true;return true;
     }
     [[nodiscard]] const auto& gcm_indexed_second_wait_flip_ea() const noexcept {return gcm_indexed_second_wait_flip_ea_;}
+    // Explicit, one-shot host logical status event for the second owned
+    // pending submission. No write/rearm of the already-zero wait slot,
+    // no acquire or third draw, no automatic or physical completion.
+    bool enable_rsx_indexed_second_completion() noexcept {
+        if(main_cpu_ || thread_pair_ || !gcm_indexed_second_wait_flip_enqueue_enabled_ || rsx_indexed_second_completion_enabled_)return false;
+        rsx_indexed_second_completion_enabled_=true;return true;
+    }
+    [[nodiscard]] bool deliver_rsx_indexed_second_completion(Ppu&,Memory&,std::uint32_t context_id,
+        std::uint32_t buffer_id,std::uint32_t flip_io) noexcept;
+    [[nodiscard]] const auto& rsx_indexed_second_completion() const noexcept {return rsx_indexed_second_completion_;}
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;

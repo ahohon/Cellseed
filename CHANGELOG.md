@@ -2,6 +2,10 @@
 
 ## 0.61
 
+### Same-version experimental owned second logical event
+
+- A separate default-off one-shot host logical DONE event for owned pending buffer 1 requires the genuine prior indexed flip/acquire history, distinct backed attachments, exact existing FIFO words and backend label chronology. It does not write or rearm the already-zero reserved comparison slot, acquire or publish a sixth FIFO, advance a clock, inject IRQ, render or present. An independent newly authored PPU diagnostic uses 13 pinned external public witnesses (no source ELF) to execute the real two-epoch path: 380,816 instructions / 16 imports, five publications, four indexed and two font callbacks, both 921,600-pixel ideal RGB/depth buffers exact. Valid 6,683 checks; gate-off 5,044; omitted owned-label initialization 5,046. Separate external inputs and reference artifacts are not bundled, and the original pinned verifier remains unchanged. No commercial game or physical timing claim.
+
 ### Same-version focused open-fixture testing
 
 - The optional pinned eleven-input plaintext verifier accepts an explicit named `--only` subset for faster repeat testing. It checks all selected identities before guest execution and rejects missing, mismatched, unknown, or duplicate entries. The default still requires the complete matrix; selected results are labeled separately. Four new selection-policy test groups; no change to executable compatibility, guest execution, SELF support or game status.
