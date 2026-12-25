@@ -14,6 +14,8 @@
 
 ## New in 0.61
 
+- **Opt-in owned second acquire prefix.** After a recorded logical event and verified real next PUT, a separate diagnostic permits only the initial three authentic wait words. GET advances by 12 bytes, pending buffer 1 is archived, remaining commands are refused; prior buffers, labels and histories remain intact. Eleven independent authored optional modes verify the exact bounded behavior, including ten refusals. No sixth whole publication, third frame or physical display support. See [second acquire experiment](docs/RSX-OWNED-INDEXED-SECOND-ACQUIRE-EXPERIMENT.md).
+
 - **Opt-in owned second logical completion.** A separate explicit host event records DONE for pending buffer 1 only after validating the existing first completion/acquire, two prior backed draws and genuine second wait. The reserved slot is already zero and is not written. An optional independent authored PPU test checks two ideal backed buffers and five FIFO publications, with gate-off and omitted-label controls. No second acquire, sixth publication, physical presentation or game frame. See [owned two-epoch experiment](docs/RSX-OWNED-INDEXED-TWO-EPOCH-EXPERIMENT.md).
 
 - **Focused open-fixture regression testing.** The optional eleven-input plaintext ELF verifier supports an explicit `--only` selection while preserving the complete default matrix, exact identity checks and distinct partial-result reporting. This speeds iteration without changing the loader or supported guest formats. See [process-record preflight](docs/CELL-PROCESS-PREFLIGHT.md).

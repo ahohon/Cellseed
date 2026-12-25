@@ -879,6 +879,8 @@ private:
     std::optional<std::uint32_t> gcm_indexed_second_wait_flip_ea_;
     bool rsx_indexed_second_completion_enabled_=false;
     std::optional<RsxIndexedFlipCompletion> rsx_indexed_second_completion_;
+    bool rsx_indexed_second_wait_acquire_prefix_enabled_=false;
+    std::optional<RsxIndexedWaitAcquireWitness> rsx_indexed_second_acquire_;
 
     std::optional<RsxIndexedBridgeStats> rsx_indexed_bridge_stats_;
     std::optional<RsxTextureMetadataState> rsx_texture_metadata_;
@@ -913,7 +915,7 @@ private:
     [[nodiscard]] Stop gcm_xrgb_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] Stop gcm_indexed_wait_flip_enqueue_import(Ppu&,Memory&) noexcept;
     [[nodiscard]] bool valid_rsx_indexed_completion_context(const Memory&,bool delivered,std::uint32_t published) const noexcept;
-    [[nodiscard]] bool valid_rsx_indexed_second_completion_context(const Memory&) const noexcept;
+    [[nodiscard]] bool valid_rsx_indexed_second_completion_context(const Memory&,bool delivered=false,std::uint32_t published=0) const noexcept;
     [[nodiscard]] bool valid_xrgb_poll_sleep(const Memory&,bool completed=false) const noexcept;
     [[nodiscard]] bool valid_xrgb_completion_frame(const Memory&) const noexcept;
     [[nodiscard]] bool ready_xrgb_second_frame(const Memory&) const noexcept;
@@ -1985,6 +1987,13 @@ public:
     [[nodiscard]] bool deliver_rsx_indexed_second_completion(Ppu&,Memory&,std::uint32_t context_id,
         std::uint32_t buffer_id,std::uint32_t flip_io) noexcept;
     [[nodiscard]] const auto& rsx_indexed_second_completion() const noexcept {return rsx_indexed_second_completion_;}
+    // Separate diagnostic-only prefix after the second explicit event. No
+    // sixth whole PUT, third renderer operation, scanout or timing.
+    bool enable_rsx_indexed_second_wait_acquire_prefix() noexcept {
+        if(main_cpu_ || thread_pair_ || !rsx_indexed_second_completion_enabled_ || rsx_indexed_second_wait_acquire_prefix_enabled_)return false;
+        rsx_indexed_second_wait_acquire_prefix_enabled_=true;return true;
+    }
+    [[nodiscard]] const auto& rsx_indexed_second_acquire() const noexcept {return rsx_indexed_second_acquire_;}
     bool enable_rsx_indexed_renderer(RsxIndexedRenderer renderer,unsigned draw_limit=1) noexcept {
         if(main_cpu_ || !renderer || (draw_limit!=1 && draw_limit!=2) || !rsx_indexed_metadata_ || !rsx_generic_xrgb_clear_model_ || !rsx_texture_metadata_ || rsx_indexed_renderer_ || rsx_point_bridge_ || headless_flip_)return false;
         rsx_indexed_renderer_=renderer;rsx_indexed_draw_limit_=draw_limit;rsx_indexed_bridge_stats_.emplace();return true;

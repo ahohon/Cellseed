@@ -2,6 +2,10 @@
 
 ## 0.61
 
+### Same-version explicit owned second acquire prefix
+
+- A separate default-off diagnostic accepts the exact 12-byte second wait/acquire prefix only after the explicit recorded second logical event, genuine guest PUT and validated complete prior history/ownership. On an independent authored witness-input guest (386,253 PPU / 16 imports), GET advances 0x2940→0x294c, PUT remains 0x3564, pending buffer1 retires into separate durable acquire history, and the next actual method 0x194/value 0xfeed0000 is refused. Five whole publications, two prior backed color/depth buffers and all label/source guards remain unchanged; no sixth whole publish, render, physical present or game claim. Optional 11/11 release replays, 194,051 assertion checks, including 10 atomic refusal modes. Prior strict original and owned two-epoch verifiers remain unchanged.
+
 ### Same-version experimental owned second logical event
 
 - A separate default-off one-shot host logical DONE event for owned pending buffer 1 requires the genuine prior indexed flip/acquire history, distinct backed attachments, exact existing FIFO words and backend label chronology. It does not write or rearm the already-zero reserved comparison slot, acquire or publish a sixth FIFO, advance a clock, inject IRQ, render or present. An independent newly authored PPU diagnostic uses 13 pinned external public witnesses (no source ELF) to execute the real two-epoch path: 380,816 instructions / 16 imports, five publications, four indexed and two font callbacks, both 921,600-pixel ideal RGB/depth buffers exact. Valid 6,683 checks; gate-off 5,044; omitted owned-label initialization 5,046. Separate external inputs and reference artifacts are not bundled, and the original pinned verifier remains unchanged. No commercial game or physical timing claim.

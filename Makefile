@@ -3708,3 +3708,16 @@ test-owned-indexed-two-epoch: $(BUILD)/owned_indexed_two_epoch_tests
 	$(BUILD)/owned_indexed_two_epoch_tests "$(BUILD)/owned-indexed-two-epoch/initialized.elf" "$(OWNED_INDEXED_REF_DIR)" valid
 	$(BUILD)/owned_indexed_two_epoch_tests "$(BUILD)/owned-indexed-two-epoch/initialized.elf" "$(OWNED_INDEXED_REF_DIR)" gate-off
 	$(BUILD)/owned_indexed_two_epoch_tests "$(BUILD)/owned-indexed-two-epoch/omit-init.elf" "$(OWNED_INDEXED_REF_DIR)" omit-init
+
+# Explicit second wait-acquire prefix diagnostic; no default target dependency.
+# Pinned public witness inputs include the separate observed sixth FIFO. The
+# authored guest is generated locally and does not embed reference images.
+.PHONY: test-owned-indexed-second-acquire
+$(BUILD)/owned_indexed_second_acquire_tests: tests/optional/owned_indexed_second_acquire_tests.cpp $(OBJ) $(RSX_ORDERED_BUILD)/fp_engine.generated.hpp $(RSX_ORDERED_SRC)/indexed_draw.cpp $(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp $(RSX_ORDERED_VP_CPP) $(RSX_FONT_SRC)/font_draw.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I"$(RSX_ORDERED_BUILD)" -I"$(RSX_ORDERED_SRC)" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/vp" -I"$(RSX_SHADER_DIAGNOSTIC_SRC)/fp" -I"$(RSX_FONT_SRC)" $< "$(RSX_ORDERED_SRC)/indexed_draw.cpp" "$(RSX_ORDERED_SRC)/indexed_draw_snapshot.cpp" $(RSX_ORDERED_VP_CPP) "$(RSX_FONT_SRC)/font_draw.cpp" $(OBJ) $(LDFLAGS) $(LDLIBS) -lgmpxx -lgmp -o $@
+OWNED_SECOND_ACQUIRE_MODES ?= prefix-valid prefix-gate-off no-event bad-header bad-slot bad-value bad-suffix stale-history stale-label stale-slot truncated
+test-owned-indexed-second-acquire: $(BUILD)/owned_indexed_second_acquire_tests
+	@test -n "$(OWNED_INDEXED_WITNESS_DIR)" -a -n "$(OWNED_INDEXED_REF_DIR)"
+	mkdir -p "$(BUILD)/owned-indexed-second-acquire"
+	$(PYTHON) -B tools/make_owned_indexed_second_acquire_fixture.py "$(OWNED_INDEXED_WITNESS_DIR)" "$(BUILD)/owned-indexed-second-acquire/initialized.elf"
+	@set -e; for mode in $(OWNED_SECOND_ACQUIRE_MODES); do $(BUILD)/owned_indexed_second_acquire_tests "$(BUILD)/owned-indexed-second-acquire/initialized.elf" "$(OWNED_INDEXED_REF_DIR)" $$mode; done

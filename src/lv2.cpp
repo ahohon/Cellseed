@@ -1009,6 +1009,30 @@ bool Lv2Process::service_rsx_context(Memory& m) noexcept {
         rsx_indexed_pending_flip_.reset(); // immutable submission retained in model.completed
         return reject(end); // the remaining queued draw is unsupported
     }
+    // Independent second-acquire *diagnostic prefix*. The genuine sixth
+    // command buffer stays unsupported; only its complete initial wait
+    // packet may retire, after the separately delivered logical event.
+    if(rsx_indexed_second_wait_acquire_prefix_enabled_ && rsx_indexed_pending_flip_ && gcm_indexed_second_wait_flip_ea_){
+        const auto start=ctx.fifo_get;
+        const auto reject=[&](std::uint32_t io){
+            const auto header=m.read_rsx_io_word(io).value_or(0u);
+            const auto value=published>=io && published-io>=8u?m.read_rsx_io_word(io+4u).value_or(0u):0u;
+            rsx_state_reject_=RsxStateReject{io,header,header&0xffffu,value,0,0};
+            return false;
+        };
+        if(rsx_indexed_second_acquire_ || published-start!=777u*4u || !valid_rsx_indexed_second_completion_context(m,true,published) ||
+           m.data_prefix(get,4,true)!=4u || m.read_rsx_io_word(start+12u)!=0x00040194u ||
+           m.read_rsx_io_word(start+16u)!=0xfeed0000u)return reject(start);
+        const auto& f=*rsx_indexed_pending_flip_;
+        const auto end=start+12u;
+        const RsxIndexedWaitAcquireWitness witness{ctx.id,start,end,published,ctx.fifo_ref,f.selected.id};
+        // No reserved-slot/label/attachment mutation, renderer invocation,
+        // REF change, or publication count. Only the exact wait prefix.
+        m.write(get,4,end);ctx.fifo_get=end;
+        rsx_indexed_second_acquire_=witness;
+        rsx_indexed_pending_flip_.reset(); // prior durable second logical event retained
+        return reject(end); // the whole following real draw suffix is refused
+    }
     // A separate explicitly selected one-shot first indexed/font flip
     // submission. The previous whole draw/label publication is durable.
     // Accept ONLY the next complete two state restores + official SDK
@@ -3544,17 +3568,17 @@ bool Lv2Process::deliver_rsx_indexed_completion(Ppu& p,Memory& m,std::uint32_t c
     rsx_indexed_flip_completion_model_->completed=e;
     return true;
 }
-bool Lv2Process::valid_rsx_indexed_second_completion_context(const Memory& m) const noexcept {
+bool Lv2Process::valid_rsx_indexed_second_completion_context(const Memory& m,bool delivered,std::uint32_t published) const noexcept {
     // Separate bounded logical status model; never relax the previous
     // marker-to-zero completion, and never permit equality alone to count
     // as a new event. Preserve all first generation witnesses unchanged.
-    if(!rsx_indexed_second_completion_enabled_ || rsx_indexed_second_completion_ ||
+    if(!rsx_indexed_second_completion_enabled_ || rsx_indexed_second_completion_.has_value()!=delivered || rsx_indexed_second_acquire_ ||
        !rsx_indexed_pending_flip_ || !gcm_indexed_second_wait_flip_ea_ || !gcm_indexed_wait_flip_ea_ ||
        !rsx_indexed_second_draw_ || !rsx_indexed_flip_completion_model_ ||
        !rsx_indexed_flip_completion_model_->completed || !rsx_indexed_flip_completion_model_->acquired ||
        !gcm_first_segment_ || !rsx_context_ || !rsx_context_->fifo_ready || rsx_context_->pending ||
        !m.has_rsx_context() || !m.has_rsx_device() || !m.covers(control,Memory::rsx_context_bytes) ||
-       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done ||
+       !flip_waiting_ || !flip_waiting_->status_known || flip_waiting_->done!=delivered ||
        flip_waiting_->resets!=2u || flip_waiting_->waiting_queries || flip_waiting_->completed_queries!=1u ||
        !flip_append_ || flip_append_->commands!=2u || !display_setup_ || !display_setup_->buffers[0] || !display_setup_->buffers[1] ||
        !rsx_surface_state_ || !rsx_surface_state_->complete || !rsx_surface_state_->metadata_only_xrgb ||
@@ -3608,8 +3632,9 @@ bool Lv2Process::valid_rsx_indexed_second_completion_context(const Memory& m) co
        m.read(g.context,4)!=io_base+GcmFirstSegment::first_begin || m.read(g.context+4,4)!=io_base+GcmFirstSegment::first_end ||
        m.read(g.context+12,4)!=g.callback || m.read(g.callback,4)!=g.callback+8u || m.read(g.callback+4,4)!=0 ||
        m.read(g.callback+8,4)!=0x44000002u || m.read(g.callback+12,4)!=0x4e800020u ||
-       wait!=io_base+f.guest_put || m.read(g.context+8,4)!=static_cast<std::uint64_t>(wait)+12u ||
-       ctx.fifo_get!=f.guest_get || m.read(put,4)!=f.guest_put || m.read(get,4)!=f.guest_get || m.read(ref,4)!=f.guest_ref ||
+       wait!=io_base+f.guest_put ||
+       m.read(g.context+8,4)!=(delivered?io_base+published:static_cast<std::uint64_t>(wait)+12u) ||
+       ctx.fifo_get!=f.guest_get || m.read(put,4)!=(delivered?published:f.guest_put) || m.read(get,4)!=f.guest_get || m.read(ref,4)!=f.guest_ref ||
        flip_append_->last_ea!=io_base+f.flip_io || flip_append_->last_id!=f.selected.id ||
        !m.second_mmapper_rsx_io_backing(g.io,g.io_bytes))return false;
     const auto range=[&](std::uint32_t at,std::uint32_t len){
@@ -3617,6 +3642,17 @@ bool Lv2Process::valid_rsx_indexed_second_completion_context(const Memory& m) co
             len<=GcmFirstSegment::first_end-at && m.covers(io_base+at,len) &&
             m.rsx_io_offset(io_base+at)==at && m.rsx_io_offset(io_base+at+len-4u)==at+len-4u;
     };
+    if(delivered){
+        const auto& event=*rsx_indexed_second_completion_;
+        const auto& rec=event.submission;
+        const std::array<std::uint32_t,4> previous{0u,marker[1],marker[2],marker[3]};
+        if(!event.logical_only || event.wait_ea!=wait || event.previous_slot!=previous ||
+           rec.context_id!=f.context_id || rec.input_get!=f.input_get || rec.flip_io!=f.flip_io || rec.guest_put!=f.guest_put ||
+           rec.guest_get!=f.guest_get || rec.guest_ref!=f.guest_ref || rec.selected.id!=f.selected.id || rec.selected.descriptor!=d1 ||
+           rec.backend_index!=f.backend_index || rec.backend_value!=f.backend_value ||
+           !rec.uncalibrated_render || !rec.uncalibrated_reference_init || !rec.uncalibrated_dither_quantization ||
+           published<f.guest_put || published-f.guest_put!=777u*4u || !range(f.guest_put,published-f.guest_put))return false;
+    }
     const auto flip=[&](const RsxIndexedPendingFlip& rec){
         return range(rec.input_get,36u) && rec.flip_io==rec.input_get+16u && rec.guest_get==rec.input_get+24u &&
             rec.guest_put==rec.guest_get && m.read_rsx_io_word(rec.input_get)==0x00040a74u && m.read_rsx_io_word(rec.input_get+4u)==1u &&
